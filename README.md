@@ -4,13 +4,35 @@ Run one long Cribl Search query as many smaller time-chunked searches. Runs exec
 
 ## Install
 
-Install the latest release straight from its URL: in Cribl, go to **Apps > Add App > Import from URL** and paste
+Use either option. Both install the same app, and upgrading keeps runs, schedules and settings.
+
+### Option 1: Import from URL (a specific release)
+
+In Cribl, go to **Apps > Add App > Import from URL** and paste:
 
 ```
 https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.1/search-splitter-1.3.1.tgz
 ```
 
-Or download the `.tgz` from [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) and use **Apps > Add App > Import from file**. To update, open the three-dot menu on Search Splitter, choose **Upgrade** and give it the newer release's URL or file. Runs, schedules and settings are kept.
+That link is for version 1.3.1. Each release on [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) has its own link. You can also download the `.tgz` there and use **Apps > Add App > Import from file**.
+
+### Option 2: Import from Git (always the latest)
+
+In Cribl, go to **Apps > Add App > Import from Git** and enter:
+
+| Field | Value |
+|---|---|
+| Repository URL | `https://github.com/dmaislin-cribl/search-splitter.git` |
+| Branch | `app` |
+
+The `app` branch holds the packaged app, and it is updated with every release. Don't use `main`: it holds the source code, which Cribl can't install.
+
+### Upgrading
+
+Open the three-dot menu on Search Splitter and choose **Upgrade**:
+
+* If you installed from a URL or file, give it the newer release's URL or `.tgz`.
+* If you installed from Git, upgrade from the same repository and `app` branch.
 
 ## Summary
 
