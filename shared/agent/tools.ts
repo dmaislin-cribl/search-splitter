@@ -12,7 +12,7 @@
 //
 // The catalog is published in MCP tool shape (name, description, inputSchema, annotations).
 
-import { checkCriblHttp, CRIBL_HTTP_ID, pickableOutputs, plannedSetups, routedTargets, routingSummary } from '../streamRouting.js';
+import { checkCriblHttp, CRIBL_HTTP_ID, pickableOutputs, plannedSetups, readPreflight, routedTargets, routingSummary } from '../streamRouting.js';
 import { describeDestination, runDestinations } from '../deliver.js';
 import { NOTIFY_TYPES, pickableTargets } from '../notify.js';
 import { describeTargetForm, TARGET_TYPE_INFO, targetBody, validateTargetForm, type TargetForm } from '../notifyTargets.js';
@@ -160,6 +160,9 @@ const SPEC_SCHEMA: Json = {
     routeCleanup: { type: 'string', enum: ['remove', 'disable', 'keep'], description: 'routeTo: what happens to the Route when the run ends. Default remove.' },
     enableSource: { type: 'boolean', description: 'routeTo: turn the group\'s Cribl HTTP Source in_cribl_http on if it is off (only with the user\'s agreement).' },
     routeReuse: { type: 'boolean', description: 'routeTo: use one reusable Route per Worker Group and Destination set, kept between runs, so later runs start without a Stream deploy. routeCleanup does not apply.' },
+    routeToLake: { type: 'array', maxItems: 5, items: { type: 'object', required: ['dataset'], properties: { dataset: { type: 'string' }, createDataset: { type: 'boolean' }, retentionDays: { type: 'number' }, lakeVersion: { type: 'string', enum: ['v1', 'v2'] } } }, description: 'Route the events into Cribl Lake datasets through Stream: the run creates a Cribl Lake Destination search_splitter_lake_<dataset> for each (and the dataset first if createDataset), and routes to it alongside any routeTo. Lakehouse: route to an existing cribl_search_engine Destination with routeTo.' },
+    routeDeploy: { type: 'string', enum: ['auto', 'manual'], description: 'routeTo: auto (default) = the app commits only its files and deploys; manual = the app adds the Route and the run waits until the user commits and deploys in Stream (for change-controlled groups).' },
+    deployOthers: { type: 'boolean', description: 'routeTo + auto: also deploy when the group has other people\'s committed, undeployed changes (they go live too). Default false: the app commits and waits for a deploy in Stream. Only with the user\'s agreement.' },
     manualRouting: { type: 'boolean', description: 'The user sets up Stream; the events still carry sc_route so a Route can match them.' },
     destinations: {
       type: 'array',
@@ -176,6 +179,9 @@ const SPEC_SCHEMA: Json = {
           routeCleanup: { type: 'string', enum: ['remove', 'disable', 'keep'], description: 'routeTo: what happens to the Route when the run ends. Default remove.' },
           enableSource: { type: 'boolean', description: 'routeTo: turn the group\'s Cribl HTTP Source in_cribl_http on if it is off (only with the user\'s agreement).' },
           routeReuse: { type: 'boolean', description: 'routeTo: use one reusable Route per Worker Group and Destination set, kept between runs, so later runs start without a Stream deploy. routeCleanup does not apply.' },
+          routeToLake: { type: 'array', maxItems: 5, items: { type: 'object', required: ['dataset'], properties: { dataset: { type: 'string' }, createDataset: { type: 'boolean' }, retentionDays: { type: 'number' }, lakeVersion: { type: 'string', enum: ['v1', 'v2'] } } }, description: 'Route the events into Cribl Lake datasets through Stream: the run creates a Cribl Lake Destination search_splitter_lake_<dataset> for each (and the dataset first if createDataset), and routes to it alongside any routeTo. Lakehouse: route to an existing cribl_search_engine Destination with routeTo.' },
+          routeDeploy: { type: 'string', enum: ['auto', 'manual'], description: 'routeTo: auto (default) = the app commits only its files and deploys; manual = the app adds the Route and the run waits until the user commits and deploys in Stream (for change-controlled groups).' },
+          deployOthers: { type: 'boolean', description: 'routeTo + auto: also deploy when the group has other people\'s committed, undeployed changes (they go live too). Default false: the app commits and waits for a deploy in Stream. Only with the user\'s agreement.' },
           manualRouting: { type: 'boolean', description: 'The user sets up Stream; the events still carry sc_route so a Route can match them.' },
           dataset: { type: 'string', description: 'lake/search: dataset id.' },
           createDataset: { type: 'boolean', description: 'Create the dataset if missing. search: also give engine (an existing lakehouse engine id, list_lakehouse_engines) or a new engine id with newEngineSize; a new engine is requested when the run starts and provisions while the chunks run.' },
@@ -712,13 +718,24 @@ export const AGENT_TOOLS: AgentTool[] = [
   {
     name: 'list_stream_destinations',
     title: 'Check a Worker Group for routing',
-    description: 'For one Worker Group: whether its Cribl HTTP Source (in_cribl_http, where send delivers) is on and sends to Routes, and the Destinations a run can route to with routeTo.',
+    description: 'For one Worker Group: whether its Cribl HTTP Source (in_cribl_http, where send delivers) is on and sends to Routes, the Destinations a run can route to with routeTo, and a pre-flight of its config: uncommitted files, and committed but undeployed changes that a deploy would make live too.',
     readOnly: true,
     inputSchema: { type: 'object', required: ['group'], properties: { group: { type: 'string', description: 'Worker Group id (list_worker_groups).' } } },
     async run(ctx, args) {
       const group = str(args.group) ?? 'default';
-      const [input, outputs] = await Promise.all([ctx.api.streamInput(group, CRIBL_HTTP_ID), ctx.api.streamOutputs(group)]);
-      return ok({ group, criblHttpSource: checkCriblHttp(input), destinations: pickableOutputs(outputs) });
+      const [input, outputs, preflight] = await Promise.all([
+        ctx.api.streamInput(group, CRIBL_HTTP_ID),
+        ctx.api.streamOutputs(group),
+        readPreflight(ctx.api, group).catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) })),
+      ]);
+      return ok({
+        group,
+        criblHttpSource: checkCriblHttp(input),
+        destinations: pickableOutputs(outputs),
+        // uncommitted: files with someone's uncommitted edits (an auto commit of routes.yml/outputs.yml stops if they are listed).
+        // undeployed: committed changes a deploy would make live too (auto mode then waits for a deploy in Stream unless deployOthers).
+        preflight,
+      });
     },
   },
   {
@@ -829,7 +846,7 @@ export const AGENT_TOOLS: AgentTool[] = [
         ...(costLine(p) ? [`Expected: ${costLine(p)}.`] : []),
         ...(p.approval.length ? [`Needs approval: ${p.approval.join(' ')}`] : []),
         ...(p.overlaps.length ? [`Delivers again a range ${p.overlaps.length} earlier run(s) already delivered.`] : []),
-        ...routingSummary(plannedSetups('<run>', c), (x) => !!routedTargets(c).find((t) => t.key === x.key)?.send.routing?.enableSource),
+        ...routingSummary(plannedSetups('<run>', c), (x) => routedTargets(c).find((t) => t.key === x.key)?.send.routing),
         ...(p.advice && p.advice.peak > p.advice.capacity && (!p.parts || mode === 'parallel') && !start ? [`Note: ${p.advice.lines[p.advice.lines.length - 1]}`] : []),
       ];
       if (!confirm) return confirmFirst(lines, { startRunArgs: { ...args, spec: p.spec } });

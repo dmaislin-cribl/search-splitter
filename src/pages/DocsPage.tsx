@@ -506,6 +506,29 @@ export default function DocsPage() {
             card shows why and offers <strong>Clean up now</strong>, which can also remove a Route you kept.
           </li>
           <li>
+            <strong>Commit and deploy.</strong> When you pick a Worker Group, New run checks it first (read-only): which files have
+            uncommitted edits, and which changes are committed but not deployed yet. Then choose who commits and deploys:
+            <ul>
+              <li>
+                <em>The app commits its files and deploys</em> (default). It commits only its own files. If the group has other
+                people&apos;s committed changes that aren&apos;t deployed, it doesn&apos;t deploy over them: it commits and waits for
+                someone to deploy in Stream, unless you tick <em>Deploy them too</em>.
+              </li>
+              <li>
+                <em>I&apos;ll commit and deploy in Stream</em>, for groups where changes go through review. The app adds the Route and
+                commits and deploys nothing. The run page says exactly what to commit, and the run checks every 30 seconds and starts
+                once the group runs the new version. Cleanup works the same way.
+              </li>
+            </ul>
+          </li>
+          <li>
+            <strong>Cribl Lake and Lakehouse.</strong> Under <em>Cribl Lake datasets</em>, pick a Lake dataset or name a new one. The run
+            creates the dataset if it is new, adds a Cribl Lake Destination for it (<code>search_splitter_lake_&lt;dataset&gt;</code>, the same
+            settings Cribl uses for one made in Stream) and routes to it, alone or with other Destinations. The Lake Destination stays after
+            the run, so later runs reuse it. For a Lakehouse dataset, pick the group&apos;s Cribl Lakehouse Destination (type
+            <code>cribl_search_engine</code>); the app doesn&apos;t create those.
+          </li>
+          <li>
             <strong>Reusable Route.</strong> For scheduled or back-to-back runs to the same Destinations, choose <em>A reusable Route for
             every run to these Destinations</em>. Its id and marker come from the Worker Group and the set of Destinations
             (<code>search_splitter_shared_&lt;hash&gt;</code>), so every such run shares it. The first run adds it, commits and deploys; later
@@ -758,8 +781,10 @@ export default function DocsPage() {
           not as you, so a run can only do what those policies allow. Exports and sends also need Search runtime permissions
           (export to Lake or Search, send to a Worker Group or URL). Creating a Lakehouse engine or dataset, deleting datasets and
           Dataset Intelligence each need their own grants. Routing to Stream Destinations reads each group&apos;s Sources, Destinations, Pipelines,
-          Routes and Git status, and writes only the run&apos;s own Route (<code>search_splitter_*</code>), its Output Router, the Cribl HTTP Source when you asked
-          to turn it on, a commit of those files and a deploy. Alerts to notification targets need the grants to list and create notification
+          Routes, Git status and the files changed since its deployed version. It writes only the app&apos;s own objects (<code>search_splitter_*</code>): the
+          run&apos;s Route, its Output Router and Cribl Lake Destinations, plus a new Lake dataset when you name one and the Cribl HTTP Source when you
+          asked to turn it on. It commits only those files and deploys, unless other people&apos;s undeployed changes would go live too or you chose to
+          commit and deploy in Stream yourself. Alerts to notification targets need the grants to list and create notification
           targets and to create saved searches and their notifications. If one is missing, the chunk or step fails and its error
           names the grant.
           Lakehouse engine sizes are {ENGINE_SIZES.join(', ')}; engines are billed by size until you delete them.

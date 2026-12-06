@@ -363,6 +363,15 @@ export class FakeCribl {
         g.routes = next;
         return json({ count: 1, items: [g.routes] });
       }
+      if (rest.startsWith('/version/files') && method === 'GET') {
+        // Files changed since a commit: every commit after it (all of them when it is the initial
+        // version), plus the working tree, as git diff --name-status would report.
+        const since = url.searchParams.get('commit') ?? '';
+        const at = since ? g.commits.findIndex((c) => c.commit.startsWith(since) || since.startsWith(c.commit)) : -1;
+        const later = g.commits.slice(at + 1).flatMap((c) => c.files);
+        const names = [...new Set([...later, ...g.pending])];
+        return json({ count: 1, items: [{ count: names.length, items: names.map((name) => ({ name, state: 'M' })) }] });
+      }
       if (rest === '/version/status' && method === 'GET') return json({ count: 1, items: [{ modified: [...g.pending], created: [], deleted: [], not_added: [], conflicted: [], renamed: [], staged: [], files: [] }] });
       if (rest === '/version/commit' && method === 'POST') {
         const b = JSON.parse(body ?? '{}');

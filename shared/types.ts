@@ -155,6 +155,22 @@ export interface StreamRouting {
    * that sends there. The first run adds it (commit + deploy); later runs find it and start without
    * a deploy. It is never removed automatically (`cleanup` does not apply). */
   reuse?: boolean;
+  /** Route mode: who commits and deploys. 'auto' (default): the app commits only its files and
+   * deploys. 'manual': the app writes the Route and waits for someone to commit and deploy in Stream. */
+  deploy?: 'auto' | 'manual';
+  /** Auto deploy: also make other people's committed-but-undeployed changes in the group live.
+   * Without it the app commits its own files and waits for someone to deploy in Stream. */
+  deployOthers?: boolean;
+  /** Route mode: Cribl Lake Destinations the app creates (id search_splitter_lake_<dataset>) and
+   * routes to, each for a Lake dataset it creates first if asked. Their ids are also in `outputs`. */
+  lakeOutputs?: LakeOutputPlan[];
+}
+
+/** A Cribl Lake Destination the app creates in Stream for one Lake dataset (lake `default`). */
+export interface LakeOutputPlan {
+  datasetId: string;
+  /** Create the Lake dataset first if it doesn't exist. */
+  create?: { retentionDays: number; searchVersion?: LakeSearchVersion };
 }
 
 /** What the engine set up in Stream for one routed send target, and its cleanup. */
@@ -171,6 +187,20 @@ export interface StreamSetup {
   shared?: boolean;
   /** Reusable Route: it was already in place, so this run committed and deployed nothing. */
   reused?: boolean;
+  /** Waiting for someone to act in Stream: 'commit' (manual mode: commit and deploy the files) or
+   * 'deploy' (the app committed, but deploying would publish other people's changes). */
+  awaiting?: 'commit' | 'deploy';
+  /** The version the group ran when the app wrote its changes; a deploy is seen as a change from it. */
+  baseVersion?: string;
+  /** Other people's committed, undeployed files in the group, found before deploying. */
+  othersUndeployed?: string[];
+  /** Cleanup changed the Routing table but left committing and deploying to the user. */
+  cleanupUncommitted?: boolean;
+  /** Cribl Lake Destinations to create (copied from the routing). Kept after the run. */
+  lakeOutputs?: LakeOutputPlan[];
+  /** Lake Destinations and datasets this setup created. */
+  createdOutputs?: string[];
+  createdDatasets?: string[];
   outputs: string[];
   state: 'pending' | 'ready' | 'failed';
   /** Commit that added the Route, and the one that cleaned it up. */

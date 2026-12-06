@@ -8,14 +8,42 @@
 // Pure helpers here (planning, checks, file lists); the API calls are in shared/api.ts and the steps
 // in shared/engine.ts (setupStreamRouting, cleanupStreamRouting).
 
-import { CUSTOM_URL_GROUP, MARKER_FIELD, MAX_ROUTED_OUTPUTS, markerFor, sharedRouteKey, targetMarker, validateSendTarget } from './query.js';
+import { CUSTOM_URL_GROUP, lakeOutputId, MARKER_FIELD, MAX_ROUTED_OUTPUTS, markerFor, sharedRouteKey, targetMarker, validateSendTarget } from './query.js';
 import type { CacheDestination, RunConfig, SendTarget, StreamRouting, StreamSetup } from './types.js';
 
 export const CRIBL_HTTP_ID = 'in_cribl_http';
 export const CRIBL_HTTP_INPUT = `cribl_http:${CRIBL_HTTP_ID}`;
-export { MARKER_FIELD, markerFor, sharedRouteKey, targetMarker };
+export { lakeOutputId, MARKER_FIELD, markerFor, sharedRouteKey, targetMarker };
+
+/**
+ * A Cribl Lake Destination for one dataset, with the settings Cribl gives one made in its UI (as on
+ * a real Cloud org): Lake storage `cribl_lake`, gzip, JSON. Fields left out take Cribl's defaults.
+ */
+export function buildLakeOutput(datasetId: string): RawConf {
+  return {
+    id: lakeOutputId(datasetId),
+    type: 'cribl_lake',
+    destPath: datasetId,
+    storageLocationId: 'cribl_lake',
+    dynamicDataset: false,
+    compress: 'gzip',
+    format: 'json',
+    onBackpressure: 'block',
+    systemFields: ['cribl_pipe'],
+    streamtags: [],
+    description: `Added by the Search Splitter app: writes to Cribl Lake dataset ${datasetId}. Kept between runs; remove it in Stream when no Route uses it.`,
+  };
+}
+
+/** Whether a setup writes the Destinations file (Output Router or new Lake Destinations). */
+export function touchesOutputs(s: Pick<StreamSetup, 'routerId' | 'lakeOutputs'>): boolean {
+  return !!s.routerId || !!s.lakeOutputs?.length;
+}
+
 /** Routes and Output Routers the app creates start with this; it never changes anything else. */
 export const ROUTE_PREFIX = 'search_splitter_';
+/** Prefix of the Cribl Lake Destinations the app creates (kept after runs; offered in the picker). */
+export const LAKE_OUTPUT_PREFIX = `${ROUTE_PREFIX}lake_`;
 export const PASSTHRU = 'passthru';
 export { MAX_ROUTED_OUTPUTS };
 /** After deploying, wait this long for the group to report the new version before starting anyway. */
@@ -62,7 +90,7 @@ export function checkCriblHttp(input: RawConf | undefined): SourceCheck {
 /** Destinations a user can route to: not the `default` alias, not Output Routers, not our own. */
 export function pickableOutputs(outputs: RawConf[]): Array<{ id: string; type: string }> {
   return outputs
-    .filter((o) => typeof o.id === 'string' && o.type !== 'default' && o.type !== 'router' && !String(o.id).startsWith(ROUTE_PREFIX))
+    .filter((o) => typeof o.id === 'string' && o.type !== 'default' && o.type !== 'router' && (!String(o.id).startsWith(ROUTE_PREFIX) || String(o.id).startsWith(LAKE_OUTPUT_PREFIX)))
     .map((o) => ({ id: String(o.id), type: String(o.type ?? '') }))
     .sort((a, b) => a.id.localeCompare(b.id));
 }
@@ -102,6 +130,7 @@ export function plannedSetups(runId: string, config: Pick<RunConfig, 'delivery' 
         routerId: outputs.length > 1 ? id : undefined,
         outputs,
         ...(shared ? { shared: true } : {}),
+        ...(r.lakeOutputs?.length ? { lakeOutputs: r.lakeOutputs.map((l) => ({ ...l })) } : {}),
         state: 'pending',
         cleanup: 'pending',
       };
@@ -197,6 +226,67 @@ export function pendingConflicts(st: GitStatus | undefined, files: string[]): st
   return files.filter((f) => pending.has(f));
 }
 
+/** Every path the status reports as uncommitted. */
+export function uncommittedPaths(st: GitStatus | undefined): Set<string> {
+  return new Set(st ? statusPaths(st) : []);
+}
+
+/**
+ * Other people's committed but undeployed changes in a group: the group's files that changed since
+ * the version it runs (`/version/files?commit=<deployed>`), minus anything still uncommitted
+ * (whether or not that endpoint counts the working tree). Deploying any new commit makes these live.
+ */
+export function undeployedChanges(group: string, changedSinceDeployed: string[] | undefined, st: GitStatus | undefined): string[] {
+  if (!changedSinceDeployed) return [];
+  const pending = uncommittedPaths(st);
+  const dir = `groups/${group}/`;
+  return [...new Set(changedSinceDeployed)].filter((f) => f.startsWith(dir) && !pending.has(f)).sort();
+}
+
+/** Short names for a list of config files, e.g. "routes.yml, pipelines/main/conf.yml". */
+export function shortFiles(files: string[], group?: string): string {
+  return files.map((f) => (group ? f.replace(`groups/${group}/local/cribl/`, '') : f.split('/').pop())).join(', ');
+}
+
+/** What a pre-flight check of a group found (New run, list_stream_destinations). */
+export interface Preflight {
+  /** The group's own files with uncommitted edits (by anyone). */
+  uncommitted: string[];
+  /** Committed, undeployed changes that a deploy would make live too. */
+  undeployed: string[];
+  /** The version the group runs. */
+  deployed?: string;
+}
+
+/** Reads a group's pre-flight state (read-only): uncommitted files, and committed files a deploy would publish. */
+export async function readPreflight(
+  api: { versionStatus(g: string): Promise<GitStatus | undefined>; groupConfigVersion(g: string): Promise<string | undefined>; filesChangedSince(g: string, c: string): Promise<string[] | undefined> },
+  group: string,
+): Promise<Preflight> {
+  const [status, deployed] = await Promise.all([api.versionStatus(group), api.groupConfigVersion(group)]);
+  const changed = deployed ? await api.filesChangedSince(group, deployed).catch(() => undefined) : undefined;
+  const dir = `groups/${group}/`;
+  return { uncommitted: [...uncommittedPaths(status)].filter((f) => f.startsWith(dir)).sort(), undeployed: undeployedChanges(group, changed, status), deployed };
+}
+
+/** Pre-flight advice for one routed target: which files block an auto commit, and what a deploy publishes. */
+export function preflightAdvice(p: Preflight, s: Pick<StreamSetup, 'group' | 'routerId' | 'lakeOutputs'>, r: StreamRouting): { level: 'ok' | 'warning' | 'danger'; text: string } {
+  const files = configFiles(s.group, { router: touchesOutputs(s), input: !!r.enableSource });
+  const blocked = p.uncommitted.filter((f) => files.includes(f));
+  if ((r.deploy ?? 'auto') === 'manual') {
+    return { level: 'ok', text: `The run adds the Route and waits. In Stream, commit ${shortFiles(files)} and deploy ${s.group}; the chunks start once ${s.group} runs that version.${p.undeployed.length ? ` Note: ${s.group} also has committed changes that aren't deployed yet (${shortFiles(p.undeployed, s.group)}); your deploy makes them live too.` : ''}` };
+  }
+  if (blocked.length) {
+    return { level: 'danger', text: `${s.group} has uncommitted changes in ${shortFiles(blocked)}, the file${blocked.length > 1 ? 's' : ''} the app would commit. The app never commits someone else's edits, so the run would stop. Choose "I'll commit and deploy in Stream", or commit or undo those changes in Stream first.` };
+  }
+  if (p.undeployed.length) {
+    return r.deployOthers
+      ? { level: 'warning', text: `${s.group} has committed changes that aren't deployed yet: ${shortFiles(p.undeployed, s.group)}. As you chose, the app's deploy makes them live too.` }
+      : { level: 'warning', text: `${s.group} has committed changes that aren't deployed yet: ${shortFiles(p.undeployed, s.group)}. Deploying the Route would make them live too, so the app commits only its own files and then waits for someone to deploy ${s.group} in Stream. Tick "Deploy them too" to let the app deploy.` };
+  }
+  return { level: 'ok', text: `Nothing else is waiting to deploy in ${s.group}. The app commits only ${shortFiles(files)} and deploys.` };
+}
+
 /** Routing problems for one send target (the same rules validateSendTarget applies). */
 export function validateRouting(r: StreamRouting | undefined, target: SendTarget): string | undefined {
   if (!r || r.mode === 'manual') return undefined;
@@ -204,18 +294,31 @@ export function validateRouting(r: StreamRouting | undefined, target: SendTarget
 }
 
 /** Plain-language lines describing what route mode changes in Stream, for confirmations. */
-export function routingSummary(setups: StreamSetup[], enableSource: (s: StreamSetup) => boolean): string[] {
+export function routingSummary(setups: StreamSetup[], routingFor: (s: StreamSetup) => StreamRouting | undefined): string[] {
   return setups.flatMap((s) => {
+    const r = routingFor(s);
+    const enable = !!r?.enableSource;
+    const files = configFiles(s.group, { router: touchesOutputs(s), input: enable }).map((f) => f.split('/').pop()).join(', ');
+    const manual = r?.deploy === 'manual';
+    const lake = (s.lakeOutputs ?? []).map((l) => `${l.create ? `create Lake dataset ${l.datasetId} (${l.create.retentionDays} days retention, if it doesn't exist) and ` : ''}add Cribl Lake Destination ${lakeOutputId(l.datasetId)} writing to ${l.datasetId}, if it isn't there yet; it stays after the run`);
+    const lakeLines = lake.map((l) => `Worker Group ${s.group}: ${l}.`);
+    const how = manual
+      ? `does not commit or deploy: you commit ${files} and deploy ${s.group} in Stream, and the run waits until ${s.group} runs that version`
+      : r?.deployOthers
+        ? `commits only ${files} and deploys the group (other committed, undeployed changes in ${s.group} go live too, as you chose)`
+        : `commits only ${files} and deploys the group. If ${s.group} has other people's committed changes that aren't deployed yet, it commits only its own files and waits for someone to deploy in Stream instead`;
     if (s.shared) {
       return [
-        `Worker Group ${s.group}: use the reusable Route ${s.routeId} (passthru, only events marked ${MARKER_FIELD}=${s.marker}) ${s.routerId ? `through Output Router ${s.routerId} to ${s.outputs.join(', ')}` : `to Destination ${s.outputs[0]}`}. If it is already in place, nothing in Stream changes and nothing is deployed. If it is missing or was changed, the run adds it at the top of the Routing table${enableSource(s) ? ', turns on the Cribl HTTP Source if it is off,' : ','} commits only ${configFiles(s.group, { router: !!s.routerId, input: enableSource(s) }).map((f) => f.split('/').pop()).join(', ')} and deploys the group (earlier undeployed commits go live too). The Route stays for later runs.`,
+        ...lakeLines,
+        `Worker Group ${s.group}: use the reusable Route ${s.routeId} (passthru, only events marked ${MARKER_FIELD}=${s.marker}) ${s.routerId ? `through Output Router ${s.routerId} to ${s.outputs.join(', ')}` : `to Destination ${s.outputs[0]}`}. If it is already in place, nothing in Stream changes and nothing is deployed. If it is missing or was changed, the run adds it at the top of the Routing table${enable ? ', turns on the Cribl HTTP Source if it is off,' : ''} and ${how}. The Route stays for later runs.`,
       ];
     }
     const lines = [
       `Worker Group ${s.group}: add Route ${s.routeId} at the top of the Routing table (passthru, only this run's events) ${s.routerId ? `to a new Output Router ${s.routerId} that copies them to ${s.outputs.join(', ')}` : `to Destination ${s.outputs[0]}`}.`,
     ];
-    if (enableSource(s)) lines.push(`Worker Group ${s.group}: turn on the Cribl HTTP Source ${CRIBL_HTTP_ID} if it is off.`);
-    lines.push(`Worker Group ${s.group}: commit only ${configFiles(s.group, { router: !!s.routerId, input: enableSource(s) }).map((f) => f.split('/').pop()).join(', ')} and deploy the group, so the change goes live on its Workers. Earlier commits to this group that were never deployed go live too.`);
+    lines.push(...lakeLines);
+    if (enable) lines.push(`Worker Group ${s.group}: turn on the Cribl HTTP Source ${CRIBL_HTTP_ID} if it is off.`);
+    lines.push(`Worker Group ${s.group}: the app ${how}.`);
     return lines;
   });
 }

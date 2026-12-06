@@ -69,7 +69,9 @@ policies:
   #     and later removes or disables only that Route; every other Route is sent back unchanged.
   #   - version/commit: commits only routes.yml (plus outputs.yml / inputs.yml when changed), never
   #     other pending changes; setup and cleanup stop if those files hold someone else's edits.
-  #   - deploy: deploys that commit to the group.
+  #   - deploy: deploys that commit to the group, unless the group also has other people's
+  #     committed, undeployed changes (then the run waits for someone to deploy in Stream), or the
+  #     user chose "I'll commit and deploy in Stream" (the app commits and deploys nothing).
   # A reusable Route (search_splitter_shared_<hash>, one per group and Destination set) is added the same
   # way, once, and is never removed or changed by cleanup; later runs only read it.
   - object: '/m/*/system/inputs/*'
@@ -83,6 +85,10 @@ policies:
   - object: '/m/*/routes/default'
     actions: ['GET', 'PATCH']
   - object: '/m/*/version/status'
+    actions: ['GET']
+  # Pre-flight: files changed since the version a group runs, to find other people's committed but
+  # undeployed changes that a deploy would make live too (read-only; shown before Start).
+  - object: '/m/*/version/files'
     actions: ['GET']
   # Commits go to the Leader with the group named in the body ({message, group, effective, files});
   # Cribl refuses an effective commit without a group. The group-scoped path is kept for older Leaders.

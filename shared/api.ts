@@ -504,6 +504,18 @@ export class CriblApi {
     return (await res.json())?.items?.[0];
   }
 
+  /** The group's files that changed since a commit (`/version/files?commit=`); undefined when the
+   * Leader doesn't offer it. Used to find committed changes that a deploy would make live too. */
+  async filesChangedSince(group: string, commit: string): Promise<string[] | undefined> {
+    const res = await this.call(this.gp(group, `/version/files?commit=${encodeURIComponent(commit)}`));
+    if (res.status === 404 || res.status === 501) return undefined;
+    if (!res.ok) return toError(res);
+    const body = await res.json();
+    const first = body?.items?.[0];
+    const list: unknown[] = Array.isArray(first?.items) ? first.items : Array.isArray(body?.items) ? body.items : [];
+    return list.map((x) => (typeof x === 'string' ? x : (x as { name?: string })?.name)).filter((x): x is string => !!x);
+  }
+
   /** Commits only the given files in the group (effective config). Returns the commit id, or
    * undefined when there was nothing to commit. */
   async commitFiles(group: string, files: string[], message: string): Promise<string | undefined> {

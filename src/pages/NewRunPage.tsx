@@ -797,9 +797,9 @@ export default function NewRunPage() {
     }
     const setups = plannedSetups(runIdPreview, config);
     if (setups.length) {
-      lines.push(...(splitParts ? routingSummary(setups, (x) => !!routedTargets(config).find((t) => t.key === x.key)?.send.routing?.enableSource).map((l) => l.replaceAll(runIdPreview, '<each part>')) : routingSummary(setups, (x) => !!routedTargets(config).find((t) => t.key === x.key)?.send.routing?.enableSource)));
+      lines.push(...(splitParts ? routingSummary(setups, (x) => routedTargets(config).find((t) => t.key === x.key)?.send.routing).map((l) => l.replaceAll(runIdPreview, '<each part>')) : routingSummary(setups, (x) => routedTargets(config).find((t) => t.key === x.key)?.send.routing)));
       const perRun = routedTargets(config).filter((t) => t.send.routing?.mode === 'route' && !t.send.routing.reuse);
-      if (perRun.length) lines.push(`When the run ends, ${setups.some((x) => x.shared) ? 'its own ' : 'the '}Route is ${[...new Set(perRun.map((t) => cleanupLabel(t.send.routing!.cleanup)))].join(' or ')}${splitParts ? ' (each part adds and cleans up its own)' : ''}.`);
+      if (perRun.length) lines.push(`When the run ends, ${setups.some((x) => x.shared) ? 'its own ' : 'the '}Route is ${[...new Set(perRun.map((t) => cleanupLabel(t.send.routing!.cleanup)))].join(' or ')}${splitParts ? ' (each part adds and cleans up its own)' : ''}${perRun.some((t) => t.send.routing?.deploy === 'manual') ? '; you commit and deploy that change in Stream too' : ''}.`);
       if (setups.some((x) => x.shared)) lines.push(`The reusable Route stays in Stream after the run${splitParts ? '; every part uses the same one' : ''}.`);
     }
     if (verifyCounts) lines.push(`Afterwards it counts the source for each chunk (${fmtNum(n)} count searches) and compares with what was delivered.`);

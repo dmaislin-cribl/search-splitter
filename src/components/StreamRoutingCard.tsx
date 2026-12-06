@@ -1,10 +1,10 @@
 import { Alert, Button, Card, Modal, Pill, Text } from '@capra/core';
 import type { Run, StreamSetup } from '../../shared/types';
-import { MARKER_FIELD, routedTargets, routeFilter } from '../../shared/streamRouting';
+import { configFiles, MARKER_FIELD, routedTargets, routeFilter, shortFiles, touchesOutputs } from '../../shared/streamRouting';
 import { CUSTOM_URL_GROUP } from '../../shared/query';
 import { HelpHeading } from './HelpTip';
 
-const SETUP: Record<StreamSetup['state'], { text: string; appearance: 'info' | 'success' | 'danger' }> = {
+const SETUP: Record<StreamSetup['state'], { text: string; appearance: 'info' | 'success' | 'danger' | 'warning' }> = {
   pending: { text: 'Setting up', appearance: 'info' },
   ready: { text: 'Live', appearance: 'success' },
   failed: { text: 'Setup failed', appearance: 'danger' },
@@ -53,13 +53,17 @@ export default function StreamRoutingCard({ run, busy, onCleanup }: { run: Run; 
         <div className="stack-md">
           {setups.map((s) => {
             // After the run: say where the Route stands now, not how setup went.
-            const st = !finished || s.state !== 'ready'
+            const st = s.awaiting && s.state === 'pending' && !finished
+              ? { text: s.awaiting === 'commit' ? 'Waiting for you to commit and deploy' : 'Waiting for a deploy', appearance: 'warning' as const }
+              : !finished || s.state !== 'ready'
               ? SETUP[s.state]
               : s.shared
                 ? { text: 'Reusable, still in Stream', appearance: 'info' as const }
                 : s.written
                 ? { text: s.cleanup === 'completed' ? 'Disabled in Stream' : 'Still in Stream', appearance: 'info' as const }
-                : { text: 'Removed from Stream', appearance: 'success' as const };
+                : s.cleanupUncommitted
+                  ? { text: 'Removed, not yet deployed', appearance: 'warning' as const }
+                  : { text: 'Removed from Stream', appearance: 'success' as const };
             const cl = CLEANUP[s.cleanup];
             const keptOrFailed = !s.shared && finished && s.written && (s.cleanup === 'failed' || s.cleanup === 'skipped');
             const canRemoveDisabled = !s.shared && finished && s.written && s.cleanup === 'completed';
@@ -87,6 +91,20 @@ export default function StreamRoutingCard({ run, busy, onCleanup }: { run: Run; 
                   <Text variant="body-sm-normal" color="subtle">
                     {`${s.reused ? 'This run found the reusable Route already in place, so it changed nothing in Stream and deployed nothing.' : s.commit ? 'This run added the reusable Route.' : ''} It stays for later runs to the same Destinations and is never removed by the app: remove ${s.routeId}${s.routerId ? ` and Output Router ${s.routerId}` : ''} in Stream when no run needs it.`.trim()}
                   </Text>
+                )}
+                {s.awaiting && s.state === 'pending' && (
+                  <Alert appearance="warning" layout="inline" title={s.awaiting === 'commit' ? 'Commit and deploy in Stream' : `Deploy ${s.group} in Stream`}>
+                    {`${s.awaiting === 'commit'
+                      ? `The app added the Route but, as chosen, did not commit or deploy. In Stream, commit ${shortFiles(configFiles(s.group, { router: touchesOutputs(s), input: !!s.enabledSource }))} and deploy ${s.group}.`
+                      : `The app committed the Route${s.commit ? ` (${s.commit.slice(0, 7)})` : ''} but did not deploy${s.othersUndeployed?.length ? `, because ${s.group} also has other committed changes that aren't deployed yet (${shortFiles(s.othersUndeployed, s.group)}) and a deploy makes them live too` : ''}. Deploy ${s.group} in Stream when that's OK.`} The run checks every 30 seconds and starts by itself; Stop ends the wait.`}
+                  </Alert>
+                )}
+                {finished && s.cleanupUncommitted && (
+                  <Alert appearance="warning" layout="inline" title="Finish the cleanup in Stream">
+                    {s.cleanupCommit
+                      ? `The app ${s.written ? 'disabled' : 'removed'} the Route and committed ${s.cleanupCommit.slice(0, 7)}, but did not deploy, because ${s.group} has other committed changes that aren't deployed yet. Deploy ${s.group} in Stream to apply it.`
+                      : `The app ${s.written ? 'disabled' : 'removed'} the Route in the Routing table but, as chosen, did not commit or deploy. In Stream, commit ${shortFiles(configFiles(s.group, { router: !!s.routerId }))} and deploy ${s.group}.`}
+                  </Alert>
                 )}
                 {s.error && <Alert appearance={s.state === 'failed' ? 'danger' : 'warning'} layout="inline">{s.error}</Alert>}
                 {(keptOrFailed || canRemoveDisabled) && (

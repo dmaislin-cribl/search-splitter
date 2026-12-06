@@ -111,7 +111,14 @@ Nothing can be deleted through the endpoint: no runs, datasets, caches or schedu
    For repeated or scheduled runs to the same Destinations, offer `routeReuse: true`: one reusable Route per Worker Group and Destination set. The first run adds it (one commit and deploy); later runs find it in place and start without changing Stream. It is never removed by the app, and `routeCleanup` does not apply.
 4. `start_run`'s confirmation lists exactly what changes in Stream. Read it to the user.
 
-Setup stops the run, without committing, if the group's Routes file already holds someone else's uncommitted changes. `manualRouting: true` changes nothing in Stream and gives the events `sc_route` so the user can write their own Route. QuickConnect is never used: it applies to a whole Source.
+**Commit and deploy.** `list_stream_destinations` returns `preflight`: `uncommitted` files and `undeployed` changes (committed in the group but not live). Tell the user what it found.
+- Default (`routeDeploy: "auto"`): the app commits only its files and deploys. If `undeployed` is not empty, it commits and then waits for someone to deploy in Stream, because a deploy would make those changes live too. Offer `deployOthers: true` only if the user agrees to deploy them.
+- If `uncommitted` lists `routes.yml` (or `outputs.yml` with an Output Router), an auto commit would stop. Offer `routeDeploy: "manual"`.
+- `routeDeploy: "manual"`, for change-controlled groups: the app adds the Route, commits and deploys nothing, and the run waits until the user commits and deploys in Stream. Cleanup also leaves the commit and deploy to them.
+
+**Cribl Lake and Lakehouse.** `routeToLake: [{"dataset": "fw_replay", "createDataset": true, "retentionDays": 30}]` makes the run create the Lake dataset (if asked), add a Cribl Lake Destination `search_splitter_lake_<dataset>` and route to it alongside `routeTo`. That Destination stays after the run. For a Lakehouse dataset, use `routeTo` with the group's existing Destination of type `cribl_search_engine`; the app doesn't create Lakehouse Destinations.
+
+Setup stops the run, without committing, if the group's Routes file already holds someone else's uncommitted changes (auto mode). `manualRouting: true` changes nothing in Stream and gives the events `sc_route` so the user can write their own Route. QuickConnect is never used: it applies to a whole Source.
 
 **Exactly-once to Stream:** use `delivery: "lake"`. When `get_run` shows `waiting_to_send`, call `send_cache` (confirm).
 

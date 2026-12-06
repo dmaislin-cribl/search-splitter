@@ -1,11 +1,12 @@
 import { Alert, Button, Checkbox, Radio, RadioGroup, SelectField, Text, Toast, type Key } from '@capra/core';
 import { Copy, Reload } from '@capra/icons';
 import { useEffect, useState } from 'react';
-import { CUSTOM_URL_GROUP, MAX_ROUTED_OUTPUTS, targetMarker } from '../../../shared/query';
-import { checkCriblHttp, CRIBL_HTTP_ID, MARKER_FIELD, pickableOutputs, routeFilter, type SourceCheck } from '../../../shared/streamRouting';
+import { CUSTOM_URL_GROUP, lakeOutputId, MAX_ROUTED_OUTPUTS, targetMarker } from '../../../shared/query';
+import { checkCriblHttp, CRIBL_HTTP_ID, MARKER_FIELD, pickableOutputs, preflightAdvice, readPreflight, routeFilter, type Preflight, type SourceCheck } from '../../../shared/streamRouting';
 import type { StreamRouting } from '../../../shared/types';
 import { api } from '../../lib/clients';
 import { HelpHeading } from '../HelpTip';
+import LakeRouteTargets from './LakeRouteTargets';
 
 export const DEFAULT_ROUTING: StreamRouting = { mode: 'route', outputs: [], cleanup: 'remove' };
 
@@ -22,6 +23,8 @@ interface Props {
 interface GroupInfo {
   check?: SourceCheck;
   outputs?: Array<{ id: string; type: string }>;
+  /** Uncommitted and undeployed changes in the group; undefined if it couldn't be read. */
+  preflight?: Preflight;
   error?: string;
 }
 
@@ -32,8 +35,8 @@ function loadGroup(group: string, fresh = false): Promise<GroupInfo> {
   if (fresh) cache.delete(group);
   let p = cache.get(group);
   if (!p) {
-    p = Promise.all([api.streamInput(group, CRIBL_HTTP_ID), api.streamOutputs(group)])
-      .then(([input, outputs]) => ({ check: checkCriblHttp(input), outputs: pickableOutputs(outputs) }))
+    p = Promise.all([api.streamInput(group, CRIBL_HTTP_ID), api.streamOutputs(group), readPreflight(api, group).catch(() => undefined)])
+      .then(([input, outputs, preflight]) => ({ check: checkCriblHttp(input), outputs: pickableOutputs(outputs), preflight }))
       .catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
     cache.set(group, p);
   }
@@ -69,7 +72,14 @@ export default function StreamTargetPanel({ group, routing, onChange, runId, tar
   const reuse = routing.mode === 'route' && !!routing.reuse;
   const filter = routeFilter(marker);
   const set = (patch: Partial<StreamRouting>) => onChange({ ...routing, ...patch });
-  const outputItems = (info?.outputs ?? []).map((o) => ({ id: o.id, label: o.id, description: o.type }));
+  const planned = (routing.lakeOutputs ?? []).map((l) => l.datasetId);
+  const outputItems = [
+    ...(info?.outputs ?? []).map((o) => ({ id: o.id, label: o.id, description: o.type === 'cribl_search_engine' ? 'cribl_search_engine (Lakehouse)' : o.type })),
+    ...planned
+      .map((d) => lakeOutputId(d))
+      .filter((id) => !(info?.outputs ?? []).some((o) => o.id === id))
+      .map((id) => ({ id, label: id, description: 'cribl_lake (added when the run starts)' })),
+  ];
   const chosen = routing.outputs;
   const forbidden = info?.error && /HTTP 403|forbidden|not authori/i.test(info.error);
 
@@ -125,12 +135,18 @@ export default function StreamTargetPanel({ group, routing, onChange, runId, tar
             showSelectAllButton={false}
             required
             items={outputItems}
-            value={chosen.filter((o) => !info?.outputs || info.outputs.some((x) => x.id === o))}
+            value={chosen.filter((o) => !info?.outputs || outputItems.some((x) => x.id === o))}
             placeholder={info ? (info.error ? 'Could not list Destinations' : outputItems.length ? 'Choose one or more Destinations' : 'No Destinations in this group') : 'Loading Destinations…'}
             appearance={showErr(!chosen.length) ? 'danger' : chosen.length > MAX_ROUTED_OUTPUTS ? 'warning' : 'default'}
             helperText={chosen.length > MAX_ROUTED_OUTPUTS ? `Choose at most ${MAX_ROUTED_OUTPUTS}.` : undefined}
-            onChange={(keys: Set<Key>) => set({ outputs: [...keys].map(String) })}
+            onChange={(keys: Set<Key>) => {
+              const next = [...keys].map(String);
+              // Unpicking a planned Lake Destination drops its dataset too.
+              const lake = (routing.lakeOutputs ?? []).filter((l) => next.includes(lakeOutputId(l.datasetId)));
+              set({ outputs: next, lakeOutputs: lake.length ? lake : undefined });
+            }}
           />
+          <LakeRouteTargets group={group} routing={routing} onChange={onChange} />
           <RadioGroup
             name={`reuse-${targetKey}`}
             aria-label="Which Route"
@@ -153,9 +169,38 @@ export default function StreamTargetPanel({ group, routing, onChange, runId, tar
                 ? `One passthru Route at the top of ${group || 'default'}'s Routing table sends ${reuse ? 'the' : "this run's"} events, unchanged, to ${chosen[0]}.`
                 : `One passthru Route at the top of ${group || 'default'}'s Routing table sends ${reuse ? 'the' : "this run's"} events to one Output Router, which copies every event to all ${chosen.length}: ${chosen.join(', ')}.`}
             {reuse
-              ? ` The events carry ${MARKER_FIELD}="${marker}" (the same for every run to these Destinations) so the Route can find them; passthru keeps that field. When the Route is added, the app commits only the Routes file${chosen.length > 1 ? ' and the Destinations file' : ''} and deploys ${group || 'default'}.`
-              : ` The events carry ${MARKER_FIELD}="${marker}" so the Route can find them; passthru keeps that field. When the Route is added and removed, the app commits only the Routes file${chosen.length > 1 ? ' and the Destinations file' : ''} and deploys ${group || 'default'}.`}
+              ? ` The events carry ${MARKER_FIELD}="${marker}" (the same for every run to these Destinations) so the Route can find them; passthru keeps that field. ${routing.deploy === 'manual' ? `When the Route is added, you commit the Routes file${chosen.length > 1 ? ' and the Destinations file' : ''} and deploy ${group || 'default'} in Stream.` : `When the Route is added, the app commits only the Routes file${chosen.length > 1 ? ' and the Destinations file' : ''} and deploys ${group || 'default'}.`}`
+              : ` The events carry ${MARKER_FIELD}="${marker}" so the Route can find them; passthru keeps that field. ${routing.deploy === 'manual' ? `When the Route is added and removed, you commit the Routes file${chosen.length > 1 ? ' and the Destinations file' : ''} and deploy ${group || 'default'} in Stream.` : `When the Route is added and removed, the app commits only the Routes file${chosen.length > 1 ? ' and the Destinations file' : ''} and deploys ${group || 'default'}.`}`}
           </Text>
+          <RadioGroup
+            name={`deploy-${targetKey}`}
+            aria-label="Commit and deploy"
+            layout="horizontal"
+            value={routing.deploy ?? 'auto'}
+            onChange={(e) => set({ deploy: e.target.value === 'manual' ? 'manual' : undefined })}
+          >
+            <Radio value="auto">The app commits its files and deploys</Radio>
+            <Radio value="manual">I&apos;ll commit and deploy in Stream</Radio>
+          </RadioGroup>
+          {info?.preflight ? (() => {
+            const advice = preflightAdvice(info.preflight, { group: group || 'default', routerId: chosen.length > 1 ? 'router' : undefined }, routing);
+            return (
+              <div className="stack-sm">
+                <Alert appearance={advice.level === 'ok' ? 'info' : advice.level} layout="inline">{advice.text}</Alert>
+                {(routing.deploy ?? 'auto') === 'auto' && info.preflight.undeployed.length > 0 && (
+                  <Checkbox checked={!!routing.deployOthers} onChange={(e) => set({ deployOthers: e.target.checked || undefined })}>
+                    {`Deploy them too (they go live on ${group || 'default'}'s Workers with the Route)`}
+                  </Checkbox>
+                )}
+              </div>
+            );
+          })() : info && !info.error ? (
+            <Text variant="body-sm-normal" color="subtle">
+              {(routing.deploy ?? 'auto') === 'manual'
+                ? `The run adds the Route and waits until ${group || 'default'} is committed and deployed in Stream.`
+                : `The app commits only its files and deploys. It couldn't check ${group || 'default'} for other changes waiting to deploy; when it starts, it checks again and waits for you to deploy if there are any.`}
+            </Text>
+          ) : null}
           {!reuse && (<>
           <RadioGroup
             name={`cleanup-${targetKey}`}

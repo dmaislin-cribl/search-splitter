@@ -47,6 +47,7 @@ export const TOUR_STEPS: TourStep[] = [
     to: '/runs/new',
     body: [
       'Direct to Stream sends each chunk to a Worker Group. Lake cache saves everything first and sends once you confirm. Export writes to a Lake or Lakehouse (Search) dataset you keep. Search only leaves the results in Cribl Search.',
+      'For Stream, Route to Destinations adds a Route that sends only this run\'s events to the Destinations or Cribl Lake datasets you pick. The app commits and deploys only its own files, waits when other changes would deploy too, or leaves the commit and deploy to you.',
       'Exports and sends keep their results in Cribl Search history (tee=true) by default. New Lake datasets are type v2 unless you choose v1. For big exports a Recommended approach card explains when Direct to Stream would be faster; nothing changes unless you choose it.',
     ],
   },

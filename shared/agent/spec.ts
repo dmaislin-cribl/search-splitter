@@ -4,7 +4,7 @@
 
 import { DEFAULT_LAUNCH_GAP_SECONDS, DEFAULT_STALL_MINUTES } from '../flow.js';
 import { chunkLabel, type ChunkUnit } from '../chunking.js';
-import { CUSTOM_URL_GROUP } from '../query.js';
+import { CUSTOM_URL_GROUP, lakeOutputId } from '../query.js';
 import { cacheDatasetId } from '../runs.js';
 import { DEFAULT_TAG_FIELD } from '../tags.js';
 import { ENGINE_SIZES, type CacheDestination, type EngineSize, type ExtraField, type LakeSearchVersion, type RunConfig, type Settings, type StreamRouting, type TimeZoneMode } from '../types.js';
@@ -35,15 +35,38 @@ export interface SpecDestination {
   enableSource?: boolean;
   /** routeTo: use one reusable Route for every run to these Destinations (kept between runs). */
   routeReuse?: boolean;
+  /** Route to Cribl Lake datasets through Lake Destinations the app creates (search_splitter_lake_<dataset>). */
+  routeToLake?: SpecLakeRoute[];
+  /** routeTo: who commits and deploys (default auto). */
+  routeDeploy?: 'auto' | 'manual';
+  /** routeTo + auto: deploy even over other people's undeployed commits. */
+  deployOthers?: boolean;
   /** stream: leave Stream to the user, but mark the events with sc_route so a Route can match them. */
   manualRouting?: boolean;
 }
 
 /** Routing for a stream send from the spec fields (undefined: Stream's Routes decide, unmarked). */
-export function routingFromSpec(r: { routeTo?: string[]; routeCleanup?: 'remove' | 'disable' | 'keep'; enableSource?: boolean; manualRouting?: boolean; routeReuse?: boolean }): StreamRouting | undefined {
-  if (r.routeTo?.length) {
-    const out: StreamRouting = { mode: 'route', outputs: r.routeTo.map(String), cleanup: r.routeCleanup ?? 'remove', enableSource: r.enableSource || undefined };
+/** A Lake dataset to route to through a Cribl Lake Destination the app creates. */
+export interface SpecLakeRoute {
+  dataset: string;
+  /** Create the dataset if it doesn't exist (retentionDays, default 30). */
+  createDataset?: boolean;
+  retentionDays?: number;
+  lakeVersion?: 'v1' | 'v2';
+}
+
+export function routingFromSpec(r: { routeTo?: string[]; routeToLake?: SpecLakeRoute[]; routeCleanup?: 'remove' | 'disable' | 'keep'; enableSource?: boolean; manualRouting?: boolean; routeReuse?: boolean; routeDeploy?: 'auto' | 'manual'; deployOthers?: boolean }): StreamRouting | undefined {
+  const lake = (r.routeToLake ?? []).filter((l) => l && typeof l.dataset === 'string' && l.dataset.trim());
+  if (r.routeTo?.length || lake.length) {
+    const lakeOutputs = lake.map((l) => ({
+      datasetId: l.dataset.trim(),
+      ...(l.createDataset ? { create: { retentionDays: l.retentionDays ?? 30, ...(l.lakeVersion ? { searchVersion: l.lakeVersion } : {}) } } : {}),
+    }));
+    const out: StreamRouting = { mode: 'route', outputs: [...(r.routeTo ?? []).map(String), ...lakeOutputs.map((l) => lakeOutputId(l.datasetId))], cleanup: r.routeCleanup ?? 'remove', enableSource: r.enableSource || undefined };
+    if (lakeOutputs.length) out.lakeOutputs = lakeOutputs;
     if (r.routeReuse) out.reuse = true;
+    if (r.routeDeploy === 'manual') out.deploy = 'manual';
+    if (r.deployOthers) out.deployOthers = true;
     return out;
   }
   if (r.manualRouting) return { mode: 'manual', outputs: [], cleanup: 'remove' };
@@ -100,6 +123,12 @@ export interface RunSpec {
   enableSource?: boolean;
   /** routeTo: use one reusable Route for every run to these Destinations (kept between runs). */
   routeReuse?: boolean;
+  /** Route to Cribl Lake datasets through Lake Destinations the app creates (search_splitter_lake_<dataset>). */
+  routeToLake?: SpecLakeRoute[];
+  /** routeTo: who commits and deploys (default auto). */
+  routeDeploy?: 'auto' | 'manual';
+  /** routeTo + auto: deploy even over other people's undeployed commits. */
+  deployOthers?: boolean;
   manualRouting?: boolean;
   /** export-lake / export-search. */
   dataset?: string;

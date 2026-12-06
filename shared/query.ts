@@ -25,6 +25,11 @@ export function markerFor(runId: string, key: string): string {
   return `${runId}_${key}`;
 }
 
+/** The id of the Cribl Lake Destination the app creates for a Lake dataset. */
+export function lakeOutputId(datasetId: string): string {
+  return `search_splitter_lake_${datasetId.replace(/[^A-Za-z0-9_]/g, '_')}`.slice(0, 120);
+}
+
 /** Short stable hash (FNV-1a, 8 hex digits). */
 export function shortHash(text: string): string {
   let h = 0x811c9dc5;
@@ -132,6 +137,12 @@ export function validateSendTarget(target: SendTarget): string | undefined {
     if (r.outputs.length > MAX_ROUTED_OUTPUTS) return `Choose at most ${MAX_ROUTED_OUTPUTS} Stream Destinations.`;
     if (new Set(r.outputs).size !== r.outputs.length) return 'A Stream Destination is listed twice.';
     if (r.outputs.some((o) => !/^[A-Za-z0-9_.:-]+$/.test(o))) return 'A Stream Destination id contains invalid characters.';
+    for (const l of r.lakeOutputs ?? []) {
+      if (!DATASET_ID.test(l.datasetId)) return `"${l.datasetId}" is not a valid Lake dataset name (letters, digits, _ and -).`;
+      if (!r.outputs.includes(lakeOutputId(l.datasetId))) return `The Lake Destination for ${l.datasetId} is missing from the Destinations.`;
+      if (l.create && !(l.create.retentionDays >= 1 && l.create.retentionDays <= 3650)) return `Retention for the new Lake dataset ${l.datasetId} must be 1 to 3650 days.`;
+    }
+    if (new Set((r.lakeOutputs ?? []).map((l) => l.datasetId)).size !== (r.lakeOutputs ?? []).length) return 'The same Lake dataset is listed twice.';
     if (!['remove', 'disable', 'keep'].includes(r.cleanup)) return 'Choose what happens to the Route when the run ends.';
   }
   return undefined;
