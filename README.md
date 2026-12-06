@@ -500,7 +500,7 @@ npm run package    # build and pack build/search-splitter-<version>.tgz (bumps t
 1. `npm test` and `npm run build` pass.
 2. `npm run package`, which bumps the patch version in `package.json` (1.0.0 to 1.0.1) and writes `build/search-splitter-<version>.tgz`. Use `-- --minor`, `-- --major` or `-- --version X.Y.Z` for a different version.
 3. Update **Version** under App Metadata below, and the version in the links under [Install](#install).
-4. Publish a GitHub Release `vX.Y.Z` with the `.tgz` attached, and delete older releases (their tags are kept).
+4. Publish a GitHub Release `vX.Y.Z` with the `.tgz` attached, then delete older releases and their tags.
 5. Replace the contents of [search-splitter-app](https://github.com/dmaislin-cribl/search-splitter-app) with the unpacked `.tgz` (README.md from this repo), and push, so Import from Git gets the new version.
 6. Import into Cribl (any option under [Install](#install)) and approve any new permissions.
 
