@@ -2,6 +2,7 @@
 // build. Defaults match New run's for a new run (src/pages/NewRunPage.tsx), so a run started by an
 // agent behaves like one started from the form with the same choices.
 
+import { DEFAULT_LAUNCH_GAP_SECONDS, DEFAULT_STALL_MINUTES } from '../flow.js';
 import { chunkLabel, type ChunkUnit } from '../chunking.js';
 import { CUSTOM_URL_GROUP } from '../query.js';
 import { cacheDatasetId } from '../runs.js';
@@ -89,6 +90,12 @@ export interface RunSpec {
   retries?: number;
   timeoutMinutes?: number;
   adaptive?: boolean;
+  /** Restart a chunk with no progress after this many minutes (0 = off). Default 15. */
+  stallMinutes?: number;
+  /** Tune chunks at a time to throughput. Default true. */
+  tuneConcurrency?: boolean;
+  /** Seconds between chunk starts. Default 10. */
+  launchGapSeconds?: number;
   extraFields?: ExtraField[];
   tags?: string[];
   alert?: 'off' | 'failure' | 'always';
@@ -218,6 +225,9 @@ export function configFromSpec(spec: RunSpec, settings: Settings, opts: { runId:
     maxResults: spec.maxResults,
     targetEvents: spec.chunk ? undefined : spec.targetEvents,
     adaptive: spec.adaptive ?? true,
+    stallMinutes: (spec.stallMinutes ?? DEFAULT_STALL_MINUTES) || undefined,
+    tuneConcurrency: (spec.tuneConcurrency ?? true) || undefined,
+    launchGapSeconds: (spec.launchGapSeconds ?? DEFAULT_LAUNCH_GAP_SECONDS) || undefined,
     alert,
     verifyCounts: spec.verifyCounts || undefined,
   };

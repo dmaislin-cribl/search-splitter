@@ -38,9 +38,12 @@ import { deleteRun, moveRun, sendCommand } from '../lib/actions';
 import { browserEngine } from '../lib/browserEngine';
 import { fmtAgo, fmtDuration, fmtNum, fmtStamp, fmtTime, tzLabel } from '../lib/format';
 import { useAppState, useRun } from '../lib/hooks';
+import { store } from '../lib/clients';
 import HelpTip, { HelpHeading } from '../components/HelpTip';
 import ResizeModal from '../components/ResizeModal';
 import ChunkQueriesDrawer from '../components/ChunkQueriesDrawer';
+import DiagnoseModal, { DiagnosisView } from '../components/DiagnoseModal';
+import { slowestChunk, type Diagnosis } from '../../shared/flow';
 import { runReport } from '../../shared/report';
 
 /** The engine should save a heartbeat at least once a minute; warn well after that. */
@@ -135,6 +138,15 @@ export default function RunDetailPage() {
   const [segment, setSegment] = useState<Segment>();
   const [resizeOpen, setResizeOpen] = useState(false);
   const [queriesOpen, setQueriesOpen] = useState(false);
+  const [diagOpen, setDiagOpen] = useState(false);
+  const [diagnosis, setDiagnosis] = useState<Diagnosis>();
+  useEffect(() => {
+    let live = true;
+    store.diagnosis(id).then((d) => live && setDiagnosis(d)).catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [id]);
 
   // Page title shows live progress, so a background tab tells you how far along the run is.
   const pct = run ? Math.round(runStats(run, Date.now()).fraction * 100) : 0;
@@ -328,6 +340,7 @@ export default function RunDetailPage() {
             <Menu trigger={<IconButton icon={Ellipsis} aria-label="More actions" variant="tertiary" />}>
               <Menu.Item label="Download report (Markdown)" onPress={downloadReport} />
               <Menu.Item label="Show the query each chunk runs" onPress={() => setQueriesOpen(true)} />
+              {slowestChunk(run) && <Menu.Item label="Diagnose slowness" onPress={() => setDiagOpen(true)} />}
               {run.status === 'running' && <Menu.Item label="Change chunks at a time" onPress={() => setResizeOpen(true)} />}
               {active && <Menu.Item label="Copy settings to a new run" onPress={() => navigate('/runs/new', { state: runAgainState(run) })} />}
               {run.engine === 'browser' && backend?.available && (active ? true : run.status !== 'completed') && (
@@ -348,6 +361,7 @@ export default function RunDetailPage() {
         maxConcurrency={settings.maxConcurrency}
         onApply={(c) => act('Change chunk size', () => sendCommand(run, 'resize', c), c.chunkSeconds ? 'Chunk size changed for the chunks that had not started.' : 'Changed.')}
       />
+      <DiagnoseModal run={run} isOpen={diagOpen} onClose={() => setDiagOpen(false)} onDone={setDiagnosis} />
       <ChunkQueriesDrawer isOpen={queriesOpen} onClose={() => setQueriesOpen(false)} config={run.config} runId={run.id} chunks={leaves} tz={run.config.timeZone} />
       <div className="content">
         {run.status === 'running' && waitingToStart(run, Date.now()) && (
@@ -408,6 +422,17 @@ export default function RunDetailPage() {
           </div>
         )}
         {run.cache?.error && <div className="span-12"><Alert appearance="danger" title="Lake cache">{run.cache.error}</Alert></div>}
+
+        {diagnosis && (
+          <div className="span-12">
+            <DiagnosisView
+              d={diagnosis}
+              onTryStream={run.config.delivery === 'export' || run.config.delivery === 'lake'
+                ? () => navigate('/runs/new', { state: { from: { ...runAgainState(run).from, delivery: 'direct', send: { group: settings.sendGroup, tee: false }, export: undefined, lake: undefined } } })
+                : undefined}
+            />
+          </div>
+        )}
 
         {failures.length > 0 && (
           <div className="span-12">
@@ -584,7 +609,7 @@ function ChunksTab({ run, segment, onClearSegment }: { run: Run; segment?: Segme
         <HelpHeading help="The query as the run sent it to each chunk, with the delivery stage the app added.">Query</HelpHeading>
         <div className="mono">{run.config.query}</div>
         <Text variant="body-sm-normal" color="subtle">
-          {run.config.chunkLabel} chunks · {run.config.concurrency} at a time · {run.config.order === 'newest' ? 'newest first' : 'oldest first'} · {tzLabel(run.config.timeZone)} · row limit {fmtNum(run.config.rowLimit)}
+          {run.config.chunkLabel} chunks · {run.flow ? `${Math.min(run.flow.limit, run.throttle?.limit ?? Infinity)} of up to ${run.config.concurrency} at a time (tuned to throughput)` : run.throttle ? `${run.throttle.limit} of ${run.config.concurrency} at a time (Cribl is throttling)` : `${run.config.concurrency} at a time`} · {run.config.order === 'newest' ? 'newest first' : 'oldest first'} · {tzLabel(run.config.timeZone)} · row limit {fmtNum(run.config.rowLimit)}
           {run.config.autoSplit ? ' · auto-split on' : ''} · {run.config.retries} retries · created by {run.createdBy ?? 'unknown'}
         </Text>
       </div>

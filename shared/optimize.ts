@@ -29,6 +29,16 @@ export interface TipInput {
   rangeSeconds?: number;
 }
 
+/** Stages after which Cribl Search can no longer send from the executors (it gathers events on the coordinator). */
+const CENTRALIZING = new Set(['sort', 'order', 'top', 'summarize', 'join', 'limit', 'take', 'dedup', 'distinct', 'timestats', 'count', 'union']);
+/** The stages of a query that make Cribl gather events on the coordinator before send. */
+export function centralizingStages(query: string): string[] {
+  return [...new Set(splitPipes(query.trim()).slice(1).map(opOf).filter((o) => CENTRALIZING.has(o)))];
+}
+
+/** Exports above this many events get the coordinator tip. */
+export const EXPORT_FUNNEL_EVENTS = 10_000_000;
+
 /** Splits a query on top-level pipes, ignoring pipes inside quotes or brackets. */
 export function splitPipes(query: string): string[] {
   const out: string[] = [];
@@ -209,6 +219,30 @@ export function queryTips(input: TipInput): QueryTip[] {
       level: 'info',
       title: 'send is faster without tee',
       detail: 'With tee on, each chunk also keeps its events in Cribl Search. For large replays, turn off "Keep the results in Cribl Search history" so chunks only send.',
+    });
+  }
+
+  // Stages that pull every event onto the coordinator before send.
+  if (input.delivery === 'direct') {
+    const gather = ops.filter((o) => CENTRALIZING.has(o));
+    if (gather.length) {
+      tips.push({
+        id: 'send-centralized',
+        level: 'warning',
+        title: `${[...new Set(gather)].join(', ')} stops send running in parallel`,
+        detail: `send normally runs on the Cribl Search executors, each sending its own events. ${[...new Set(gather)].join(', ')} makes Cribl gather every event on the coordinator first, so one node sends them all. For big replays, send the events as they are and do this in Stream instead.`,
+      });
+    }
+  }
+
+  // Exports always go through the coordinator.
+  const big = (input.estimate?.events ?? 0) >= EXPORT_FUNNEL_EVENTS || (!input.estimate && (input.rangeSeconds ?? 0) >= 7 * 86_400);
+  if ((input.delivery === 'export' || input.delivery === 'lake') && big) {
+    tips.push({
+      id: 'export-coordinator',
+      level: 'info',
+      title: 'Every export goes through the coordinator',
+      detail: 'Cribl Search writes exported events from its coordinator, so chunks running at once share one node, and more chunks at a time can stop helping. Throughput tuning (on by default) finds the number that moves the most. For the fastest bulk move, Direct to Stream sends from the executors in parallel, and Stream can write to Lake or S3.',
     });
   }
 

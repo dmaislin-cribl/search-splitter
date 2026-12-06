@@ -65,6 +65,9 @@ import { kindOf } from './ExplorePage';
 import { startPartRuns, startRun } from '../lib/actions';
 import { api, store } from '../lib/clients';
 import { currentUser } from '../lib/env';
+import { approachAdvice, type Advice } from '../../shared/advice';
+import ApproachAdvice from '../components/newrun/ApproachAdvice';
+import { DEFAULT_LAUNCH_GAP_SECONDS, DEFAULT_STALL_MINUTES, flowStartLimit } from '../../shared/flow';
 import { floorToHour, fmtDuration, fmtNum, fromInputValue, toInputValue, tzLabel } from '../lib/format';
 import { useAppState } from '../lib/hooks';
 import { TEMPLATES, choiceFor, type NewRunState } from '../lib/templates';
@@ -176,6 +179,10 @@ export default function NewRunPage() {
   const [sizeBy, setSizeBy] = useState<'time' | 'events'>(from?.targetEvents ? 'events' : 'time');
   const [targetEvents, setTargetEvents] = useState(from?.targetEvents ?? 100_000);
   const [adaptive, setAdaptive] = useState(from ? !!from.adaptive : true);
+  // Coordinator safeguards (shared/flow.ts): on for new runs; Run again keeps the earlier run's choice.
+  const [stallMin, setStallMin] = useState(from ? from.stallMinutes ?? 0 : DEFAULT_STALL_MINUTES);
+  const [tune, setTune] = useState(from ? !!from.tuneConcurrency : true);
+  const [launchGap, setLaunchGap] = useState(from ? from.launchGapSeconds ?? 0 : DEFAULT_LAUNCH_GAP_SECONDS);
   const [alertWhen, setAlertWhen] = useState<AlertWhen>(from?.alert?.on ?? 'off');
   const [alertNotify, setAlertNotify] = useState<NotifyTarget[]>(from?.alert?.notify ?? []);
   const [ackSecrets, setAckSecrets] = useState(false);
@@ -331,6 +338,9 @@ export default function NewRunPage() {
     maxResults,
     targetEvents: sizeBy === 'events' ? targetEvents : undefined,
     adaptive: adaptive || undefined,
+    stallMinutes: stallMin > 0 ? stallMin : undefined,
+    tuneConcurrency: tune || undefined,
+    launchGapSeconds: launchGap > 0 ? launchGap : undefined,
     alert: alertFrom(alertWhen, alertNotify),
     verifyCounts: verifyCounts || undefined,
   };
@@ -682,6 +692,30 @@ export default function NewRunPage() {
     totalSeconds: suggestion && suggestion.seconds === chunkSeconds ? suggestion.totalSeconds : options.find((o) => o.seconds === chunkSeconds)?.totalSeconds,
   });
   const approval = approvalReasons(cost, settings);
+
+  // Recommended approach (shared/advice.ts): suggested from the size and the query, applied only
+  // when the user chooses it. "Keep my choice" is remembered for this form only.
+  const advice = useMemo(
+    () => approachAdvice({
+      delivery, exportKind, query, events: estimate?.est?.events, bytes: estimate?.est?.bytes,
+      rangeSeconds: earliest !== undefined && latest !== undefined ? latest - earliest : undefined,
+      concurrency, tuneConcurrency: tune, destinations: delivery === 'lake' ? destinations.length : undefined,
+    }),
+    [delivery, exportKind, query, estimate?.est?.events, estimate?.est?.bytes, earliest, latest, concurrency, tune, destinations.length],
+  );
+  const [keptAdvice, setKeptAdvice] = useState<Set<string>>(new Set());
+  const applyAdvice = (a: Advice) => {
+    if (a.action?.kind === 'use-send') {
+      setChoice('direct');
+      Toast.info('Switched to Direct to Stream. Pick the Worker Group, and check it has a route to where the events should land.');
+    } else if (a.action?.kind === 'drop-sort' && a.action.query) {
+      setQuery(a.action.query);
+      Toast.info('Removed the stage that kept send on one node. Check the results with Test on the first chunk.');
+    } else if (a.action?.kind === 'tune-on') {
+      setTune(true);
+      Toast.info('Throughput tuning is on.');
+    }
+  };
   const costLine = [
     cost.events !== undefined ? `about ${fmtNum(cost.events)} events` : undefined,
     cost.bytes !== undefined ? `${fmtTB(cost.bytes)} read` : undefined,
@@ -1021,6 +1055,13 @@ export default function NewRunPage() {
               <RadioTile value="export-search" icon={<Lakehouse />} description="Each chunk writes its events to a Search dataset on a lakehouse engine. Use this to migrate Lake or S3 data into Lakehouse.">Export to a Search dataset (Lakehouse)</RadioTile>
               <RadioTile value="search" icon={<Search />} description="Run the searches only. Results stay in Cribl Search history.">Search only</RadioTile>
             </RadioGroup>
+            <ApproachAdvice
+              advice={advice}
+              kept={keptAdvice}
+              onApply={applyAdvice}
+              onKeep={(id) => setKeptAdvice((k) => new Set(k).add(id))}
+              onReconsider={(id) => setKeptAdvice((k) => { const n = new Set(k); n.delete(id); return n; })}
+            />
 
             {delivery === 'export' && (
               <div className="stack-md">
@@ -1193,6 +1234,23 @@ export default function NewRunPage() {
                   </div>
                 </div>
                 <div className="field-pair">
+                  <div className="stack-sm">
+                    <Checkbox checked={tune} onChange={(e) => setTune(e.target.checked)}>Tune chunks at a time to throughput</Checkbox>
+                    <Text variant="body-sm-normal" color="subtle">
+                      {`Starts at ${flowStartLimit(concurrency)} of your ${concurrency} and adds one at a time while events per minute keep rising. When one more chunk stops helping (often because every export goes through the Search coordinator), it steps back and tries again later. Never runs more than ${concurrency}.`}
+                    </Text>
+                  </div>
+                  <NumberField label="Start chunks at least (seconds) apart" min={0} max={600} value={launchGap} onChange={(v) => setLaunchGap(Number.isFinite(v) ? v : 0)}
+                    helperText="So their searches, and their delivery, don't all begin together. 0 starts them together." />
+                </div>
+                <div className="field-pair">
+                  <NumberField label="Restart a chunk with no progress after (minutes)" min={0} max={1440} value={stallMin} onChange={(v) => setStallMin(Number.isFinite(v) ? v : 0)}
+                    appearance={stallMin > 0 && stallMin >= timeoutMin ? 'warning' : 'default'}
+                    helperText={stallMin > 0 && stallMin >= timeoutMin
+                      ? `Set it below the ${timeoutMin}-minute chunk timeout, or the timeout cancels the chunk first.`
+                      : 'A running search whose read and send counters stop moving is canceled and retried where that cannot duplicate data, and split in half if it stalls again. 0 turns it off.'} />
+                </div>
+                <div className="field-pair">
                   <NumberField label="Automatic retries per chunk" min={0} max={10} value={retries} onChange={(v) => setRetries(Number.isFinite(v) ? v : 0)} />
                   <NumberField label="Cancel a chunk after (minutes)" min={1} max={1440} value={timeoutMin} onChange={(v) => setTimeoutMin(Number.isFinite(v) ? v : 60)} />
                 </div>
@@ -1268,6 +1326,12 @@ export default function NewRunPage() {
                         ? `At least ${fmtDuration(estimateMs)}, from the test search`
                         : 'Run Test on the first chunk for an estimate'}
                   </dd>
+                  {advice.some((a) => a.action) && (
+                    <>
+                      <dt>Recommended</dt>
+                      <dd>{advice.filter((a) => a.action).map((a) => `${a.action!.label}${keptAdvice.has(a.id) ? ' (you kept your choice)' : ''}`).join('; ')}. See Delivery for why.</dd>
+                    </>
+                  )}
                   {config.alert && (<><dt>Alert</dt><dd>{`${config.alert.on === 'always' ? 'When it finishes' : 'If it fails'}, ${config.alert.notify?.length ? `in the app and to ${config.alert.notify.map(describeTarget).join(', ')}` : 'in the app'}`}</dd></>)}
                 </dl>
                 {approval.length > 0 && (

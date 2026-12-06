@@ -291,6 +291,10 @@ export default function DocsPage() {
           the first line so Cribl can skip data while reading; use <code>has</code> rather than <code>contains</code> for whole words; put
           <code> lookup</code>, <code>join</code> and <code>sort</code> after the filters; combine <code>extend</code>s with commas; and warnings
           that <code>sort</code>, <code>limit</code>, averages and distinct counts work per chunk, not across the run.</li>
+          <li><strong>Coordinator:</strong> a <code>send</code> after <code>sort</code>, <code>summarize</code>, <code>join</code>, <code>limit</code>,
+            <code>dedup</code> or <code>top</code> can&apos;t run in parallel on the executors, because Cribl gathers every event on the coordinator
+            first; and a large export or Lake cache run (over 10 million events, or a week or more without a scan) is reminded that every export goes
+            through the coordinator, so Direct to Stream is the fastest bulk path.</li>
           <li><strong>From the scan:</strong> nothing matched; events are large, so keep only the fields you need; reading is slow, so filter on
           partition fields; the data is bursty; and <code>send</code> is faster without tee for large replays.</li>
         </ul>
@@ -531,6 +535,51 @@ export default function DocsPage() {
           started change, so nothing is redone. A Search only chunk that times out is split in two instead of retried whole.
         </p>
 
+        <h3 id="coordinator">Throughput tuning, launch gap and stall detection</h3>
+        <p>
+          Cribl Search writes every <code>export</code> from its coordinator, and a <code>send</code> after <code>sort</code>,
+          <code>summarize</code>, <code>join</code> or <code>limit</code> also gathers its events there first. So past a point, more chunks at a
+          time only queue behind that one node. Three safeguards, under <em>Limits, retries and extra fields</em> in New run, are on for new runs:
+        </p>
+        <ul>
+          <li><strong>Tune chunks at a time to throughput.</strong> The run starts at about half your setting and adds one chunk at a time while
+            events delivered per minute rise by at least 10%. When one more stops helping, it steps back, holds for 15 minutes, then tries again.
+            It never runs more than your setting. The run&apos;s settings line shows the current number, for example <em>2 of up to 4 at a time</em>.</li>
+          <li><strong>Start chunks at least N seconds apart</strong> (10 by default), so their searches and their delivery don&apos;t all begin together.</li>
+          <li><strong>Restart a chunk with no progress after N minutes</strong> (15 by default). The engine reads each running search&apos;s
+            metrics about once a minute. If they stop moving, the search is canceled and retried where that can&apos;t duplicate data, and split
+            in half if it stalls again. A Direct to Stream or untagged export chunk that may already have delivered events is left failed for
+            you to check. Keep it below <em>Cancel a chunk after</em>.</li>
+        </ul>
+        <h3 id="recommended-approach">Recommended approach</h3>
+        <p>
+          Under <em>Delivery</em> in New run, the app suggests a faster approach when the size or the query calls for one. It never changes
+          anything by itself: each card explains why, lists what gets better and what you give up, and waits for you to choose.
+        </p>
+        <ul>
+          <li><strong>Use Direct to Stream</strong> for a Lake or Lakehouse export or a Lake cache run of 100 million events or more, 1 TB or more,
+            or a month or more without a size scan. Every export is written by the Search coordinator; <code>send</code> runs on every executor.
+            Before you switch: the Worker Group needs a route to where the events should land, a chunk that fails part-way is not retried on
+            its own, and a Lake cache run loses its cache check and its several destinations. If the query ends with <code>summarize</code>,
+            <code>join</code> or similar, the card explains that send would gather on the coordinator too, without offering the switch.</li>
+          <li><strong>Remove sort</strong> for Direct to Stream queries that sort: sorting is per chunk anyway and keeps send on one node.
+            <code>summarize</code>, <code>join</code>, <code>limit</code> and similar are explained only, because removing them changes what is sent.</li>
+          <li><strong>Turn on throughput tuning</strong> when it is off and 3 or more chunks run at once.</li>
+        </ul>
+        <p>
+          <em>Keep my choice</em> folds a card into a one-line note (<em>Show why</em> opens it again), and the Start summary still lists what
+          was recommended. Billy&apos;s plans carry the same recommendations, and Billy asks before changing the run.
+        </p>
+
+        <h3 id="diagnose">Diagnose slowness</h3>
+        <p>
+          In a run&apos;s <strong>…</strong> menu once a chunk has finished. It reruns the slowest finished chunk&apos;s window as a count-only
+          search, without its export or send, so nothing is written, and compares the two times. If reading alone is much faster, delivery is the
+          slow part (for exports, the coordinator): try Direct to Stream, fewer chunks at a time, or throughput tuning. If it takes about as long,
+          the source is: use smaller chunks, filter earlier, keep fewer fields. The result stays on the run&apos;s page. When delivery is the slow part of an export, <em>Open in New run with Direct to Stream</em> copies the settings with send instead; nothing starts until you choose Start, so cover only the time the run has not delivered. Keep the dialog open while
+          it runs; one test can be skewed by other searches running at the same time.
+        </p>
+
         <h3>Pausing and resuming</h3>
         <p>
           <em>Pause</em> stops new chunks from starting. Chunks already running finish and are counted, so nothing is cut off
@@ -660,7 +709,7 @@ export default function DocsPage() {
 
         <h2>Data stored by the app</h2>
         <p>
-          Settings, runs (query, windows, chunk status, activity log), schedules and queued commands are kept in the app's KV store. Search results
+          Settings, runs (query, windows, chunk status, activity log), schedules, queued commands and each run&apos;s latest Diagnose slowness result are kept in the app's KV store. Search results
           are never stored by the app. Deleting a run removes it from the app only.
          Whether each user has seen the Welcome page, and whether they want it at every start, is kept under their Cribl user ID.
         </p>

@@ -9,9 +9,11 @@
 //   lease/<name>                     { holder, until } — one engine pass at a time
 //   jobs/<jobId>                     TrackedJob: a search started from a query panel or the job viewer
 //   prefs/<user>                     UserPrefs
+//   diag/<runId>                     Diagnosis: the latest Diagnose slowness result for the run
 //   schedules/doc/<id>               Schedule
 //   schedules/next/<id>/<epoch s>    marker: the schedule's next start (listed by every engine tick)
 
+import type { Diagnosis } from './flow.js';
 import { ApiError, type CallBudget, type FetchFn } from './api.js';
 import { leafChunks } from './chunking.js';
 import { destinationKey } from './deliver.js';
@@ -269,6 +271,16 @@ export class RunStore {
     await this.kv.delete(`active/browser/${id}`);
     await this.kv.delete(`runs/sum/${id}`);
     await this.kv.delete(`runs/doc/${id}`);
+    await this.kv.delete(`diag/${id}`);
+  }
+
+  /** The latest Diagnose slowness result for a run (shared/flow.ts). */
+  async diagnosis(runId: string): Promise<Diagnosis | undefined> {
+    return this.kv.get<Diagnosis>(`diag/${runId}`);
+  }
+
+  saveDiagnosis(d: Diagnosis): Promise<void> {
+    return this.kv.put(`diag/${d.runId}`, d);
   }
 
   /** Remembers a search the user started in the app, so it can be found again after leaving. */

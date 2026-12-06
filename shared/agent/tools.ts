@@ -25,6 +25,7 @@ import { findOverlaps, newRunId, splitIntoParts, validateConfig } from '../runs.
 import { describeSchedule, newScheduleId, validateSchedule, windowFor, type RepeatUnit, type Schedule } from '../schedules.js';
 import { scanConfig } from '../secrets.js';
 import { validateRun } from '../validate.js';
+import { approachAdvice, type Advice } from '../advice.js';
 import { activeLoad, DEFAULT_STAGGER_MINUTES, MAX_STAGGER_MINUTES, searchCapacity, startAdvice, type RunStart, type StartAdvice, type StartMode } from '../stagger.js';
 import { failureGroups, runStats } from '../stats.js';
 import { deliveryTarget, needsEngine, type RunStore } from '../store.js';
@@ -126,6 +127,8 @@ function configSummary(c: RunConfig) {
     concurrency: c.concurrency,
     tee: c.send?.tee ?? c.export?.tee ?? c.lake?.tee,
     adaptive: !!c.adaptive,
+    stallMinutes: c.stallMinutes ?? 0,
+    tuneConcurrency: !!c.tuneConcurrency,
     alert: c.alert?.on ?? 'off',
     alertTargets: c.alert?.notify?.map((t) => t.id),
     verifyCounts: !!c.verifyCounts,
@@ -187,6 +190,9 @@ const SPEC_SCHEMA: Json = {
     retries: { type: 'number' },
     timeoutMinutes: { type: 'number' },
     adaptive: { type: 'boolean', description: 'Split unstarted chunks that look too big. Default true.' },
+    stallMinutes: { type: 'number', description: 'Cancel and retry a running chunk whose search makes no progress for this many minutes (split it if it stalls twice). 0 = off. Default 15.' },
+    tuneConcurrency: { type: 'boolean', description: 'Start at about half of concurrency and add one chunk at a time while events per minute rise; step back when they stop (coordinator saturated). Default true.' },
+    launchGapSeconds: { type: 'number', description: 'Start chunks at least this many seconds apart. Default 10.' },
     extraFields: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, value: { type: 'string' } } } },
     tags: { type: 'array', items: { type: 'string' }, description: 'Tags written to ss_tags; tokens {YYmmddHH} {YYYYmmdd} {run}.' },
     alert: { type: 'string', enum: ['off', 'failure', 'always'] },
@@ -222,6 +228,8 @@ interface Plan {
   approval: string[];
   secrets: { where: string; kind: string; sample: string }[];
   overlaps: ReturnType<typeof findOverlaps>;
+  /** Recommended approach (shared/advice.ts); the user decides. */
+  approach: Advice[];
 }
 
 async function measure(ctx: ToolContext, query: string, earliest: number, latest: number): Promise<Sample> {
@@ -322,6 +330,7 @@ async function planRun(ctx: ToolContext, args: Json): Promise<Plan | ToolOutcome
   let secrets: Plan['secrets'] = [];
   let overlaps: Plan['overlaps'] = [];
   let advice: StartAdvice | undefined;
+  let approach: Advice[] = [];
   if (config) {
     errors.push(...validateConfig(config, settings));
     for (const i of checkQuery(config.query, config.delivery)) if (i.level !== 'error') warnings.push(i.message);
@@ -337,6 +346,11 @@ async function planRun(ctx: ToolContext, args: Json): Promise<Plan | ToolOutcome
       limit: await searchCapacity(ctx.api, ctx.user),
       settingsMax: settings.maxConcurrency,
     });
+    approach = approachAdvice({
+      delivery: config.delivery, exportKind: config.export?.kind, query: config.query, events: est?.events, bytes: est?.bytes,
+      rangeSeconds: config.latest - config.earliest, concurrency: config.concurrency, tuneConcurrency: !!config.tuneConcurrency,
+      destinations: config.lake?.destinations?.length,
+    });
   }
   const cost = costPreview(config ?? { earliest: earliest ?? 0, latest: latest ?? 0 }, {
     events: est?.events,
@@ -345,7 +359,7 @@ async function planRun(ctx: ToolContext, args: Json): Promise<Plan | ToolOutcome
     writeFactor: writes ? DEFAULT_WRITE_FACTOR : 1,
     chunks,
   });
-  return { spec: { ...spec, chunk: spec.chunk ?? (size ? compactChunk(size.seconds) : undefined) }, config, errors, warnings, estimate: est, estimateNote, recommendation, chunks, parts, cost, approval: approvalReasons(cost, settings), secrets, overlaps, advice };
+  return { spec: { ...spec, chunk: spec.chunk ?? (size ? compactChunk(size.seconds) : undefined) }, config, errors, warnings, estimate: est, estimateNote, recommendation, chunks, parts, cost, approval: approvalReasons(cost, settings), secrets, overlaps, advice, approach };
 }
 
 function compactChunk(sec: number): string {
@@ -374,6 +388,12 @@ function planResult(p: Plan) {
     needsApproval: p.approval,
     splitInto: p.parts ? `${p.parts.length} runs (the limit is ${p.parts[0] ? countChunks(p.parts[0].earliest, p.parts[0].latest, p.parts[0].chunkSeconds) : 0} chunks per run); pass splitParts: true to start_run, with startMode` : undefined,
     startAdvice: p.advice ? { recommendedStartMode: p.advice.mode, staggerMinutes: p.advice.staggerMinutes, searchesAtOnce: p.advice.peak, capacity: p.advice.capacity, capacityFrom: p.advice.capacityFrom, why: p.advice.lines } : undefined,
+    recommendedApproach: p.approach.length
+      ? {
+          rule: 'Tell the user each recommendation with its why, what gets better and what they give up. Change the spec only if they agree (for use-send: delivery "direct" with a send group; drop-sort: the query given; tune-on: tuneConcurrency true), then plan again. If they keep their choice, go ahead as they asked.',
+          items: p.approach.map((a) => ({ id: a.id, title: a.title, why: a.why, better: a.gains, tradeoffs: a.costs, change: a.action ? { kind: a.action.kind, label: a.action.label, query: a.action.query } : undefined })),
+        }
+      : undefined,
     possibleSecrets: p.secrets,
     overlaps: p.overlaps.map((o) => ({ runId: o.id, name: o.name, status: o.status, from: iso(o.earliest), to: iso(o.latest), sameQuery: o.sameQuery })),
     engineSizing: p.config?.delivery === 'export' && p.config.export?.kind === 'search' ? recommendEngineSize({ runBytes: p.cost.bytes, runSeconds: p.cost.totalSeconds, rangeSeconds: p.config.latest - p.config.earliest }) : undefined,
@@ -594,7 +614,7 @@ export const AGENT_TOOLS: AgentTool[] = [
         ],
         workflow: 'plan_run first (errors, estimate, recommended chunk size, approval needs, overlaps), show the plan, then start_run with plan_run\'s startRunArgs. Every change returns needs_confirmation first; repeat the call with confirm: true only after the user agrees.',
         limits: { maxChunksPerRun: s.maxChunks, maxConcurrency: s.maxConcurrency, approvalAboveTB: s.approvalBytes / 1e12 || 'off', approvalAboveSearchHours: s.approvalSearchHours || 'off' },
-        startingManyRuns: 'Several runs at once (split parts, or a batch the user asks for) can overload Cribl Search. plan_run\'s startAdvice compares the searches they would run at once with the Usage Group\'s concurrent-search limit and recommends a startMode: sequential (back to back, cascade), staggered (starts staggerMinutes apart) or parallel (all at once, when it fits). For a batch of separate runs use startAfterRunId to cascade or startDelayMinutes to stagger. For schedules due at the same time, set jitterMinutes. The engine also slows down on its own when Cribl throttles.',
+        startingManyRuns: 'Several runs at once (split parts, or a batch the user asks for) can overload Cribl Search. plan_run\'s startAdvice compares the searches they would run at once with the Usage Group\'s concurrent-search limit and recommends a startMode: sequential (back to back, cascade), staggered (starts staggerMinutes apart) or parallel (all at once, when it fits). For a batch of separate runs use startAfterRunId to cascade or startDelayMinutes to stagger. For schedules due at the same time, set jitterMinutes. The engine also slows down on its own when Cribl throttles, tunes chunks at a time to throughput (tuneConcurrency, default on), starts chunks launchGapSeconds apart, and restarts chunks whose search makes no progress for stallMinutes. Exports always go through the Search coordinator; for the fastest bulk move suggest Direct to Stream (send runs on the executors) unless the query sorts, summarizes, joins or limits first.',
         notAvailableToAI: 'Deleting runs, datasets, caches or schedules, changing Usage Group results limits, and moving runs between engines. Point the user to Runs, Datasets, Schedules or New run → Results limit in the app.',
         tools: AGENT_TOOLS.map((t) => `${t.name}${t.readOnly ? '' : ' (asks to confirm)'}: ${t.title}`),
       });
@@ -637,6 +657,8 @@ export const AGENT_TOOLS: AgentTool[] = [
         countCheck: run.countCheck ? { state: run.countCheck.state, mismatchedChunks: run.countCheck.mismatched, missing: run.countCheck.missing, extra: run.countCheck.extra } : undefined,
         startsAt: run.startAt && run.startAt > now ? new Date(run.startAt).toISOString() : undefined,
         throttled: run.throttle ? `Launching at most ${run.throttle.limit} at a time after Cribl throttled searches.` : undefined,
+        throughputTuning: run.flow ? `Running ${run.flow.limit} of up to ${run.config.concurrency} chunks at a time${run.flow.holdUntil ? ' (held after more chunks stopped helping)' : ''}. Events per minute measured: ${Object.entries(run.flow.rates).map(([l, r]) => `${l} at a time ${Math.round(r)}`).join(', ') || 'none yet'}.` : undefined,
+        stalledChunks: run.chunks.filter((c) => c.stalls).length || undefined,
         log: run.log.slice(-10).map((l) => `${new Date(l.at).toISOString()} ${l.level}: ${l.message}`),
         report: args.report ? runReport(run, now) : undefined,
       });

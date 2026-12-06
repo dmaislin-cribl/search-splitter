@@ -6,6 +6,7 @@
 //   - a repeated or interrupted step is harmless (at-least-once delivery from the scheduler).
 
 import { ApiError, isTerminalJobStatus, type CriblApi } from './api.js';
+import { isStalled, progressDue, recordProgress, tuneFlow } from './flow.js';
 import { isUnstarted, launchOrder, leafChunks, replanUnstarted, splitChunk } from './chunking.js';
 import { alertQuery, chunkQuery, exportCountQuery, finalSendQuery, newCacheTag, verifyQuery, writesAsItRuns } from './query.js';
 import type { CacheDestination, Chunk, Command, DeliveryBatch, EngineKind, LogEntry, Run, RunStatus } from './types.js';
@@ -70,7 +71,7 @@ function resetChunk(c: Chunk): void {
   c.attempts = 0;
   for (const k of [
     'notBefore', 'jobId', 'jobStatus', 'cacheTag', 'eventCount', 'sentCount', 'droppedCount',
-    'maybeTruncated', 'countIsMinimum', 'error', 'startedAt', 'completedAt', 'launchedAt', 'pollErrors', 'throttles', 'check', 'writtenCount',
+    'maybeTruncated', 'countIsMinimum', 'error', 'startedAt', 'completedAt', 'launchedAt', 'pollErrors', 'throttles', 'check', 'writtenCount', 'progress',
   ] as const) {
     delete (c as PollErrors)[k];
   }
@@ -503,6 +504,14 @@ async function pollChunks(run: Run, deps: EngineDeps): Promise<void> {
     c.jobStatus = status;
 
     if (!isTerminalJobStatus(status)) {
+      if (status === 'running' && run.config.stallMinutes && progressDue(c, now) && (!deps.canSpend || deps.canSpend(4))) {
+        const p = await deps.api.jobProgress(c.jobId);
+        if (p) recordProgress(c, p.value, p.out, now);
+      }
+      if (status === 'running' && isStalled(c, run.config.stallMinutes, now)) {
+        await handleStall(run, c, now, deps);
+        continue;
+      }
       if (c.startedAt && now - c.startedAt > timeoutMs) {
         if (!(await deps.api.cancelJob(c.jobId))) rememberCancel(run, c.jobId);
         if (run.config.adaptive && run.config.delivery === 'search') {
@@ -548,6 +557,37 @@ async function pollChunks(run: Run, deps: EngineDeps): Promise<void> {
     }
     await completeChunk(run, c, deps);
   }
+}
+
+/**
+ * A running chunk made no progress for stallMinutes: cancel it, then retry it where that cannot
+ * duplicate data (search-only, Lake cache, tagged exports, or a send that delivered nothing yet).
+ * A chunk that stalls a second time is split in half when it can be.
+ */
+async function handleStall(run: Run, c: PollErrors, now: number, deps: EngineDeps): Promise<void> {
+  const jobId = c.jobId!;
+  if (!(await deps.api.cancelJob(jobId))) rememberCancel(run, jobId);
+  c.stalls = (c.stalls ?? 0) + 1;
+  const mins = run.config.stallMinutes!;
+  const why = `Made no progress for ${mins} minutes, so its search was canceled${c.stalls > 1 ? ` (stall ${c.stalls})` : ''}.`;
+  const safe = retrySafe(run) || (run.config.delivery === 'direct' && (c.progress?.out ?? 0) === 0);
+  if (safe && c.stalls >= 2) {
+    const halves = splitChunk(c, run.config.minChunkSeconds);
+    if (halves) {
+      c.lastJobId = jobId;
+      c.status = 'split';
+      c.completedAt = now;
+      c.error = why;
+      run.chunks.splice(run.chunks.indexOf(c) + 1, 0, ...halves);
+      log(run, now, 'warn', `${why} It stalled before too, so it was split into ${halves[0].id} and ${halves[1].id}.`, c.id);
+      return;
+    }
+  }
+  failAttempt(
+    run, c, now,
+    safe ? why : `${why} It may already have ${run.config.delivery === 'export' ? 'written some events to the dataset' : 'sent some events'}, so it was not run again automatically. Check the destination, then use Retry if needed.`,
+    safe,
+  );
 }
 
 async function completeChunk(run: Run, c: Chunk, deps: EngineDeps): Promise<void> {
@@ -685,13 +725,19 @@ async function launchChunks(run: Run, deps: EngineDeps): Promise<void> {
       log(run, now0, 'info', `Cribl Search stopped throttling; back to ${run.config.concurrency} at a time.`);
     }
   }
-  const limit = Math.min(run.config.concurrency, run.throttle?.limit ?? Infinity);
+  const pending = run.chunks.some((c) => c.status === 'pending');
+  const flow = tuneFlow(run, now0, pending);
+  if (flow.message) log(run, now0, 'info', flow.message);
+  const limit = Math.min(run.config.concurrency, run.throttle?.limit ?? Infinity, flow.limit);
   let slots = Math.max(0, limit - inFlight);
   if (!slots) return;
+  const gapMs = (run.config.launchGapSeconds ?? 0) * 1000;
   for (const c of launchOrder(run.chunks, run.config.order) as PollErrors[]) {
     if (!slots) return;
     const now = deps.now();
     if (c.status !== 'pending' || (c.notBefore ?? 0) > now) continue;
+    // Launch gap: chunk searches start at least gapMs apart (one per step when steps are closer).
+    if (gapMs && run.lastLaunchAt && now - run.lastLaunchAt < gapMs) return;
     if (deps.canSpend && !deps.canSpend(4)) return;
 
     c.attempts += 1;
@@ -724,6 +770,8 @@ async function launchChunks(run: Run, deps: EngineDeps): Promise<void> {
       c.status = 'running';
       c.jobStatus = 'new';
       c.startedAt = deps.now();
+      run.lastLaunchAt = c.startedAt;
+      delete c.progress;
       delete c.notBefore;
       delete c.throttles;
       slots--;

@@ -67,3 +67,20 @@ describe('query tips', () => {
     expect(queryTips({ query: 'dataset="fw" action="deny" | project _time, src, dst', delivery: 'export' })).toEqual([]);
   });
 });
+
+describe('coordinator tips', () => {
+  it('send after a stage that gathers events on the coordinator', () => {
+    expect(tip('dataset="a" | sort by _time | where x', 'send-centralized')?.title).toMatch(/^sort stops send running in parallel/);
+    expect(ids('dataset="a" | summarize count() by host')).toContain('send-centralized');
+    expect(ids('dataset="a" | where x | project a, b')).not.toContain('send-centralized');
+    expect(ids('dataset="a" | sort by _time', { delivery: 'search' })).not.toContain('send-centralized');
+  });
+
+  it('big exports: every export goes through the coordinator', () => {
+    const est = { events: 50_000_000, bytes: 1e10, totalSeconds: 86_400 } as never;
+    expect(ids('dataset="a"', { delivery: 'export', estimate: est })).toContain('export-coordinator');
+    expect(ids('dataset="a"', { delivery: 'lake', rangeSeconds: 30 * 86_400 })).toContain('export-coordinator');
+    expect(ids('dataset="a"', { delivery: 'export', estimate: { ...(est as object), events: 1000 } as never })).not.toContain('export-coordinator');
+    expect(ids('dataset="a"', { delivery: 'direct', estimate: est })).not.toContain('export-coordinator');
+  });
+});

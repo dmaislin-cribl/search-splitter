@@ -74,6 +74,35 @@ export interface Chunk {
   startedAt?: number;
   completedAt?: number;
   launchedAt?: number;
+  /** Progress of the running attempt, from the job's metrics (events and bytes read, events sent).
+   * Stall detection cancels an attempt whose counters stop moving (RunConfig.stallMinutes). */
+  progress?: ChunkProgress;
+  /** Times this chunk was canceled for making no progress, over its whole life. */
+  stalls?: number;
+}
+
+export interface ChunkProgress {
+  /** Epoch ms of the last metrics read. */
+  at: number;
+  /** Sum of the job's progress counters; any change counts as progress. */
+  value: number;
+  /** Events the job has sent or written so far (0 = nothing delivered yet). */
+  out: number;
+  /** Epoch ms the value last changed (or the attempt started running). */
+  changedAt: number;
+}
+
+export interface FlowState {
+  /** Chunks at a time right now. */
+  limit: number;
+  /** Epoch ms the current limit started being measured. */
+  since: number;
+  /** Events delivered by finished chunks when the measurement started. */
+  movedAtStart: number;
+  /** Events per minute measured at each limit (the latest measurement). */
+  rates: Record<string, number>;
+  /** Epoch ms: hold the limit until then before probing higher again. */
+  holdUntil?: number;
 }
 
 export interface ChunkCheck {
@@ -256,6 +285,16 @@ export interface RunConfig {
   /** Split chunks that have not started yet when finished chunks show they are too big, and split a
    * Search-only chunk that times out. Missing on older runs = off. */
   adaptive?: boolean;
+  /** Cancel a running chunk whose search makes no progress for this many minutes, then retry it
+   * where that is safe (split in half if it stalls again). 0 or missing = off. */
+  stallMinutes?: number;
+  /** Tune how many chunks run at once to what Cribl Search actually delivers: start lower, add one
+   * at a time while events per minute rise, and step back when they stop. Never above concurrency.
+   * Missing on older runs = off. */
+  tuneConcurrency?: boolean;
+  /** Start chunks at least this many seconds apart, so their searches (and their delivery through
+   * the coordinator) don't all begin together. 0 or missing = no gap. */
+  launchGapSeconds?: number;
   /** Alert when the run finishes. */
   alert?: RunAlert;
   /** After the run's own counts settle, count what the query matches in each chunk's window and
@@ -374,6 +413,10 @@ export interface Run {
   estimate?: { totalSeconds?: number; events?: number; bytes?: number; searchSeconds?: number };
   /** Launch limit lowered after Cribl throttled new searches; raised again as launches succeed. */
   throttle?: { limit: number; at: number };
+  /** Throughput tuning (RunConfig.tuneConcurrency): the current limit and what each limit delivered. */
+  flow?: FlowState;
+  /** Epoch ms of the last chunk launch (RunConfig.launchGapSeconds). */
+  lastLaunchAt?: number;
   /** Epoch ms. A staggered or delayed start: no chunk launches before this. */
   startAt?: number;
   /** Verify counts against the source (RunConfig.verifyCounts). */

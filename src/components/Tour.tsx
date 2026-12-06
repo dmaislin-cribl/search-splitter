@@ -46,7 +46,7 @@ export const TOUR_STEPS: TourStep[] = [
     to: '/runs/new',
     body: [
       'Direct to Stream sends each chunk to a Worker Group. Lake cache saves everything first and sends once you confirm. Export writes to a Lake or Lakehouse (Search) dataset you keep. Search only leaves the results in Cribl Search.',
-      'Exports and sends keep their results in Cribl Search history (tee=true) by default. New Lake datasets are type v2 unless you choose v1.',
+      'Exports and sends keep their results in Cribl Search history (tee=true) by default. New Lake datasets are type v2 unless you choose v1. For big exports a Recommended approach card explains when Direct to Stream would be faster; nothing changes unless you choose it.',
     ],
   },
   {
@@ -60,7 +60,7 @@ export const TOUR_STEPS: TourStep[] = [
     title: 'Following a run',
     body: [
       'A run\'s timeline shows every chunk, so failures stand out. The Chunks tab has each chunk\'s status, events and search job. Results searches what the run wrote, Validation checks coverage and counts, and Activity has the log.',
-      'Pause lets running chunks finish and starts no more until you Resume. Stop cancels running searches. Retry unfinished runs the failed or stopped chunks again and keeps the finished ones. Run again copies the settings to a new run.',
+      'Pause lets running chunks finish and starts no more until you Resume. Stop cancels running searches. Retry unfinished runs the failed or stopped chunks again and keeps the finished ones. Run again copies the settings to a new run. If a run is slow, Diagnose slowness in its … menu tells you whether reading or delivering the data is the slow part.',
     ],
   },
   {

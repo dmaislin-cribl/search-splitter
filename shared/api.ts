@@ -287,6 +287,25 @@ export class CriblApi {
   }
 
   /**
+   * Progress counters of a running job, from its metrics: bytes and events read, and events sent.
+   * Undefined when Cribl reports none, so stall detection then stays out of the way.
+   */
+  async jobProgress(id: string): Promise<{ value: number; out: number } | undefined> {
+    try {
+      const res = await this.call(this.job(id, '/metrics'));
+      if (!res.ok) return undefined;
+      const body = await res.json();
+      const m = body?.metrics ?? body?.items?.[0]?.metrics ?? body;
+      const t = m?.totalMetrics ?? {};
+      const nums = [t.bytesIn, t.eventsIn, t.objectsSearched, m?.sendMetrics?.eventsOut].filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+      if (!nums.length) return undefined;
+      return { value: nums.reduce((a, b) => a + b, 0), out: typeof m?.sendMetrics?.eventsOut === 'number' ? m.sendMetrics.eventsOut : 0 };
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
    * Events written / dropped by a job's export operator, from the statistics events it returns
    * instead of results (tee=false). Job send metrics are used only if there are none.
    */

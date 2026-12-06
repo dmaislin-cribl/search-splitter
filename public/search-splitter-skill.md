@@ -92,7 +92,8 @@ Nothing can be deleted through the endpoint: no runs, datasets, caches or schedu
   - `export-lake` / `export-search`: write to a `dataset` you keep. Add `createDataset`; for a new Lakehouse dataset also set `engine` and `newEngineSize` to create the engine.
 - **chunk** (`15m`, `1h`, `1d`) or **targetEvents:** leave both out to use the recommendation.
 - **verifyCounts:** `true` counts the source for each chunk afterwards and compares it with what was delivered. The results are in `get_run`'s validation.
-- **Optional:** `concurrency`, `tee`, `adaptive`, `alert` (`failure`/`always`), `alertTargets` (from `list_notification_targets`; email targets need `to`; delivered within about 10 minutes), `extraFields`, `tags`, `maxResults`, `retries`, `timeoutMinutes`.
+- **plan_run** may return `recommendedApproach` (for example Direct to Stream for a big export). Show the user each item's why, what gets better and the trade-offs, and change the spec only if they agree.
+- **Optional:** `concurrency`, `tuneConcurrency` (default true), `launchGapSeconds` (default 10), `stallMinutes` (default 15, 0 = off), `tee`, `adaptive`, `alert` (`failure`/`always`), `alertTargets` (from `list_notification_targets`; email targets need `to`; delivered within about 10 minutes), `extraFields`, `tags`, `maxResults`, `retries`, `timeoutMinutes`.
 
 ## Workflows
 

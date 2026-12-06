@@ -12,7 +12,7 @@ export const WELCOME_WHY: Array<{ title: string; body: string }> = [
   },
   {
     title: 'Runs on its own',
-    body: 'Chunks run several at a time, failures are retried, and runs can start on a schedule. Everything runs on Cribl, so closing the browser does not stop a run. When it finishes, a Cribl notification target (Slack, email, PagerDuty, a webhook) is told.',
+    body: 'Chunks run several at a time, failures are retried, and runs can start on a schedule. Everything runs on Cribl, so closing the browser does not stop a run. It finds how many chunks at a time actually move the most data, restarts searches that stall, and recommends a faster approach (with the reasons) when an export is big. When it finishes, a Cribl notification target (Slack, email, PagerDuty, a webhook) is told.',
   },
   {
     title: 'Proves the data arrived',
