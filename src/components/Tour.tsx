@@ -26,11 +26,12 @@ export const TOUR_STEPS: TourStep[] = [
     ],
   },
   {
-    title: 'New run: the query',
+    title: 'New run, step by step',
     to: '/runs/new',
     body: [
-      'Write the KQL query, or pick one or more datasets and the app sets dataset="…" for you. Pick several to send all their events to the same destination in one run. Open Fields to choose which fields to keep with | project.',
-      'Query tips under the query suggest faster syntax with one-click fixes. Ask Billy to write a query from plain English, or to recommend the best way to replay or export the data. Test on the first chunk runs the query over one window so you can check the results.',
+      'New run walks through five steps: Data, Time and chunks, How it runs, Delivery and checks, and Notify and review. A preview above the steps draws your run with your dates and destinations and plays it as an animation; click any box to jump to its step. All on one page, at the top right, shows every setting at once.',
+      'In the Data step, write the KQL query, or pick one or more datasets and the app sets dataset="…" for you. Pick several to send all their events to the same destination in one run. Open Fields to choose which fields to keep with | project.',
+      'Query tips suggest faster syntax with one-click fixes, Ask Billy writes a query from plain English, and Test on the first chunk checks the results over one window.',
     ],
   },
   {
@@ -59,7 +60,7 @@ export const TOUR_STEPS: TourStep[] = [
   {
     title: 'Following a run',
     body: [
-      'A run\'s timeline shows every chunk, so failures stand out. The Chunks tab has each chunk\'s status, events and search job. Results searches what the run wrote, Validation checks coverage and counts, and Activity has the log.',
+      'How the data is moving shows the same diagram live: chunks pulse while they run, data moves into the step that is working, and a progress bar under each step shows how far it has got. Click a step for its detail. The timeline shows every chunk, so failures stand out. The Chunks tab has each chunk\'s status, events and search job. Results searches what the run wrote, Validation checks coverage and counts, and Activity has the log.',
       'Pause lets running chunks finish and starts no more until you Resume. Stop cancels running searches. Retry unfinished runs the failed or stopped chunks again and keeps the finished ones. Run again copies the settings to a new run. If a run is slow, Diagnose slowness in its … menu tells you whether reading or delivering the data is the slow part.',
     ],
   },

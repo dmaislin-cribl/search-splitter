@@ -196,7 +196,7 @@ body { background: token('color.background.application'); }
   font-weight: token('core.fontWeight.bold');
   color: token('color.foreground.default');
 }
-.welcome-lead { max-width: 900px; font-size: 16px; line-height: 1.55; }
+.welcome-lead { font-size: 16px; line-height: 1.55; }
 .welcome-why, .welcome-why > * { height: 100%; }
 .welcome-steps {
   list-style: none; margin: 0; padding: 0;
@@ -210,30 +210,160 @@ body { background: token('color.background.application'); }
   font: token('typography.body.sm.semibold');
 }
 
-.arch { margin: 0; overflow-x: auto; }
-.arch-svg { display: block; inline-size: 100%; min-inline-size: 760px; height: auto; font-family: token('core.fontFamily.sans'); }
-.arch-box { fill: token('color.background.panel.solid'); stroke: token('color.border.neutral.default'); stroke-width: 1.5; }
-.arch-box-accent { fill: token('color.background.accent.subtle'); stroke: token('color.border.accent.default'); }
-.arch-box-success { fill: token('color.background.success.subtle'); stroke: token('color.border.success.default'); }
-.arch-box-info { fill: token('color.background.info.subtle'); stroke: token('color.border.info.default'); }
-.arch-box-dashed { stroke-dasharray: 6 5; }
-.arch-title { fill: token('color.foreground.default'); font-size: 16px; font-weight: 600; }
-.arch-small { fill: token('color.foreground.default'); font-size: 12px; }
-.arch-subtle { fill: token('color.foreground.subtle'); }
-.arch-pill { fill: token('color.background.neutral.subtle'); stroke: token('color.border.neutral.subtle'); }
-.arch-pill-success { fill: token('color.background.panel.solid'); stroke: token('color.border.success.default'); }
-.arch-pill-text { fill: token('color.foreground.default'); font-size: 13px; font-weight: 500; }
-.arch-step { fill: token('color.background.accent.solid.default'); }
-.arch-step-n { fill: token('color.foreground.accent.contrast'); font-size: 12px; font-weight: 700; }
-.arch-step-label { fill: token('color.foreground.default'); font-size: 13px; font-weight: 600; }
-.arch-cell { fill: token('color.border.neutral.default'); }
-.arch-cell-done { fill: token('color.foreground.success.default'); }
-.arch-cell-run { fill: token('color.foreground.accent.default'); }
-.arch-row { fill: token('color.background.panel.solid'); stroke: token('color.border.neutral.subtle'); }
-.arch-dot-success { fill: token('color.foreground.success.default'); }
-.arch-dot-running { fill: token('color.foreground.accent.default'); }
-.arch-dot-warning { fill: token('color.foreground.warning.default'); }
-.arch-flow { fill: none; stroke: token('color.foreground.subtle'); stroke-width: 2; }
-.arch-flow-alt { stroke-dasharray: 5 5; }
-.arch-arrowhead { fill: token('color.foreground.subtle'); }
 @media (max-width: 1100px) { .span-4.welcome-why { grid-column: span 12; } }
+
+/* ---------------------------------------------------------------- flow diagram (src/components/flow) */
+.flow { margin: 0; }
+.flow-caption { margin-block-end: token('spacing.xs'); }
+.flow-scroll { overflow-x: auto; }
+.flow-svg { display: block; inline-size: 100%; min-inline-size: 820px; height: auto; font-family: token('core.fontFamily.sans'); }
+.flow-box { fill: token('color.background.panel.solid'); stroke-width: 1.5; transition: stroke-width 200ms, opacity 200ms; }
+.flow-head { stroke: none; }
+.flow-head-text { fill: token('color.foreground.default'); font-size: 14px; font-weight: 600; }
+.flow-badge-n { font-size: 12px; font-weight: 700; }
+.flow-ring { fill: none; stroke: none; stroke-width: 3; }
+.flow-small { fill: token('color.foreground.default'); font-size: 12px; }
+.flow-subtle { fill: token('color.foreground.subtle'); }
+.flow-metric { fill: token('color.foreground.default'); font-size: 24px; font-weight: 700; }
+.flow-pill { fill: token('color.background.neutral.subtle'); stroke: token('color.border.neutral.subtle'); transition: stroke 300ms; }
+.flow-pill-text { fill: token('color.foreground.default'); font-size: 13px; font-weight: 500; }
+.flow-track { fill: token('color.background.neutral.track'); }
+.flow-fill, .flow-bar-a, .flow-bar-b, .flow-dest-fill { transition: width 400ms ease-out; }
+.flow-bar-a { fill: token('color.foreground.subtle'); }
+.flow-line { stroke: token('color.foreground.subtle'); stroke-width: 2; }
+.flow-arrowhead { fill: token('color.foreground.subtle'); }
+.flow-packets { stroke: token('color.foreground.accent.default'); stroke-width: 6; stroke-linecap: round; stroke-dasharray: 0.1 12; animation: flow-packets 0.8s linear infinite; }
+.flow-row { fill: token('color.background.panel.solid'); stroke: token('color.border.neutral.subtle'); }
+.flow-row.row-running, .flow-row.row-retry { stroke: token('color.border.accent.default'); }
+.flow-row.row-failed { stroke: token('color.border.danger.default'); }
+.flow-row-scan { fill: token('color.foreground.accent.default'); opacity: 0.55; transform-box: fill-box; transform-origin: left; animation: flow-scan 1.4s ease-in-out infinite; }
+.flow-cell, .flow-dot { fill: token('color.border.neutral.default'); transition: fill 300ms; }
+.cell-done { fill: token('color.foreground.success.default'); }
+.cell-running { fill: token('color.foreground.accent.default'); animation: flow-blink 1s ease-in-out infinite; }
+.cell-retry { fill: token('color.foreground.warning.default'); animation: flow-blink 0.7s ease-in-out infinite; }
+.cell-failed { fill: token('color.foreground.danger.default'); }
+.flow-lane { fill: token('color.background.neutral.track'); }
+.flow-lane.is-live { fill: token('color.foreground.accent.default'); animation: flow-blink 1.2s ease-in-out infinite; }
+.flow-dot-accent { fill: token('color.foreground.info.default'); }
+.flow-can { fill: token('color.background.brand.subtle'); stroke: token('color.border.brand.default'); stroke-width: 1.5; }
+.flow-verdict { fill: token('color.foreground.subtle'); font-size: 13px; font-weight: 600; }
+.flow-verdict.is-match, .flow-check { fill: token('color.foreground.success.default'); font-weight: 700; }
+.flow-pill.dest-active { stroke: token('color.border.accent.default'); }
+.flow-pill.dest-done { stroke: token('color.border.success.default'); }
+.flow-pill.dest-error { stroke: token('color.border.danger.default'); }
+.flow-dest-fill { fill: token('color.foreground.success.default'); }
+
+/* One colour family per step. */
+.fs-data .flow-box { stroke: token('color.border.info.default'); }
+.fs-data .flow-head { fill: token('color.background.info.subtle'); }
+.fs-data .flow-badge, .fs-data .flow-fill, .flow-steps-n.fs-data { fill: token('color.background.info.solid.default'); background: token('color.background.info.solid.default'); }
+.fs-data .flow-badge-n, .flow-steps-n.fs-data { fill: token('color.foreground.info.contrast'); color: token('color.foreground.info.contrast'); }
+.fs-plan .flow-box { stroke: token('color.border.highlight.default'); }
+.fs-plan .flow-head { fill: token('color.background.highlight.subtle'); }
+.fs-plan .flow-badge, .fs-plan .flow-fill, .flow-steps-n.fs-plan { fill: token('color.background.highlight.solid.default'); background: token('color.background.highlight.solid.default'); }
+.fs-plan .flow-badge-n, .flow-steps-n.fs-plan { fill: token('color.foreground.highlight.contrast'); color: token('color.foreground.highlight.contrast'); }
+.fs-run .flow-box { stroke: token('color.border.accent.default'); }
+.fs-run .flow-head { fill: token('color.background.accent.subtle'); }
+.fs-run .flow-badge, .fs-run .flow-fill, .flow-steps-n.fs-run { fill: token('color.background.accent.solid.default'); background: token('color.background.accent.solid.default'); }
+.fs-run .flow-badge-n, .flow-steps-n.fs-run { fill: token('color.foreground.accent.contrast'); color: token('color.foreground.accent.contrast'); }
+.fs-check .flow-box { stroke: token('color.border.brand.default'); }
+.fs-check .flow-head { fill: token('color.background.brand.subtle'); }
+.fs-check .flow-badge, .fs-check .flow-fill, .fs-check .flow-bar-b, .flow-steps-n.fs-check { fill: token('color.background.brand.solid.default'); background: token('color.background.brand.solid.default'); }
+.fs-check .flow-badge-n, .flow-steps-n.fs-check { fill: token('color.foreground.brand.contrast'); color: token('color.foreground.brand.contrast'); }
+.fs-deliver .flow-box { stroke: token('color.border.success.default'); }
+.fs-deliver .flow-head { fill: token('color.background.success.subtle'); }
+.fs-deliver .flow-badge, .fs-deliver .flow-fill, .flow-steps-n.fs-deliver { fill: token('color.background.success.solid.default'); background: token('color.background.success.solid.default'); }
+.fs-deliver .flow-badge-n, .flow-steps-n.fs-deliver { fill: token('color.foreground.success.contrast'); color: token('color.foreground.success.contrast'); }
+.fs-notify .flow-box { stroke: token('color.border.warning.default'); fill: token('color.background.warning.subtle'); }
+.fs-notify .flow-badge, .flow-steps-n.fs-notify { fill: token('color.background.warning.solid.default'); background: token('color.background.warning.solid.default'); }
+.fs-notify .flow-badge-n, .flow-steps-n.fs-notify { fill: token('color.foreground.warning.contrast'); color: token('color.foreground.warning.contrast'); }
+
+/* Step states. */
+.flow-step.is-active .flow-box { stroke-width: 3; animation: flow-glow 1.6s ease-in-out infinite; }
+.flow-step.is-active .flow-badge { animation: flow-blink 1.6s ease-in-out infinite; }
+.flow-step.is-waiting .flow-box { stroke-dasharray: 8 5; stroke-width: 2.5; }
+.flow-step.is-skipped { opacity: 0.5; }
+.flow-step.is-skipped .flow-box { stroke-dasharray: 6 5; }
+.flow-step.is-error .flow-box { stroke: token('color.border.danger.default'); stroke-width: 3; }
+.flow-step.is-error .flow-badge { fill: token('color.background.danger.solid.default'); }
+.flow-step.is-error .flow-badge-n { fill: token('color.foreground.danger.contrast'); }
+.flow-step.is-warning .flow-badge { fill: token('color.background.warning.solid.default'); }
+.flow-step.is-warning .flow-badge-n { fill: token('color.foreground.warning.contrast'); }
+.flow-step.is-button { cursor: pointer; outline: none; }
+.flow-step.is-button:hover .flow-box { stroke-width: 3; }
+.flow-step.is-selected .flow-ring { stroke: token('color.border.accent.strong'); }
+.flow-step.is-button:focus-visible .flow-ring { stroke: token('color.border.focus'); stroke-dasharray: 4 3; }
+
+/* Step list with progress bars under the diagram. */
+.flow-steps { list-style: none; margin: token('spacing.md') 0 0; padding: 0; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: token('spacing.sm'); }
+@media (max-width: 1100px) { .flow-steps { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.flow-steps-btn {
+  display: flex; gap: token('spacing.sm'); align-items: flex-start; inline-size: 100%; block-size: 100%; text-align: start;
+  padding: token('spacing.sm'); border-radius: token('radius.lg'); border: 1px solid token('color.border.neutral.subtle');
+  background: token('color.background.panel.solid'); color: token('color.foreground.default'); font: inherit;
+}
+button.flow-steps-btn { cursor: pointer; }
+button.flow-steps-btn:hover { border-color: token('color.border.neutral.default'); }
+button.flow-steps-btn:focus-visible { outline: 2px solid token('color.border.focus'); outline-offset: 2px; }
+.flow-steps-item.is-selected .flow-steps-btn { border-color: token('color.border.accent.strong'); background: token('color.background.accent.subtle'); }
+.flow-steps-n { flex: none; inline-size: 22px; block-size: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; }
+
+@keyframes flow-packets { to { stroke-dashoffset: -12.1; } }
+@keyframes flow-blink { 50% { opacity: 0.45; } }
+@keyframes flow-glow { 50% { stroke-opacity: 0.45; } }
+@keyframes flow-scan { 0% { transform: scaleX(0.05); } 60% { transform: scaleX(1); } 100% { transform: scaleX(1); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .flow-svg *, .flow-svg { animation: none !important; transition: none !important; }
+}
+.flow-demo-controls { display: flex; flex-wrap: wrap; gap: token('spacing.lg'); align-items: flex-start; }
+.flow-explain {
+  padding: token('spacing.md'); border-radius: token('radius.lg'); display: flex; flex-direction: column; gap: token('spacing.xs');
+  background: token('color.background.neutral.subtle'); border-inline-start: 4px solid token('color.border.neutral.default');
+}
+.flow-explain.fs-data { border-inline-start-color: token('color.border.info.default'); }
+.flow-explain.fs-plan { border-inline-start-color: token('color.border.highlight.default'); }
+.flow-explain.fs-run { border-inline-start-color: token('color.border.accent.default'); }
+.flow-explain.fs-check { border-inline-start-color: token('color.border.brand.default'); }
+.flow-explain.fs-deliver { border-inline-start-color: token('color.border.success.default'); }
+.flow-explain.fs-notify { border-inline-start-color: token('color.border.warning.default'); }
+.flow-gap { fill: token('color.foreground.subtle'); }
+.flow-warn { fill: token('color.foreground.warning.default'); font-weight: 600; }
+.fs-deliver .flow-pill-text { font-size: 12px; }
+.live-dot { inline-size: 10px; block-size: 10px; border-radius: 50%; background: token('color.foreground.success.default'); animation: flow-blink 1.2s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .live-dot { animation: none; } }
+
+/* New run wizard */
+.wizard-intro {
+  display: flex; gap: token('spacing.md'); align-items: center; padding: token('spacing.md') token('spacing.lg');
+  border-radius: token('radius.lg'); background: token('color.background.panel.solid'); border: 1px solid token('color.border.neutral.subtle');
+  border-inline-start: 6px solid token('color.border.neutral.default');
+}
+.wizard-intro.fs-data { border-inline-start-color: token('color.border.info.default'); }
+.wizard-intro.fs-plan { border-inline-start-color: token('color.border.highlight.default'); }
+.wizard-intro.fs-run { border-inline-start-color: token('color.border.accent.default'); }
+.wizard-intro.fs-deliver { border-inline-start-color: token('color.border.success.default'); }
+.wizard-intro.fs-notify { border-inline-start-color: token('color.border.warning.default'); }
+.flow-steps-n.wizard-n { inline-size: 36px; block-size: 36px; font-size: 16px; }
+.wizard-nav { display: flex; justify-content: space-between; align-items: center; gap: token('spacing.md'); flex-wrap: wrap; }
+.review-list { margin: 0; display: flex; flex-direction: column; }
+.review-row { display: grid; grid-template-columns: 200px minmax(0, 1fr) auto; gap: token('spacing.md'); align-items: center; padding-block: token('spacing.sm'); border-block-end: 1px solid token('color.border.neutral.subtle'); }
+.review-row dt { display: flex; gap: token('spacing.sm'); align-items: center; font-weight: 600; color: token('color.foreground.default'); }
+.review-row dd { margin: 0; color: token('color.foreground.default'); overflow-wrap: anywhere; }
+
+/* Help concept diagrams (src/components/flow/ConceptDiagrams.tsx) */
+.concept { margin: token('spacing.lg') 0; padding: token('spacing.md'); border: 1px solid token('color.border.neutral.subtle'); border-radius: token('radius.lg'); background: token('color.background.panel.solid'); }
+.concept-title { font-weight: 600; color: token('color.foreground.default'); }
+.concept-desc { margin-block-start: token('spacing.sm'); font-size: 13px; color: token('color.foreground.subtle'); }
+.concept-svg { min-inline-size: 640px; }
+.cc-exec { fill: token('color.background.accent.subtle'); stroke: token('color.border.accent.default'); stroke-width: 1.5; }
+.cc-coord { fill: token('color.background.warning.subtle'); stroke: token('color.border.warning.default'); stroke-width: 2; }
+.cc-queue { fill: token('color.foreground.warning.default'); }
+.cc-dest { fill: token('color.background.info.subtle'); stroke: token('color.border.info.default'); stroke-width: 1.5; }
+.cc-stream { fill: token('color.background.success.subtle'); stroke: token('color.border.success.default'); stroke-width: 2; }
+.cc-packet { fill: token('color.foreground.warning.default'); }
+.cc-packet-fast { fill: token('color.foreground.success.default'); }
+.cc-bar-run { fill: token('color.background.accent.solid.default'); }
+.cc-bar-fail { fill: token('color.background.danger.solid.default'); }
+.cc-bar-retry { fill: token('color.background.warning.solid.default'); }
+.cc-bar-done { fill: token('color.background.success.solid.default'); }
+.doc .flow-demo-card { margin: token('spacing.lg') 0; }

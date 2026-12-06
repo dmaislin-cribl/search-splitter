@@ -10,6 +10,7 @@ import {
   sampleQuery,
   suggestMappings,
   withFieldMaps,
+  initialFieldMaps,
   withTimeFirst,
   type FieldMap,
   type FieldProfile,
@@ -91,7 +92,7 @@ export default function FieldsDrawer({
 
   useEffect(() => {
     if (!isOpen) return;
-    setMaps(fieldMapsFromQuery(query, datasetIds));
+    setMaps(initialFieldMaps(fieldMapsFromQuery(query, datasetIds), rowFor));
     setShowFrom(datasetIds);
     for (const id of sampled) if (!profiles[id]) void load(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps

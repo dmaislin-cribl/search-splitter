@@ -5,6 +5,8 @@ import { useLocation } from 'react-router-dom';
 import { useTour } from '../components/Tour';
 import { CACHE_DATASET_PREFIX, ENGINE_SIZES } from '../../shared/types';
 import SKILL from '../../skills/search-splitter/SKILL.md?raw';
+import FlowDemo from '../components/flow/FlowDemo';
+import { CoordinatorDiagram, RecoveryDiagram, TuningDiagram } from '../components/flow/ConceptDiagrams';
 
 async function copySkill() {
   try {
@@ -50,7 +52,7 @@ export default function DocsPage() {
           going when you close the browser, and can deliver their events to Stream, a Lake cache, or a Lake or Lakehouse dataset.
         </p>
         <p>
-          New here? <em>Welcome</em> in the menu shows what the app is for, with a diagram of the flow. Choose <em>Take the tour</em> above, or <em>Tour</em> in the menu, for a walkthrough of each page. Point at any small <strong>?</strong> in the app
+          New here? <em>Welcome</em> in the menu shows what the app is for, with an interactive example run you can change. <a href="#how-it-flows">How each delivery moves data</a> below has an animated diagram for every delivery. Choose <em>Take the tour</em> above, or <em>Tour</em> in the menu, for a walkthrough of each page. Point at any small <strong>?</strong> in the app
           to see what that area does.
         </p>
 
@@ -71,6 +73,29 @@ export default function DocsPage() {
           <li><strong>Run on Cribl.</strong> A server-side engine drives every run once a minute with the app&apos;s approved permissions. Several runs can go at once.</li>
         </ul>
 
+        <h2 id="how-it-flows">How each delivery moves data</h2>
+        <p>
+          Every run goes through the same six steps: pick the data, plan the chunks, run the searches, check the counts, deliver,
+          and notify. What happens at the check and delivery steps depends on the delivery you choose. Each diagram below plays an
+          example run with made-up data (nothing touches your Cribl data); click a step to read what it does. New run shows the
+          same diagram for the run you are setting up, and every run page shows it live.
+        </p>
+        <h3 id="flow-lake">Cribl Lake cache: collect, check, then deliver</h3>
+        <p>Best when the totals must be proven before anything lands, or when one read should feed several destinations.</p>
+        <div className="flow-demo-card"><FlowDemo method="lake" fixed /></div>
+        <h3 id="flow-direct">Direct to Stream</h3>
+        <p>Fastest for big replays: every Search executor sends in parallel, and Stream routes the events wherever they need to go.</p>
+        <div className="flow-demo-card"><FlowDemo method="direct" fixed /></div>
+        <h3 id="flow-export-lake">Export to a Lake dataset</h3>
+        <p>Keeps the events in a Cribl Lake dataset, new or existing, with exact per-chunk counts from the event tags.</p>
+        <div className="flow-demo-card"><FlowDemo method="export-lake" fixed /></div>
+        <h3 id="flow-export-search">Export to a Lakehouse dataset</h3>
+        <p>Migrates Lake or S3 data into Lakehouse, creating the engine and dataset if needed.</p>
+        <div className="flow-demo-card"><FlowDemo method="export-search" fixed /></div>
+        <h3 id="flow-search">Search only</h3>
+        <p>Runs the searches and keeps the results in Cribl Search history, for summaries and investigations that send nothing.</p>
+        <div className="flow-demo-card"><FlowDemo method="search" fixed /></div>
+
         <h2>Pages</h2>
         <h3 id="page-runs">Runs</h3>
         <p>
@@ -86,7 +111,15 @@ export default function DocsPage() {
           never touches the runs it already started.
         </p>
         <h3>New run</h3>
-        <p>The stepper at the top tracks the four steps and how many things still need fixing.</p>
+        <p>
+          New run opens <strong>step by step</strong>: five steps (Data, Time and chunks, How it runs, Delivery and checks, Notify and
+          review), one section at a time, with <em>Previous</em> and <em>Next</em> at the bottom. Above the steps, a preview of the run
+          draws your datasets, chunk dates, chunks at a time and destinations, and plays the run as an animation, labelled
+          <em> Preview</em> because nothing runs until you start it. Click any box in the preview to jump to its step. The last step
+          lists every choice with a <em>Change</em> link, then <em>Start run</em> or <em>Schedule…</em>. Choose
+          <strong> All on one page</strong> at the top right to see every setting at once, as before; both layouts edit the same run.
+          The sections:
+        </p>
         <ul>
           <li><strong>Search.</strong> Name the run and write the KQL query. The dataset picker sets <code>dataset=&quot;…&quot;</code>; pick several to read them together (see Several datasets in one run). <em>Fields</em> chooses which fields reach the destination, renaming or combining them across datasets, or adds a count by a field. <em>Test on the first chunk</em> runs the query over one window. Problems with the query (for example an <code>export</code> or <code>send</code> already in it) show under the query, followed by <em>Query tips</em>. <em>Ask Billy</em> opens a conversation with the Cribl AI Copilot.</li>
           <li><strong>Time range.</strong> Start and end in Local or UTC time, or a quick range. New runs start with the last 24 whole hours, and quick ranges end on the hour too; edit either end to any minute. <em>Recommended chunks</em> (on by default) sizes the chunks for you and shows a table of other sizes with what to expect from each. <em>Smaller chunks</em> and <em>Larger chunks</em> step the size, and <em>Use</em> picks a size from the table. Run order (oldest or newest first) and chunks at a time can be set by hand.</li>
@@ -95,6 +128,12 @@ export default function DocsPage() {
           <li><strong>Chunk plan and Summary.</strong> Every window, and a summary of what will happen. Start (or Ctrl+Enter, Cmd+Enter on a Mac) once nothing needs fixing, or choose <em>Schedule…</em> to start it later or on repeat.</li>
         </ul>
         <h3>A run</h3>
+        <p>
+          <strong>How the data is moving</strong> shows the run&apos;s diagram live: running chunks pulse, data moves along the arrows
+          into the step that is working, the count check and each destination fill as they progress, and a bar under every step shows
+          how far it has got, with events, events a minute, chunks at a time and time left beside the title. Click a step to open its
+          detail (the Chunks, Validation, Activity or Results tab).
+        </p>
         <p>
           The header shows status, progress, events and time left, with Pause or Resume, Stop, Retry unfinished, Deliver (or Deliver N failed batches again; Send to Stream on older Lake cache runs) and Run again. The
           timeline shows the whole range; select a segment to filter the chunks. Tabs:
@@ -551,6 +590,8 @@ export default function DocsPage() {
             in half if it stalls again. A Direct to Stream or untagged export chunk that may already have delivered events is left failed for
             you to check. Keep it below <em>Cancel a chunk after</em>.</li>
         </ul>
+        <CoordinatorDiagram />
+        <TuningDiagram />
         <h3 id="recommended-approach">Recommended approach</h3>
         <p>
           Under <em>Delivery</em> in New run, the app suggests a faster approach when the size or the query calls for one. It never changes
@@ -599,6 +640,7 @@ export default function DocsPage() {
           <li>Pause lets running searches finish and starts no new ones; Resume carries on. Stop cancels running searches. Retry unfinished re-runs failed or stopped chunks and keeps the completed ones.</li>
           <li>If an engine stops in the middle of launching a Direct to Stream chunk, the app marks that chunk failed instead of launching it again, because it may already have sent events.</li>
         </ul>
+        <RecoveryDiagram />
 
         <h3>Validation</h3>
         <p>

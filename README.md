@@ -16,7 +16,8 @@ Search Splitter is a Cribl app for pulling back more data than a single search m
 ## Help Inside The App
 
 * **Help** in the menu explains every page, feature, setting and permission, with answers to common questions and a contents list.
-* **Welcome** in the menu is the start page: what the app does, why it matters, an architecture diagram of the flow and the five steps of a run. It opens by itself the first time each user starts the app, and on every start after that only if they tick **Show this page when the app starts** (saved per user in the app's KV store, never in the browser). It never replaces a link straight into a run or page.
+* **Welcome** in the menu is the start page: what the app does, why it matters, and an interactive example run: pick a delivery method, datasets, a range, a chunk size and chunks at a time, and an animated diagram plays the run with made-up data (no Cribl calls). Click any step to see what it does. It opens by itself the first time each user starts the app, and on every start after that only if they tick **Show this page when the app starts** (saved per user in the app's KV store, never in the browser). It never replaces a link straight into a run or page.
+* **Diagrams in Help.** Help has an animated diagram for each delivery method (Lake cache, Direct to Stream, Export to Lake, Export to Lakehouse, Search only), plus diagrams of the coordinator funnel, how chunks recover, and throughput tuning.
 * **Tour** in the menu opens the one-minute walkthrough of each page. It also opens from **Take the one-minute tour** on Welcome and from Help.
 * A small circled **?** next to each major area shows a short explanation as soon as you point at it or tab to it.
 
@@ -26,6 +27,8 @@ Search Splitter is a Cribl app for pulling back more data than a single search m
 
 * Primary purpose: Run a KQL search over a long time range as many smaller searches, so each stays under a data source's row limit, and deliver the results reliably.
 * Key capabilities:
+  * Step-by-step New run. New run is a five-step wizard (Data, Time and chunks, How it runs, Delivery and checks, Notify and review) with **Previous** and **Next**, so only one section shows at a time. Above it, a preview draws the run you are setting up (your datasets, chunk dates, chunks at a time, check and destinations) and plays it as an animation, labelled Preview because nothing runs until you start it; click any box to jump to that step. The last step lists every choice with **Change** links before **Start run** or **Schedule…**. **All on one page** shows every setting at once; both layouts edit the same run.
+  * Live flow on every run. A run's page shows the same diagram live: running chunks pulse, data moves into the step that is working, the count check and each destination fill, and a progress bar under each step shows how far it has got, next to events, events a minute, chunks at a time and time left. Click a step to open its detail.
   * Background execution. Runs always execute on Cribl: a backend function advances them every minute with no browser open. New runs can't start until backend functions are available.
   * True parallelism. Run 1 to 8 chunks at a time (configurable), with automatic back-off when Cribl Search throttles new searches.
   * Throughput tuning (on by default for new runs). Every export, and any send after a `sort`, `summarize`, `join` or `limit`, goes through the Search coordinator, so past a point more chunks at a time just queue behind one node. The run starts at about half your chunks at a time and adds one while events delivered per minute keep rising by at least 10%; when one more stops helping, it steps back, holds for 15 minutes and tries again. It never runs more than you set. Chunks also start at least 10 seconds apart (configurable), so their searches don't all begin together.
@@ -116,13 +119,13 @@ Open **Settings** in the app. Every setting is optional and has a safe default.
 
 ## How To Use
 
-1. Choose **New run**, or a goal under **Start** on the Runs page.
-2. Pick one or more **Datasets** from the list (it sets `dataset="…"` in the query), then finish the KQL query. Don't add a time range, because each chunk supplies its own, and don't add a `send` operator. Choose **Fields** to see what the dataset contains.
-3. Optionally choose **Test on the first chunk** to check the query returns what you expect.
-4. Set the start and end. **Recommended chunks** sizes the chunks for you; compare the other sizes in the options table and choose **Use** on one, or set the size yourself. The estimate box always describes the selected size: events per chunk against the row limit, time per search and for the whole run, and how it compares with the recommendation. The Chunk plan card shows every window.
-5. Choose the delivery: **Direct to Stream**, **Cribl Lake cache**, an export, or **Search only**. The Summary panel beside the form shows the searches, destination, engine and an estimate, plus anything still to fix.
-6. Choose **Start run** (or press Ctrl+Enter / Cmd+Enter) and confirm, or choose **Schedule…** to start it later or on repeat.
-7. Follow progress on the run page: the timeline shows every chunk, and **Time left** estimates when it finishes. You can close the browser at any time.
+1. Choose **New run**, or a goal under **Start** on the Runs page. New run opens step by step; the preview at the top updates as you go, and you can click any box in it to jump to that step.
+2. **Data.** Pick one or more **Datasets** from the list (it sets `dataset="…"` in the query), then finish the KQL query. Don't add a time range, because each chunk supplies its own, and don't add a `send` operator. Choose **Fields** to see what the dataset contains, and **Test on the first chunk** to check the query returns what you expect.
+3. **Time and chunks.** Set the start and end. **Recommended chunks** sizes the chunks for you; compare the other sizes in the options table and choose **Use** on one, or set the size yourself. The estimate box always describes the selected size, and the Chunk plan card shows every window.
+4. **How it runs.** Chunks at a time, how the run (or its parts) starts, and under **Limits, retries and extra fields** the retries, timeout, throughput tuning and stall restart.
+5. **Delivery and checks.** Choose **Direct to Stream**, **Cribl Lake cache**, an export, or **Search only**, and whether to verify counts against the source. The Summary panel beside the steps shows the searches, destination and an estimate, plus anything still to fix.
+6. **Notify and review.** Choose who is told when the run ends, check the review list (each line has **Change**), then choose **Start run** (or press Ctrl+Enter / Cmd+Enter) and confirm, or **Schedule…** to start it later or on repeat. Prefer one page? Choose **All on one page** at the top right.
+7. Follow progress on the run page: **How the data is moving** shows the run's diagram live with a progress bar per step, the timeline shows every chunk, and **Time left** estimates when it finishes. You can close the browser at any time.
 8. To hold a run, choose **Pause**, then **Resume** when you're ready.
 9. To repeat a run, choose **Run again** on its page or in the Runs table menu, or schedule it.
 
@@ -349,6 +352,7 @@ shared/       TypeScript shared by the UI, the backend and the tests
   secrets.ts    Secret and personal data checks on what runs add to events
   audit.ts      Usage Group change log and undo
   report.ts     Run report (Markdown) and per-chunk queries
+  flowModel.ts  The flow diagram's model: live runs, New run's preview and the demos (simulatedRun)
   objects.ts    .show objects sizing for object-store datasets
   scheduler.ts  Starts due schedules (called by every engine tick)
   query.ts      KQL builders (export, send, tee, tags)
@@ -359,7 +363,7 @@ shared/       TypeScript shared by the UI, the backend and the tests
   datasets.ts   Delete rules and Lake name conflicts
 src/          React UI built with the Capra design system
   pages/        Runs, New run, Run detail, Schedules, Datasets, Search jobs, Cache datasets, Settings, Help
-  components/   Job viewer, timeline, Tour, HelpTip and other shared pieces
+  components/   Job viewer, timeline, Tour, HelpTip and other shared pieces; flow/ has the animated diagrams
   lib/          API clients, app state, background searches, Cribl links
 tests/        Vitest suites, an in-memory Cribl (fakeCribl.ts), real Cribl responses (fixtures/), live tests (live/)
 scripts/      check-auth-mode.mjs (keeps the app's auth mode at legacy)
@@ -408,7 +412,7 @@ npm run package    # build and pack build/search-splitter-<version>.tgz (bumps t
 |---|---|
 | App Name | Search Splitter |
 | App ID | search-splitter |
-| Version | 1.0.7 |
+| Version | 1.2.1 |
 | Author | David Maislin & Kevin Morris |
 | Support Model | community-built |
 | Support Label | Community Built |

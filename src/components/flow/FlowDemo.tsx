@@ -1,0 +1,107 @@
+import { BooleanPillter, Button, Pill, Text, ToggleButtonGroup, type Key } from '@capra/core';
+import { Pause, Play, Reload } from '@capra/icons';
+import { useMemo, useRef, useState } from 'react';
+import {
+  DEMO_DATASETS, DEMO_DEFAULTS, demoModel, METHOD_LABEL, STEP_TITLE, stepExplanation, type DemoChoices, type FlowMethod, type FlowStepId,
+} from '../../../shared/flowModel';
+import FlowDiagram from './FlowDiagram';
+import { useFlowClock } from './useFlowClock';
+
+const METHODS: FlowMethod[] = ['lake', 'direct', 'export-lake', 'export-search', 'search'];
+const RANGES = [{ key: '7', text: '7 days' }, { key: '30', text: '30 days' }, { key: '365', text: '1 year' }];
+const SIZES = [{ key: '3600', text: '1 hour' }, { key: '21600', text: '6 hours' }, { key: '86400', text: '1 day' }, { key: '604800', text: '1 week' }];
+const LANES = [{ key: '2', text: '2' }, { key: '4', text: '4' }, { key: '8', text: '8' }];
+
+interface Props {
+  /** Start on this method; with `fixed`, no method tabs. */
+  method?: FlowMethod;
+  fixed?: boolean;
+  /** Show the pick-the-data and plan choices. */
+  controls?: boolean;
+  periodMs?: number;
+}
+
+const one = (k: Set<Key>) => String([...k][0]);
+
+/**
+ * An animated, made-up run (no Cribl calls) drawn with the same diagram as real runs. Pick a method,
+ * datasets, range, chunk size and chunks at a time, and the diagram redraws; click a step to read
+ * what it does for that method.
+ */
+export default function FlowDemo({ method = DEMO_DEFAULTS.method, fixed, controls, periodMs = 16_000 }: Props) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [c, setC] = useState<DemoChoices>({ ...DEMO_DEFAULTS, method });
+  const [step, setStep] = useState<FlowStepId>('run');
+  const clock = useFlowClock(ref, periodMs);
+  const model = useMemo(() => demoModel(c, clock.t), [c, clock.t]);
+  const set = (patch: Partial<DemoChoices>) => {
+    setC((x) => ({ ...x, ...patch }));
+    clock.restart();
+  };
+  // A week of 1-hour chunks is fine; a year of hours is 8,760 chunks, still drawn as grouped squares.
+  return (
+    <div className="stack-md" ref={ref}>
+      {!fixed && (
+        <ToggleButtonGroup
+          aria-label="Delivery method"
+          disallowEmptySelection
+          selectedKeys={new Set([c.method])}
+          onSelectionChange={(k) => set({ method: one(k) as FlowMethod })}
+          items={METHODS.map((m) => ({ key: m, text: METHOD_LABEL[m] }))}
+        />
+      )}
+      {controls && (
+        <div className="flow-demo-controls">
+          <div className="stack-xs">
+            <Text variant="body-sm-semibold">1. Datasets</Text>
+            <div className="row-tight">
+              {DEMO_DATASETS.map((d) => (
+                <BooleanPillter key={d} label={d} checked={c.datasets.includes(d)}
+                  onPress={() => set({ datasets: c.datasets.includes(d) ? c.datasets.filter((x) => x !== d) : [...c.datasets, d] })} />
+              ))}
+            </div>
+          </div>
+          <div className="stack-xs">
+            <Text variant="body-sm-semibold">2. Time range</Text>
+            <ToggleButtonGroup size="sm" aria-label="Time range" disallowEmptySelection selectedKeys={new Set([String(c.days)])} onSelectionChange={(k) => set({ days: Number(one(k)) })} items={RANGES} />
+          </div>
+          <div className="stack-xs">
+            <Text variant="body-sm-semibold">2. Chunk size</Text>
+            <ToggleButtonGroup size="sm" aria-label="Chunk size" disallowEmptySelection selectedKeys={new Set([String(c.chunkSeconds)])} onSelectionChange={(k) => set({ chunkSeconds: Number(one(k)) })} items={SIZES} />
+          </div>
+          <div className="stack-xs">
+            <Text variant="body-sm-semibold">3. At a time</Text>
+            <ToggleButtonGroup size="sm" aria-label="Chunks at a time" disallowEmptySelection selectedKeys={new Set([String(c.concurrency)])} onSelectionChange={(k) => set({ concurrency: Number(one(k)) })} items={LANES} />
+          </div>
+          <div className="stack-xs">
+            <Text variant="body-sm-semibold">4 and 6. Extras</Text>
+            <div className="row-tight">
+              <BooleanPillter label="Verify counts" checked={c.verify} onPress={() => set({ verify: !c.verify })} />
+              <BooleanPillter label="Notify" checked={c.notify} onPress={() => set({ notify: !c.notify })} />
+            </div>
+          </div>
+        </div>
+      )}
+      <FlowDiagram
+        model={model}
+        selected={step}
+        onSelect={setStep}
+        title={`${METHOD_LABEL[c.method]} · example run`}
+        badge={
+          <div className="row-tight">
+            <Pill variant="muted" appearance="highlight" inline>Made-up data</Pill>
+            <Button size="sm" variant="tertiary" leadingIcon={clock.playing ? Pause : Play} onClick={() => clock.setPlaying(!clock.playing)}>
+              {clock.playing ? 'Pause' : 'Play'}
+            </Button>
+            <Button size="sm" variant="tertiary" leadingIcon={Reload} onClick={clock.restart}>Replay</Button>
+          </div>
+        }
+      />
+      <div className={`flow-explain fs-${step}`} aria-live="polite">
+        <Text variant="body-md-semibold">{STEP_TITLE[step]}</Text>
+        <Text variant="body-sm-normal">{stepExplanation(step, c.method)}</Text>
+        <Text variant="body-sm-normal" color="subtle">{model.steps[step].detail}</Text>
+      </div>
+    </div>
+  );
+}

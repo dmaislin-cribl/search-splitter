@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { floorToHour, toInputValue } from '../src/lib/format.ts';
-import { withTimeFirst, type FieldMap } from '../shared/schema.ts';
+import { initialFieldMaps, withTimeFirst, type FieldMap } from '../shared/schema.ts';
 
 describe('New run defaults', () => {
   it('start and end sit on the hour in the chosen zone', () => {
@@ -21,5 +21,11 @@ describe('New run defaults', () => {
     expect(withTimeFirst([], [], row)).toEqual([]);
     // Later additions after the user removed _time do not bring it back.
     expect(withTimeFirst([row('a')], [row('a'), row('b')], row).map((m) => m.out)).toEqual(['a', 'b']);
+  });
+
+  it('Fields opens with _time selected, unless the query already chooses fields', () => {
+    const row = (n: string): FieldMap => ({ out: n, from: { fw: n } });
+    expect(initialFieldMaps([], row).map((m) => m.out)).toEqual(['_time']);
+    expect(initialFieldMaps([row('src_ip')], row).map((m) => m.out)).toEqual(['src_ip']);
   });
 });

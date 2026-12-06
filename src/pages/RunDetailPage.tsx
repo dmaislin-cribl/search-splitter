@@ -30,6 +30,7 @@ import type { Chunk, ChunkStatus, CommandType, Run } from '../../shared/types';
 import { failureGroups, runStats, type Segment } from '../../shared/stats';
 import { validateRun, type CheckState } from '../../shared/validate';
 import RunTimeline from '../components/RunTimeline';
+import LiveFlow from '../components/flow/LiveFlow';
 import { runAgainState } from '../lib/templates';
 import { JobLink } from '../components/JobViewer';
 import RunResultsTab from '../components/RunResultsTab';
@@ -478,6 +479,9 @@ export default function RunDetailPage() {
           />
         </div>
         <div className="span-3"><Metric help="When the server-side engine last checked this run. It checks every minute; if it stops, a banner says so." label="Engine heartbeat" value={fmtAgo(run.heartbeat?.at)} hint={run.engine === 'backend' ? 'Server-side, every minute' : 'In this browser'} /></div>
+        <div className="span-12">
+          <LiveFlow run={run} onOpen={(step) => navigate(`/runs/${run.id}${step === 'check' ? '/validation' : step === 'notify' || step === 'data' || step === 'plan' ? '/activity' : step === 'deliver' && run.config.delivery === 'search' ? '/results' : ''}`)} />
+        </div>
         <div className="span-12 panel">
           <RunTimeline run={run} selected={segment} onSelect={(sg) => { setSegment(sg); if (sg && tab !== 'chunks') navigate(`/runs/${run.id}`); }} />
         </div>

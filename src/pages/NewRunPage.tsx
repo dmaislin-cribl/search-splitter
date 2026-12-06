@@ -25,7 +25,7 @@ import {
   type Key,
 } from '@capra/core';
 import { ClockOutlined, Copilot, Database, Lakehouse, Lightbulb, Play, Plus, Search, Stream, Table as TableIcon, Trash, Upload } from '@capra/icons';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { isTerminalJobStatus, type LakeDataset, type LakehouseEngine, type SearchDataset, type WorkerGroup } from '../../shared/api';
 import { chunkLabel, countChunks, planChunks, toSeconds, type ChunkUnit } from '../../shared/chunking';
@@ -72,6 +72,8 @@ import { floorToHour, fmtDuration, fmtNum, fromInputValue, toInputValue, tzLabel
 import { useAppState } from '../lib/hooks';
 import { TEMPLATES, choiceFor, type NewRunState } from '../lib/templates';
 import HelpTip, { HelpHeading, WithHelp } from '../components/HelpTip';
+import DraftPreview from '../components/flow/DraftPreview';
+import type { FlowStepId } from '../../shared/flowModel';
 import StartOptions, { DEFAULT_START, runStartOf, startLine, type StartChoice } from '../components/newrun/StartOptions';
 import { PlanRow, EstimateSummary, ChunkOptionsTable, destinationText, LakeVersionField, QueryTips, DELIVERY_LABEL, type DeliveryChoice } from '../components/newrun/parts';
 
@@ -215,6 +217,10 @@ export default function NewRunPage() {
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [billyOpen, setBillyOpen] = useState(false);
   const [allTips, setAllTips] = useState(false);
+  // Step by step (the default) or every setting on one page.
+  const [view, setView] = useState<'wizard' | 'form'>('wizard');
+  const [wstep, setWstep] = useState(0);
+  const wizardTop = useRef<HTMLDivElement>(null);
   const fresh = !from && !initial.template && !initial.exportTo && !initial.query;
 
 
@@ -803,38 +809,9 @@ export default function NewRunPage() {
 
   const showErr = (cond: boolean) => submitted && cond;
 
-  return (
-    <>
-      <PageHeader breadcrumbs={<Breadcrumbs><Breadcrumb href="/">Runs</Breadcrumb><Breadcrumb>New run</Breadcrumb></Breadcrumbs>} actions={<HelpTip placement="bottom" label="New run" text="Set the query, the time range and chunks, and where the events go. The stepper shows what still needs fixing. Ctrl+Enter (Cmd+Enter) starts the run." />} />
-      <div className="content">
-        <div className="span-12"><EngineBanner /></div>
-        <div className="span-12 panel stack-md">
-          <Stepper aria-label="Run setup">
-            <Step title="Query" subtitle={queryOk ? (queryDatasets.length > 1 ? `${queryDatasets.length} datasets` : (queryDataset ?? 'Ready')) : 'Enter a KQL query'} variant={stepVariant(queryOk, !!query)} />
-            <Step title="Time and chunks" subtitle={timeOk ? `${fmtNum(n)} chunks of ${config.chunkLabel}` : 'Set a range and size'} variant={stepVariant(timeOk, true)} />
-            <Step title="Delivery" subtitle={DELIVERY_LABEL[choice]} variant={stepVariant(deliveryOk, delivery !== 'direct')} />
-            <Step title="Start" subtitle={errors.length ? `${errors.length} to fix` : 'Ready'} variant={!errors.length ? 'current' : 'waiting'} />
-          </Stepper>
-          {fresh && (
-            <div className="row">
-              <WithHelp label="Start from a goal" help="Pick a common job to choose its delivery for you. You can change anything afterwards."><Text variant="body-sm-semibold" color="subtle">Start from a goal</Text></WithHelp>
-              {TEMPLATES.map((t) => (
-                <BooleanPillter
-                  key={t.id}
-                  label={t.title}
-                  checked={choice === t.delivery && (!t.query || query === t.query)}
-                  onPress={() => {
-                    setChoice(t.delivery);
-                    if (t.query && !query.trim()) setQuery(t.query);
-                  }}
-                />
-              ))}
-            </div>
-          )}
-          {from && <Alert appearance="info" layout="inline">{`Settings copied from "${from.name.replace(/ \(again\)$/, '')}". Change anything before starting.`}</Alert>}
-        </div>
-
-        <div className="span-8 stack-lg">
+  // Sections of the page. The step-by-step wizard and the one-page form show the same blocks, so
+  // both edit one draft and follow the same rules.
+  const searchPanel = (
           <div className="panel stack-md">
             <HelpHeading help="The KQL query each chunk runs. Pick a dataset to set dataset=, open Fields to keep only some fields, and Test on the first chunk to check results before starting. Don't add export or send yourself; Delivery adds them.">Search</HelpHeading>
             <TextField label="Run name" value={name} onChange={setName} placeholder="Backfill firewall logs" helperText="Shown in the Runs list and in the cache dataset description." />
@@ -901,8 +878,9 @@ export default function NewRunPage() {
               </div>
             )}
           </div>
-
-          <div className="panel stack-md">
+  );
+  const timeA = (
+    <>
             <div className="row-between">
               <HelpHeading help="The whole range the run covers, split into back-to-back chunks with no gaps or overlaps. Use Local or UTC, or a quick range.">Time range</HelpHeading>
               <ToggleButtonGroup
@@ -1007,6 +985,10 @@ export default function NewRunPage() {
                 onChange={(k: Key | null) => k && setOrder(k as ChunkOrder)}
               />
             </div>
+    </>
+  );
+  const runControls = (
+    <>
             <NumberField
               label="Chunks at a time"
               min={1}
@@ -1025,6 +1007,10 @@ export default function NewRunPage() {
               memberIds={[window.CRIBL_APP_ID ?? 'search-splitter']}
               settingsMax={settings.maxConcurrency}
             />
+    </>
+  );
+  const timeB = (
+    <>
             <div className="row">
               <Button size="sm" variant="secondary" disabled={chunkSeconds <= 60} onClick={() => { const x = stepChunkSize(chunkSeconds, -1); useSize(x.amount, x.unit); }}>Smaller chunks</Button>
               <Button size="sm" variant="secondary" onClick={() => { const x = stepChunkSize(chunkSeconds, 1); useSize(x.amount, x.unit); }}>Larger chunks</Button>
@@ -1043,8 +1029,9 @@ export default function NewRunPage() {
               maxResults={maxResults}
               setMaxResults={(v) => { setMaxResults(v); setRowLimitTouched(false); }}
             />
-          </div>
-
+    </>
+  );
+  const deliveryPanel = (
           <div className="panel stack-md">
             <HelpHeading help="Where each chunk's events go: straight to Stream, a Lake cache you send from once, a Lake or Lakehouse dataset you keep, or nowhere (Search only).">Delivery</HelpHeading>
             {teeNote && <Alert appearance="info" layout="inline">{teeNote}</Alert>}
@@ -1196,16 +1183,29 @@ export default function NewRunPage() {
               </div>
             )}
           </div>
-
+  );
+  const tagsPanel = (
           <EventTagsPanel
             on={tagsOn} setOn={setTagsOn}
             field={tagField} setField={setTagField}
             templates={tagTemplates} setTemplates={setTagTemplates}
             suggestions={tagSuggestions}
           />
-
+  );
+  const alertPanel = (
           <RunAlertPanel when={alertWhen} setWhen={setAlertWhen} notify={alertNotify} setNotify={setAlertNotify} legacySend={!!from?.alert?.send} />
-
+  );
+  const verifyControl = (
+                <div className="stack-xs">
+                  <Checkbox checked={verifyCounts} onChange={(e) => setVerifyCounts(e.target.checked)}>Verify counts against the source</Checkbox>
+                  <Text variant="body-sm-normal" color="subtle">
+                    {`After the chunks finish, the app counts what the query matches in each chunk's window and compares it with what the chunk ${
+                      delivery === 'direct' ? 'sent to Stream' : delivery === 'lake' ? 'saved in the cache' : delivery === 'export' ? (exportTag ? 'wrote to the dataset (exact, from the event tags)' : 'reported writing (turn on event tags for an exact count from the dataset)') : 'returned'
+                    }. Adds one count search per chunk (${fmtNum(n)}), run ${concurrency} at a time.${delivery === 'lake' ? ' It runs before delivery, and a mismatch stops automatic delivery.' : ''} Results are on the Validation tab and in the chunk table.`}
+                  </Text>
+                </div>
+  );
+  const limitsPanel = (
           <div className="panel">
             <Collapse title="Limits, retries and extra fields" headingLevel={2}>
               <div className="stack-md">
@@ -1254,14 +1254,7 @@ export default function NewRunPage() {
                   <NumberField label="Automatic retries per chunk" min={0} max={10} value={retries} onChange={(v) => setRetries(Number.isFinite(v) ? v : 0)} />
                   <NumberField label="Cancel a chunk after (minutes)" min={1} max={1440} value={timeoutMin} onChange={(v) => setTimeoutMin(Number.isFinite(v) ? v : 60)} />
                 </div>
-                <div className="stack-xs">
-                  <Checkbox checked={verifyCounts} onChange={(e) => setVerifyCounts(e.target.checked)}>Verify counts against the source</Checkbox>
-                  <Text variant="body-sm-normal" color="subtle">
-                    {`After the chunks finish, the app counts what the query matches in each chunk's window and compares it with what the chunk ${
-                      delivery === 'direct' ? 'sent to Stream' : delivery === 'lake' ? 'saved in the cache' : delivery === 'export' ? (exportTag ? 'wrote to the dataset (exact, from the event tags)' : 'reported writing (turn on event tags for an exact count from the dataset)') : 'returned'
-                    }. Adds one count search per chunk (${fmtNum(n)}), run ${concurrency} at a time.${delivery === 'lake' ? ' It runs before delivery, and a mismatch stops automatic delivery.' : ''} Results are on the Validation tab and in the chunk table.`}
-                  </Text>
-                </div>
+                {view === 'form' && verifyControl}
                 <Text variant="body-sm-semibold">Extra fields added to every event</Text>
                 {fields.map((f, i) => (
                   <div className="row" key={i}>
@@ -1276,10 +1269,200 @@ export default function NewRunPage() {
               </div>
             </Collapse>
           </div>
+  );
+
+  // ---- Step-by-step wizard (Capra Setup template: Stepper, then one section per step).
+  const WIZARD: Array<{ title: string; flow: FlowStepId; intro: string }> = [
+    { title: 'Data', flow: 'data', intro: 'Choose the datasets and write the query each chunk runs. Test it on the first chunk before going on.' },
+    { title: 'Time and chunks', flow: 'plan', intro: 'Set the range, then how to split it. Recommended chunks measures your data and picks a size for you.' },
+    { title: 'How it runs', flow: 'run', intro: 'How many chunks run at once, when the run starts, and how it recovers from failures and slow searches.' },
+    { title: 'Delivery and checks', flow: 'deliver', intro: 'Where the events go, and how the app proves they all arrived.' },
+    { title: 'Notify and review', flow: 'notify', intro: 'Who hears when the run ends, then check everything and start.' },
+  ];
+  const stepOfFlow: Record<FlowStepId, number> = { data: 0, plan: 1, run: 2, check: 3, deliver: 3, notify: 4 };
+  const goStep = (i: number) => {
+    setWstep(Math.max(0, Math.min(WIZARD.length - 1, i)));
+    requestAnimationFrame(() => wizardTop.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+  };
+  // Stable, so the memoized preview doesn't redraw on every page render.
+  const onPreviewSelect = useCallback((f: FlowStepId) => {
+    setWstep(stepOfFlow[f]);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const stepOk = [queryOk, timeOk, true, deliveryOk, !errors.length];
+  const stepSub = [
+    queryOk ? (queryDatasets.length > 1 ? `${queryDatasets.length} datasets` : queryDataset ?? 'Query ready') : 'Pick datasets and a query',
+    timeOk ? `${fmtNum(n)} chunks of ${config.chunkLabel}` : 'Set a range and size',
+    `${concurrency} at a time${tune ? ', tuned' : ''}`,
+    DELIVERY_LABEL[choice],
+    errors.length ? `${errors.length} to fix` : 'Ready to start',
+  ];
+  const wizardStepper = (
+    <Stepper aria-label="Run setup">
+      {WIZARD.map((w, i) => (
+        <Step key={w.title} title={w.title} subtitle={stepSub[i]}
+          variant={i === wstep ? 'current' : stepOk[i] && (i < wstep || submitted) ? 'complete' : submitted && !stepOk[i] ? 'blocked' : i < wstep ? 'complete' : 'waiting'} />
+      ))}
+    </Stepper>
+  );
+  const runIntro = (
+    <div className="stack-sm">
+      <HelpHeading help="Chunks at a time, when the run starts, and the safeguards that keep it moving.">How it runs</HelpHeading>
+      <Text variant="body-sm-normal" color="subtle">
+        {`${fmtNum(n)} ${n === 1 ? 'search' : 'searches'} run on Cribl, ${concurrency} at a time${tune ? ' (tuned to throughput, starting at ' + flowStartLimit(concurrency) + ')' : ''}. Failed chunks retry ${retries} ${retries === 1 ? 'time' : 'times'}${stallMin > 0 ? `, a chunk with no progress for ${stallMin} minutes restarts` : ''}, and you can pause, resume or resize the run while it goes.`}
+      </Text>
+    </div>
+  );
+  const reviewRows: Array<{ step: number; label: string; value: string }> = [
+    { step: 0, label: 'Data', value: `${queryDatasets.length ? queryDatasets.join(', ') : 'Your query'}: ${query.trim().slice(0, 140)}${query.trim().length > 140 ? '…' : ''}` },
+    { step: 1, label: 'Time and chunks', value: timeOk ? `${fmtNum(n)} chunks of ${config.chunkLabel}, ${tzLabel(tz)}${costLine ? `; ${costLine}` : ''}` : 'Not set yet' },
+    { step: 2, label: 'How it runs', value: `${concurrency} at a time${tune ? ', throughput tuning on' : ''}, ${retries} ${retries === 1 ? 'retry' : 'retries'} per chunk, timeout ${timeoutMin} minutes${stallMin > 0 ? `, restart after ${stallMin} minutes without progress` : ''}` },
+    { step: 3, label: 'Delivery and checks', value: `${destinationText(config)}${verifyCounts ? '; counts verified against the source' : ''}${tagsOn ? `; tags in ${tagField}` : ''}` },
+    { step: 4, label: 'Notify', value: config.alert ? `${config.alert.on === 'always' ? 'When it finishes' : 'If it fails'}, ${config.alert.notify?.length ? `in the app and to ${config.alert.notify.map(describeTarget).join(', ')}` : 'in the app'}` : 'In the app only' },
+  ];
+  const wizardBody = (
+    <div className="stack-lg">
+      <div className={`wizard-intro fs-${WIZARD[wstep].flow}`}>
+        <span className={`flow-steps-n fs-${WIZARD[wstep].flow} wizard-n`} aria-hidden="true">{wstep + 1}</span>
+        <div className="stack-xs">
+          <Text variant="heading-md">{`Step ${wstep + 1} of ${WIZARD.length}: ${WIZARD[wstep].title}`}</Text>
+          <Text variant="body-sm-normal">{WIZARD[wstep].intro}</Text>
+        </div>
+      </div>
+      {wstep === 0 && searchPanel}
+      {wstep === 1 && <div className="panel stack-md">{timeA}{timeB}</div>}
+      {wstep === 2 && (
+        <>
+          <div className="panel stack-md">{runIntro}{runControls}</div>
+          {limitsPanel}
+        </>
+      )}
+      {wstep === 3 && (
+        <>
+          {deliveryPanel}
+          <div className="panel stack-md">
+            <HelpHeading help="How the app proves every event arrived.">Check the counts</HelpHeading>
+            <Text variant="body-sm-normal" color="subtle">
+              {delivery === 'lake'
+                ? 'The Lake cache is counted and compared with what the chunks wrote before anything is delivered.'
+                : delivery === 'export'
+                  ? exportTag ? 'Tagged events are counted exactly in the dataset after the run.' : 'Counts come from each chunk\'s export statistics.'
+                  : delivery === 'direct' ? 'Each chunk reports what it sent and dropped.' : 'Each chunk is counted, and chunks that reach the row limit are flagged.'}
+            </Text>
+            {verifyControl}
+          </div>
+          {tagsPanel}
+        </>
+      )}
+      {wstep === 4 && (
+        <>
+          {alertPanel}
+          <div className="panel stack-md">
+            <HelpHeading help="Everything this run will do. Change any step, then start it or save it as a schedule.">Review</HelpHeading>
+            <dl className="review-list">
+              {reviewRows.map((r) => (
+                <div key={r.label} className="review-row">
+                  <dt><span className={`flow-steps-n fs-${WIZARD[r.step].flow}`} aria-hidden="true">{r.step + 1}</span>{r.label}</dt>
+                  <dd>{r.value}</dd>
+                  <dd><Button size="sm" variant="tertiary" onClick={() => goStep(r.step)}>Change</Button></dd>
+                </div>
+              ))}
+            </dl>
+            {errors.length > 0 && (
+              <Alert appearance={submitted ? 'danger' : 'info'} layout="inline" title={submitted ? 'Fix these before starting' : 'Still needed'}>
+                <ul className="tight-list">{errors.map((e) => <li key={e}>{e}</li>)}</ul>
+              </Alert>
+            )}
+          </div>
+        </>
+      )}
+      <div className="wizard-nav">
+        <div>{wstep > 0 && <Button variant="secondary" onClick={() => goStep(wstep - 1)}>Previous</Button>}</div>
+        <div className="row-end">
+          <Button variant="secondary" onClick={() => navigate('/')}>Cancel</Button>
+          {wstep < WIZARD.length - 1 ? (
+            <Button variant="primary" onClick={() => goStep(wstep + 1)}>{`Next: ${WIZARD[wstep + 1].title}`}</Button>
+          ) : (
+            <>
+              <Button variant="secondary" leadingIcon={ClockOutlined} onClick={() => setScheduleOpen(true)} disabled={!query.trim()}>{editing ? 'Update schedule…' : 'Schedule…'}</Button>
+              <Button id="start-run" variant="primary" leadingIcon={Play} onClick={() => onStart()} pending={starting}>Start run</Button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <>
+      <PageHeader breadcrumbs={<Breadcrumbs><Breadcrumb href="/">Runs</Breadcrumb><Breadcrumb>New run</Breadcrumb></Breadcrumbs>} actions={
+        <div className="row-tight">
+          <ToggleButtonGroup aria-label="Layout" size="sm" disallowEmptySelection selectedKeys={new Set([view])}
+            onSelectionChange={(k) => setView(([...k][0] as 'wizard' | 'form') ?? view)}
+            items={[{ key: 'wizard', text: 'Step by step' }, { key: 'form', text: 'All on one page' }]} />
+          <HelpTip placement="bottom" label="New run" text="Step by step walks through the data, the chunks, how it runs, delivery and notification, with a preview of the run that updates as you go; click any box in the preview to jump to that step. All on one page shows every setting at once. Both edit the same run. Ctrl+Enter (Cmd+Enter) starts the run." />
+        </div>
+      } />
+      <div className="content">
+        <div className="span-12"><EngineBanner /></div>
+        <div className="span-12 panel stack-md">
+          {view === 'wizard' ? wizardStepper : (
+          <Stepper aria-label="Run setup">
+            <Step title="Query" subtitle={queryOk ? (queryDatasets.length > 1 ? `${queryDatasets.length} datasets` : (queryDataset ?? 'Ready')) : 'Enter a KQL query'} variant={stepVariant(queryOk, !!query)} />
+            <Step title="Time and chunks" subtitle={timeOk ? `${fmtNum(n)} chunks of ${config.chunkLabel}` : 'Set a range and size'} variant={stepVariant(timeOk, true)} />
+            <Step title="Delivery" subtitle={DELIVERY_LABEL[choice]} variant={stepVariant(deliveryOk, delivery !== 'direct')} />
+            <Step title="Start" subtitle={errors.length ? `${errors.length} to fix` : 'Ready'} variant={!errors.length ? 'current' : 'waiting'} />
+          </Stepper>
+          )}
+          {fresh && (
+            <div className="row">
+              <WithHelp label="Start from a goal" help="Pick a common job to choose its delivery for you. You can change anything afterwards."><Text variant="body-sm-semibold" color="subtle">Start from a goal</Text></WithHelp>
+              {TEMPLATES.map((t) => (
+                <BooleanPillter
+                  key={t.id}
+                  label={t.title}
+                  checked={choice === t.delivery && (!t.query || query === t.query)}
+                  onPress={() => {
+                    setChoice(t.delivery);
+                    if (t.query && !query.trim()) setQuery(t.query);
+                  }}
+                />
+              ))}
+            </div>
+          )}
+          {from && <Alert appearance="info" layout="inline">{`Settings copied from "${from.name.replace(/ \(again\)$/, '')}". Change anything before starting.`}</Alert>}
+        </div>
+
+        <div className="span-12 panel" ref={wizardTop}>
+          {view === 'wizard' ? (
+            <DraftPreview config={config} eventsPerChunk={perChunkNow} selected={WIZARD[wstep].flow} onSelect={onPreviewSelect} />
+          ) : (
+            <Collapse title="Preview how this run moves the data" headingLevel={2}>
+              <DraftPreview config={config} eventsPerChunk={perChunkNow} />
+            </Collapse>
+          )}
+        </div>
+
+        <div className="span-8 stack-lg">
+          {view === 'form' ? (
+            <>
+              {searchPanel}
+              <div className="panel stack-md">
+                {timeA}
+                {runControls}
+                {timeB}
+              </div>
+              {deliveryPanel}
+              {tagsPanel}
+              {alertPanel}
+              {limitsPanel}
+            </>
+          ) : (
+            wizardBody
+          )}
         </div>
 
         <div className="span-4 stack-lg sticky">
-          <Card>
+          {(view === 'form' || wstep === 1 || wstep === 2) && <Card>
             <Card.Header>
               <WithHelp label="Chunk plan" help="Every window the run will search, in the order chunks start."><Card.Title>Chunk plan</Card.Title></WithHelp>
               <Card.Description>{tzLabel(tz)}</Card.Description>
@@ -1301,7 +1484,7 @@ export default function NewRunPage() {
                 <Text color="subtle">{n > settings.maxChunks ? `${fmtNum(n)} chunks is over the limit of ${fmtNum(settings.maxChunks)}.` : 'Set a time range and chunk size.'}</Text>
               )}
             </Card.Content>
-          </Card>
+          </Card>}
 
           <Card>
             <Card.Header>
@@ -1353,11 +1536,13 @@ export default function NewRunPage() {
                     <ul className="tight-list">{errors.map((e) => <li key={e}>{e}</li>)}</ul>
                   </Alert>
                 )}
+                {view === 'form' && (
                 <div className="row-end">
                   <Button variant="secondary" onClick={() => navigate('/')}>Cancel</Button>
                   <Button variant="secondary" leadingIcon={ClockOutlined} onClick={() => setScheduleOpen(true)} disabled={!query.trim()}>{editing ? 'Update schedule…' : 'Schedule…'}</Button>
                   <Button id="start-run" variant="primary" leadingIcon={Play} onClick={() => onStart()} pending={starting}>Start run</Button>
                 </div>
+                )}
                 {timeOk && (
                   <div><Button size="sm" variant="tertiary" onClick={() => setQueriesOpen(true)}>{`Show the query each chunk runs (${fmtNum(n)})`}</Button></div>
                 )}
@@ -1394,7 +1579,7 @@ export default function NewRunPage() {
                   existing={editing}
                   onSaved={() => { setScheduleOpen(false); navigate('/schedules'); }}
                 />
-                <Text variant="body-sm-normal" color="subtle">Press Ctrl+Enter (⌘+Enter on Mac) to start.</Text>
+                <Text variant="body-sm-normal" color="subtle">{view === 'form' || wstep === 4 ? 'Press Ctrl+Enter (⌘+Enter on Mac) to start.' : 'Start is on the last step, after Notify and review.'}</Text>
               </div>
             </Card.Content>
           </Card>

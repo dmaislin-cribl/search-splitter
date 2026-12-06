@@ -214,6 +214,12 @@ export interface FieldMap {
  * list, so events keep their original time at the destination. Later changes are left alone, so the
  * user can remove _time again.
  */
+/** The rows Fields opens with: what the query already sends, else just _time, so a chosen list
+ * always keeps each event's original time (the user can still remove it, or Clear all). */
+export function initialFieldMaps(existing: FieldMap[], rowFor: (name: string) => FieldMap): FieldMap[] {
+  return existing.length ? existing : [rowFor('_time')];
+}
+
 export function withTimeFirst(before: FieldMap[], after: FieldMap[], rowFor: (name: string) => FieldMap): FieldMap[] {
   if (before.length || !after.length) return after;
   if (after.some((m) => m.out === '_time' || Object.values(m.from).includes('_time'))) return after;

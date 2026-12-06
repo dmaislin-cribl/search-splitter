@@ -1,7 +1,7 @@
 {
   "name": "search-splitter",
   "private": true,
-  "version": "1.0.7",
+  "version": "1.2.1",
   "type": "module",
   "displayName": "Search Splitter",
   "description": "Run a long Cribl Search time range as many smaller chunked searches. A server-side engine keeps runs going when the browser is closed.",
