@@ -5,6 +5,7 @@ import { TARGET_SEP } from './store.js';
 import { countChunks, planChunks } from './chunking.js';
 import { checkQuery, validateExportTarget, validateExtraField, validateSendTarget } from './query.js';
 import { resolveTags, validateTags } from './tags.js';
+import { plannedSetups } from './streamRouting.js';
 import { CACHE_DATASET_PREFIX, type EngineKind, type Run, type RunConfig, type RunSummary, type Settings } from './types.js';
 
 /** Sortable, URL- and dataset-id-safe run id: base36 time + random suffix. */
@@ -110,6 +111,10 @@ export function createRun(config: RunConfig, engine: EngineKind, id: string, now
               cleanup: 'skipped',
             }
           : undefined,
+    ...(() => {
+      const streamSetup = plannedSetups(id, config);
+      return streamSetup.length ? { streamSetup } : {};
+    })(),
     createdAt: now,
     createdBy,
     updatedAt: now,

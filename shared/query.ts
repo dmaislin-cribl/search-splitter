@@ -14,7 +14,42 @@ const GROUP_ID = /^[A-Za-z0-9_.-]+$/;
 /** Lake and Search dataset ids: letters, digits, underscores and hyphens, starting with a letter or digit. */
 export const DATASET_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,511}$/;
 /** Field names the app writes itself in Lake mode. */
-export const RESERVED_FIELDS = ['_time', 'sc_run', 'sc_try'];
+export const RESERVED_FIELDS = ['_time', 'sc_run', 'sc_try', 'sc_route'];
+
+/** Field that marks a run's events for its Stream Route (shared/streamRouting.ts). */
+export const MARKER_FIELD = 'sc_route';
+
+/** The value of sc_route on the events of one send target: 'send' for a direct run, else the
+ * destination id. */
+export function markerFor(runId: string, key: string): string {
+  return `${runId}_${key}`;
+}
+
+/** Short stable hash (FNV-1a, 8 hex digits). */
+export function shortHash(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+}
+
+/** Identity of a reusable Route: the Worker Group and the set of Destinations (order ignored). */
+export function sharedRouteKey(group: string, outputs: string[]): string {
+  return `shared_${shortHash(`${group || 'default'}|${[...outputs].sort().join(',')}`)}`;
+}
+
+/** The sc_route value for one send target: per run and target, or the reusable Route's key. */
+export function targetMarker(target: SendTarget, runId: string, key: string): string {
+  const r = target.routing;
+  return r?.mode === 'route' && r.reuse ? sharedRouteKey(target.group, r.outputs) : markerFor(runId, key);
+}
+
+/** `extend sc_route=...` before a send that has routing set (route or manual mode); empty otherwise. */
+export function markerStage(target: SendTarget, runId: string, key: string): string {
+  return target.routing ? ` | extend ${MARKER_FIELD}=${kqlString(targetMarker(target, runId, key))}` : '';
+}
 
 export const kqlString = (value: string): string => JSON.stringify(value);
 
@@ -79,14 +114,26 @@ export function validateExtraField(field: ExtraField): string | undefined {
   return undefined;
 }
 
+/** Most Destinations one run's Route (through its Output Router) can deliver to. */
+export const MAX_ROUTED_OUTPUTS = 10;
+
 export function validateSendTarget(target: SendTarget): string | undefined {
   if (target.group === CUSTOM_URL_GROUP) {
     const url = (target.url ?? '').trim();
     if (!url) return 'Enter the ingest URL of your Cribl HTTP Source.';
     if (!/^https?:\/\/[^\s"]+$/i.test(url)) return 'Enter a full URL such as https://in.example.com:10200 (no spaces or quotes).';
+    if (target.routing?.mode === 'route') return 'Routing to Destinations needs a Worker Group. With a custom URL, choose "I\'ll set up Stream myself".';
     return undefined;
   }
   if (target.group && target.group !== 'default' && !GROUP_ID.test(target.group)) return 'The Worker Group id contains invalid characters.';
+  const r = target.routing;
+  if (r?.mode === 'route') {
+    if (!r.outputs.length) return 'Choose at least one Stream Destination, or choose "I\'ll set up Stream myself".';
+    if (r.outputs.length > MAX_ROUTED_OUTPUTS) return `Choose at most ${MAX_ROUTED_OUTPUTS} Stream Destinations.`;
+    if (new Set(r.outputs).size !== r.outputs.length) return 'A Stream Destination is listed twice.';
+    if (r.outputs.some((o) => !/^[A-Za-z0-9_.:-]+$/.test(o))) return 'A Stream Destination id contains invalid characters.';
+    if (!['remove', 'disable', 'keep'].includes(r.cleanup)) return 'Choose what happens to the Route when the run ends.';
+  }
   return undefined;
 }
 
@@ -158,7 +205,7 @@ function chunkStages(config: RunConfig, runId: string, cacheTag?: string): strin
       return base;
     case 'direct':
       if (!config.send) throw new Error('Direct to Stream needs a send target.');
-      return `${trimTrailingPipe(base)} | ${sendClause(config.send)}`;
+      return `${trimTrailingPipe(base)}${markerStage(config.send, runId, 'send')} | ${sendClause(config.send)}`;
     case 'lake': {
       if (!config.lake || !cacheTag) throw new Error('Lake cache runs need a dataset and a cache tag.');
       let exportStage = trimLeadingPipe(config.lake.exportClause).replaceAll('{dataset}', config.lake.datasetId);
@@ -226,9 +273,10 @@ export function verifyQuery(datasetId: string, tags: string[]): string {
   return `cribl dataset=${kqlString(datasetId)}${cacheTagFilter(tags)} | summarize n=count() by sc_try`;
 }
 
-export function finalSendQuery(datasetId: string, tags: string[], target: SendTarget, maxResults?: number): string {
+export function finalSendQuery(datasetId: string, tags: string[], target: SendTarget, maxResults?: number, runId?: string): string {
   // One search sends the whole cache, so it carries the run's results limit like every chunk does.
-  return `${resultsLimitPrefix(maxResults)}cribl dataset=${kqlString(datasetId)}${cacheTagFilter(tags)} | project-away sc_run, sc_try | ${sendClause(target)}`;
+  const marker = runId ? markerStage(target, runId, 'send') : '';
+  return `${resultsLimitPrefix(maxResults)}cribl dataset=${kqlString(datasetId)}${cacheTagFilter(tags)} | project-away sc_run, sc_try${marker} | ${sendClause(target)}`;
 }
 
 /** Preview: first or last N events of the query over one window. */

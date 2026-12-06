@@ -165,9 +165,13 @@ export function needsEngine(run: Run): boolean {
   if (run.pendingCancels?.length) return true;
   // A paused run needs the engine only until the chunks that were running finish.
   if (run.status === 'paused') return run.chunks.some((c) => c.status === 'running' || c.status === 'launching');
+  // A finished run still owes the cleanup of the Stream Routes it added (shared/streamRouting.ts).
+  if (run.streamSetup?.some((s) => s.cleanup === 'pending' || s.cleanup === 'running') && FINISHED.has(run.status)) return true;
   // A Lake run waiting for the user only needs the engine once Send is requested.
   return run.status === 'waiting_to_send' && !!run.cache?.sendRequested;
 }
+
+const FINISHED = new Set<Run['status']>(['completed', 'completed_with_errors', 'failed', 'canceled']);
 
 /** A search started from the app outside a run (query panels, job viewer reruns). */
 export interface TrackedJob {

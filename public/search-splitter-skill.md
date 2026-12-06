@@ -68,7 +68,7 @@ Nothing can be deleted through the endpoint: no runs, datasets, caches or schedu
 |---|---|---|
 | `describe_app` | no | How the app works, delivery modes, query rules, limits. Call first. |
 | `list_runs`, `get_run`, `chunk_queries` | no | Runs, progress, time left, failures, the run report, each chunk's exact KQL |
-| `list_datasets`, `list_worker_groups`, `list_lakehouse_engines`, `list_notification_targets`, `list_schedules`, `get_settings` | no | What exists |
+| `list_datasets`, `list_worker_groups`, `list_stream_destinations`, `list_lakehouse_engines`, `list_notification_targets`, `list_schedules`, `get_settings` | no | What exists |
 | `create_notification_target` | yes | Create a Slack, Webhook, PagerDuty, Amazon SNS or Email target for run alerts. Shared across the org; never edited or deleted by the app. Ask the user for URLs, keys and passwords |
 | `plan_run` | no (runs small count searches) | Errors, estimate, recommended chunk size, cost, approval, overlaps, possible secrets, engine sizing; returns `startRunArgs` |
 | `engine_sizing_guide` | no | Engine sizes and a recommended size |
@@ -87,7 +87,7 @@ Nothing can be deleted through the endpoint: no runs, datasets, caches or schedu
 - **earliest / latest:** ISO (`2026-11-01T00:00:00Z`), epoch seconds, or relative (`-30d`, `-12h`, `-90m`, `-2w`, `now`).
 - **delivery:**
   - `search`: results stay in Search.
-  - `direct`: each chunk is sent to Stream as it finishes. Set `sendGroup` or `sendUrl`. The URL must be a Cribl HTTP Source, not Splunk HEC.
+  - `direct`: each chunk is sent to Stream as it finishes. Set `sendGroup` or `sendUrl`. The URL must be a Cribl HTTP Source, not Splunk HEC. Add `routeTo` to choose where Stream delivers (see **Route to Stream Destinations** below).
   - `lake`: stage in Lake, verify, then deliver once (`send_cache`, or `autoSend`): to `sendGroup`/`sendUrl`, or to up to five `destinations` (see below).
   - `export-lake` / `export-search`: write to a `dataset` you keep. Add `createDataset`; for a new Lakehouse dataset also set `engine` and `newEngineSize` to create the engine.
 - **chunk** (`15m`, `1h`, `1d`) or **targetEvents:** leave both out to use the recommendation.
@@ -103,6 +103,15 @@ Nothing can be deleted through the endpoint: no runs, datasets, caches or schedu
 3. Explain the plan: chunks, expected events and time, approval, overlaps.
 4. `start_run` with `startRunArgs`.
 5. Confirm with the user, then follow progress with `get_run`.
+
+**Route to Stream Destinations:** `send` delivers to the Worker Group's Cribl HTTP Source (`in_cribl_http`, port 10200); Stream's Routes decide what happens next. To land the events in specific Destinations:
+1. `list_stream_destinations` with the group. If `criblHttpSource.state` is not `ok`, tell the user why. If it is `disabled`, offer `enableSource: true` only if they agree.
+2. Add `routeTo: ["<destination id>", ...]` to the spec (or to a `stream` destination of a `lake` run). The run adds **one** passthru Route at the top of the group's Routing table that matches only its own events (they carry `sc_route`), to that Destination or, with several, through one Output Router. It commits only the Routes (and Destinations) file and deploys the group before any chunk sends.
+3. `routeCleanup` says what happens when the run ends: `remove` (default), `disable` or `keep`. Cleanup also runs when a run fails or is stopped.
+   For repeated or scheduled runs to the same Destinations, offer `routeReuse: true`: one reusable Route per Worker Group and Destination set. The first run adds it (one commit and deploy); later runs find it in place and start without changing Stream. It is never removed by the app, and `routeCleanup` does not apply.
+4. `start_run`'s confirmation lists exactly what changes in Stream. Read it to the user.
+
+Setup stops the run, without committing, if the group's Routes file already holds someone else's uncommitted changes. `manualRouting: true` changes nothing in Stream and gives the events `sc_route` so the user can write their own Route. QuickConnect is never used: it applies to a whole Source.
 
 **Exactly-once to Stream:** use `delivery: "lake"`. When `get_run` shows `waiting_to_send`, call `send_cache` (confirm).
 

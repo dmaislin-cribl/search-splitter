@@ -34,7 +34,7 @@ import { DEFAULT_WRITE_FACTOR, FULL_COUNT_MAX_SECONDS, chunkOptions, chunkPreset
 import { rowLimitApplies } from '../../shared/limits';
 import { lakeNameConflict } from '../../shared/datasets';
 import { cacheDatasetId, newRunId, validateConfig, withDatasetSuffix } from '../../shared/runs';
-import { CACHE_DATASET_PREFIX, ENGINE_SIZE_INFO, type CacheDestination, type ChunkOrder, type EngineSize, type DeliveryMode, type EngineKind, type ExportKind, type ExtraField, type LakeSearchVersion, type NotifyTarget, type RunConfig, type TimeZoneMode } from '../../shared/types';
+import { CACHE_DATASET_PREFIX, ENGINE_SIZE_INFO, type CacheDestination, type ChunkOrder, type EngineSize, type DeliveryMode, type EngineKind, type ExportKind, type ExtraField, type LakeSearchVersion, type NotifyTarget, type RunConfig, type StreamRouting, type TimeZoneMode } from '../../shared/types';
 import EngineBanner from '../components/EngineBanner';
 import LakehouseTarget, { NEW_ENGINE } from '../components/LakehouseTarget';
 import FieldsDrawer from '../components/FieldsDrawer';
@@ -46,6 +46,8 @@ import { describeTarget } from '../../shared/notify';
 import ChunkQueriesDrawer from '../components/ChunkQueriesDrawer';
 import DestinationsPanel from '../components/newrun/DestinationsPanel';
 import { describeDestination, validateDestinations } from '../../shared/deliver';
+import { cleanupLabel, plannedSetups, routedTargets, routingSummary } from '../../shared/streamRouting';
+import StreamTargetPanel, { DEFAULT_ROUTING } from '../components/newrun/StreamTargetPanel';
 import { OverlapWarning, SecretFindings } from '../components/newrun/Safeguards';
 import { scanConfig } from '../../shared/secrets';
 import { approvalReasons, costPreview, fmtHours, fmtTB } from '../../shared/cost';
@@ -160,12 +162,14 @@ export default function NewRunPage() {
   const [groupsError, setGroupsError] = useState<string>();
   const [group, setGroup] = useState<string>(from?.send?.group ?? settings.sendGroup);
   const [url, setUrl] = useState(from?.send?.url ?? '');
+  // How Stream handles a direct run's events (shared/streamRouting.ts). Copied runs keep their choice.
+  const [routing, setRouting] = useState<StreamRouting>(() => ({ ...DEFAULT_ROUTING, ...(from?.send?.routing ?? {}) }));
   const [tee, setTee] = useState(from?.send?.tee ?? true);
   const [deleteAfter, setDeleteAfter] = useState(from?.lake?.deleteAfterSend ?? true);
   const [autoSend, setAutoSend] = useState(from?.lake?.autoSend ?? false);
   // Lake cache: where the verified cache goes. Older runs had one Stream target.
   const [destinations, setDestinations] = useState<CacheDestination[]>(
-    from?.lake?.destinations ?? [{ id: 'd1', kind: 'stream', send: { group: from?.send?.group ?? settings.sendGroup, url: from?.send?.url, tee: false } }],
+    from?.lake?.destinations ?? [{ id: 'd1', kind: 'stream', send: { group: from?.send?.group ?? settings.sendGroup, url: from?.send?.url, tee: false, routing: { ...DEFAULT_ROUTING } } }],
   );
   const [rowLimit, setRowLimit] = useState(from?.rowLimit ?? settings.defaultRowLimit);
   const [autoSplit, setAutoSplit] = useState(from?.autoSplit ?? true);
@@ -297,7 +301,7 @@ export default function NewRunPage() {
     order,
     concurrency,
     delivery,
-    send: delivery === 'direct' ? { group, url: group === CUSTOM_URL_GROUP ? url : undefined, tee } : undefined,
+    send: delivery === 'direct' ? { group, url: group === CUSTOM_URL_GROUP ? url : undefined, tee, routing } : undefined,
     export:
       delivery === 'export'
         ? {
@@ -330,7 +334,7 @@ export default function NewRunPage() {
             searchVersion: lakeVersion,
             deleteAfterSend: deleteAfter,
             autoSend,
-            destinations: destinations.map((d) => (d.kind === 'stream' && d.send?.group !== CUSTOM_URL_GROUP ? { ...d, send: { group: d.send?.group ?? 'default', tee: false } } : d)),
+            destinations: destinations.map((d) => (d.kind === 'stream' && d.send?.group !== CUSTOM_URL_GROUP ? { ...d, send: { group: d.send?.group ?? 'default', tee: false, routing: d.send?.routing } } : d)),
           }
         : undefined,
     rowLimit,
@@ -791,6 +795,13 @@ export default function NewRunPage() {
       lines.push(`Each chunk writes its events to the ${exportKind === 'lake' ? 'Lake' : 'Search'} dataset "${created ? newDatasetName : exportDataset}"${created ? `, which is created first${c?.engineId ? ` on engine ${c.engineId}` : ''} with ${exportRetention} days retention if it does not exist` : ''}. Written events are not removed if you stop the run.`);
       if (exportTag) lines.push('Every event gets sc_run and sc_try fields, so the app can count each chunk exactly afterwards.');
     }
+    const setups = plannedSetups(runIdPreview, config);
+    if (setups.length) {
+      lines.push(...(splitParts ? routingSummary(setups, (x) => !!routedTargets(config).find((t) => t.key === x.key)?.send.routing?.enableSource).map((l) => l.replaceAll(runIdPreview, '<each part>')) : routingSummary(setups, (x) => !!routedTargets(config).find((t) => t.key === x.key)?.send.routing?.enableSource)));
+      const perRun = routedTargets(config).filter((t) => t.send.routing?.mode === 'route' && !t.send.routing.reuse);
+      if (perRun.length) lines.push(`When the run ends, ${setups.some((x) => x.shared) ? 'its own ' : 'the '}Route is ${[...new Set(perRun.map((t) => cleanupLabel(t.send.routing!.cleanup)))].join(' or ')}${splitParts ? ' (each part adds and cleans up its own)' : ''}.`);
+      if (setups.some((x) => x.shared)) lines.push(`The reusable Route stays in Stream after the run${splitParts ? '; every part uses the same one' : ''}.`);
+    }
     if (verifyCounts) lines.push(`Afterwards it counts the source for each chunk (${fmtNum(n)} count searches) and compares with what was delivered.`);
     if (delivery === 'export') {
       lines.push(exportTee ? 'Each chunk keeps its events in its search job (tee=true), so you can open them in the job viewer or Cribl Search.' : 'Each chunk keeps only export statistics in its search job (tee=false).');
@@ -1140,7 +1151,12 @@ export default function NewRunPage() {
                   label="Send to Worker Group"
                   items={groupItems}
                   value={group}
-                  onChange={(k: Key | null) => k && setGroup(String(k))}
+                  onChange={(k: Key | null) => {
+                    if (!k || String(k) === group) return;
+                    setGroup(String(k));
+                    // Destinations belong to a group: choose them again for the new one.
+                    setRouting((r) => ({ ...r, outputs: [] }));
+                  }}
                   canSearch
                   helperText={groupsError ? `Could not list Worker Groups (${groupsError}). default is still available.` : undefined}
                   appearance={groupsError ? 'warning' : 'default'}
@@ -1150,6 +1166,7 @@ export default function NewRunPage() {
                     helperText="An IP or DNS name with port. Cribl Search POSTs NDJSON with no auth header, so point it at a Cribl HTTP Source or HTTP/Raw HTTP Source on Stream (default port 10200), not directly at Splunk HEC. To reach Splunk, have that Stream group route to a Splunk HEC Destination. The address must be reachable from Cribl Search. Custom URLs need the Search Admin role."
                     appearance={showErr(!url.trim()) ? 'danger' : 'default'} />
                 )}
+                <StreamTargetPanel group={group} routing={routing} onChange={setRouting} runId={runIdPreview} targetKey="send" showErr={showErr} />
                 </>)}
                 <Checkbox checked={tee} onChange={(e) => { setTeeTouched(true); setTeeNote(undefined); setTee(e.target.checked); }}>Keep the results in Cribl Search history (tee=true)</Checkbox>
                 <Text variant="body-sm-normal" color="subtle">
@@ -1166,6 +1183,7 @@ export default function NewRunPage() {
                   value={destinations}
                   onChange={setDestinations}
                   groupItems={groupItems}
+                  runId={runIdPreview}
                   lakeId={settings.lakeId}
                   lakeDatasets={lakeDatasets}
                   searchDatasets={searchDatasets}

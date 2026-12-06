@@ -151,7 +151,7 @@ export function destinationText(c: RunConfig): string {
     case 'search':
       return 'Cribl Search history';
     case 'direct':
-      return c.send?.group === CUSTOM_URL_GROUP ? (c.send.url || 'Custom URL') : `Stream group ${c.send?.group ?? 'default'}`;
+      return c.send?.group === CUSTOM_URL_GROUP ? (c.send.url || 'Custom URL') : `Stream group ${c.send?.group ?? 'default'}${c.send?.routing?.mode === 'route' && c.send.routing.outputs.length ? `, routed to ${c.send.routing.outputs.join(', ')}` : ''}`;
     case 'lake':
       return `Lake cache, then ${runDestinations(c).map((d) => {
         const x = d.export?.create;

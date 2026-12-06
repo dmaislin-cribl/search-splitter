@@ -58,6 +58,39 @@ policies:
   - object: '/products/stream/groups'
     actions: ['GET']
 
+  # Stream routing (shared/streamRouting.ts), for runs that choose "Route to Destinations".
+  # Read: the group's Cribl HTTP Source (is it on, does it send to Routes), its Destinations (the
+  # picker), the passthru Pipeline, the Routing table, uncommitted changes and the deployed version.
+  # Write, only for runs that chose routing and after the user confirmed at Start:
+  #   - inputs PATCH: turns in_cribl_http on, only when the user ticked "Turn it on".
+  #   - outputs POST/PATCH/DELETE: one Output Router per run, id search_splitter_<run>_<dest>; the
+  #     app refuses to delete any other id (shared/api.ts deleteStreamOutput).
+  #   - routes PATCH: adds one passthru Route search_splitter_<run>_<dest> at the top of the table
+  #     and later removes or disables only that Route; every other Route is sent back unchanged.
+  #   - version/commit: commits only routes.yml (plus outputs.yml / inputs.yml when changed), never
+  #     other pending changes; setup and cleanup stop if those files hold someone else's edits.
+  #   - deploy: deploys that commit to the group.
+  # A reusable Route (search_splitter_shared_<hash>, one per group and Destination set) is added the same
+  # way, once, and is never removed or changed by cleanup; later runs only read it.
+  - object: '/m/*/system/inputs/*'
+    actions: ['GET', 'PATCH']
+  - object: '/m/*/system/outputs'
+    actions: ['GET', 'POST']
+  - object: '/m/*/system/outputs/*'
+    actions: ['GET', 'PATCH', 'DELETE']
+  - object: '/m/*/pipelines/*'
+    actions: ['GET']
+  - object: '/m/*/routes/default'
+    actions: ['GET', 'PATCH']
+  - object: '/m/*/version/status'
+    actions: ['GET']
+  - object: '/m/*/version/commit'
+    actions: ['POST']
+  - object: '/products/stream/groups/*/deploy'
+    actions: ['POST', 'PATCH']
+  - object: '/products/stream/groups/*/configVersion'
+    actions: ['GET']
+
   # Lake cache (optional; Cribl.Cloud). One temporary dataset per run, named SearchChunker2_Cache_<runId>.
   # The app only ever creates or deletes datasets with that prefix, but path grants cannot express a
   # prefix, so DELETE is granted on the datasets collection. `export to lake` needs GET + PATCH.

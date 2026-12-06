@@ -30,6 +30,53 @@ export interface FakeJob {
 
 type Planner = (job: Omit<FakeJob, 'plan' | 'status' | 'polls'>, nth: number) => JobPlan;
 
+export interface FakeStreamGroup {
+  inputs: Map<string, Record<string, any>>;
+  outputs: Map<string, Record<string, any>>;
+  pipelines: Set<string>;
+  routes: { id: string; routes: Record<string, any>[]; groups?: unknown; comments?: unknown };
+  /** Uncommitted files (paths relative to the config root). */
+  pending: Set<string>;
+  commits: Array<{ commit: string; files: string[]; message: string; effective?: boolean }>;
+  commitSeq: number;
+  deploys: Array<{ version: string; method: string }>;
+  deployed: string;
+  previous: string;
+  /** configVersion keeps reporting the previous version for this many polls after a deploy. */
+  deployLag: number;
+  lagPolls: number;
+}
+
+export function newStreamGroup(): FakeStreamGroup {
+  return {
+    inputs: new Map([['in_cribl_http', { id: 'in_cribl_http', type: 'cribl_http', disabled: false, host: '0.0.0.0', port: 10200, sendToRoutes: true, tls: { disabled: false } }]]),
+    outputs: new Map([
+      ['default', { id: 'default', type: 'default', defaultId: 'devnull' }],
+      ['devnull', { id: 'devnull', type: 'devnull' }],
+      ['splunk_hec', { id: 'splunk_hec', type: 'splunk_hec' }],
+      ['s3_archive', { id: 's3_archive', type: 's3' }],
+    ]),
+    pipelines: new Set(['main', 'passthru', 'devnull']),
+    routes: {
+      id: 'default',
+      routes: [
+        { id: 'r_fw', name: 'firewall', filter: "sourcetype=='pan'", pipeline: 'main', output: 's3_archive', final: true },
+        { id: 'default', name: 'default', filter: 'true', pipeline: 'main', output: 'default', final: true },
+      ],
+      groups: { g1: { name: 'Group one' } },
+      comments: [{ id: 'c1', comment: 'keep me' }],
+    },
+    pending: new Set(),
+    commits: [],
+    commitSeq: 0,
+    deploys: [],
+    deployed: '1cce210',
+    previous: '1cce210',
+    deployLag: 0,
+    lagPolls: 0,
+  };
+}
+
 export class FakeCribl {
   jobs = new Map<string, FakeJob>();
   kv = new Map<string, string>();
@@ -59,6 +106,10 @@ export class FakeCribl {
   notifications = new Map<string, Record<string, any>>();
 
   maxConcurrentRunning = 0;
+  /** Stream config per Worker Group (Sources, Destinations, Pipelines, Routing table, Git). */
+  stream = new Map<string, FakeStreamGroup>([['default', newStreamGroup()]]);
+  /** Fail the next N Stream config calls whose "METHOD path" matches, with this status. */
+  streamFail: Array<{ match: RegExp; status: number; times?: number }> = [];
   /** Delivery searches matching one of these fail once each (the pattern is then removed), after
    * writing `partial` events. */
   failDeliveries: Array<{ match: RegExp; partial?: number; reason?: string }> = [];
@@ -249,6 +300,85 @@ export class FakeCribl {
         if (this.notifications.has(body.id)) return new Response('exists', { status: 409 });
         this.notifications.set(body.id, body);
         return json({ items: [body] });
+      }
+    }
+    // ---- Stream config
+    const fail = this.streamFail.find((f) => f.match.test(`${method} ${path}`));
+    if (fail && /^\/(m\/(?!default_search)|products\/stream\/groups\/)/.test(path)) {
+      if (fail.times === undefined || --fail.times <= 0) this.streamFail.splice(this.streamFail.indexOf(fail), 1);
+      return json({ message: `fake failure ${fail.status}` }, fail.status);
+    }
+    const gm = path.match(/^\/m\/(?!default_search)([^/]+)(\/.*)$/);
+    if (gm) {
+      const g = this.stream.get(decodeURIComponent(gm[1]));
+      if (!g) return json({ message: 'no such group' }, 404);
+      const rest = gm[2];
+      const dir = `groups/${decodeURIComponent(gm[1])}/local/cribl`;
+      const im2 = rest.match(/^\/system\/inputs\/([^/]+)$/);
+      if (im2) {
+        const id = decodeURIComponent(im2[1]);
+        if (method === 'GET') return g.inputs.has(id) ? json({ count: 1, items: [{ ...g.inputs.get(id), status: { health: 'Green' } }] }) : json({ message: 'not found' }, 404);
+        if (method === 'PATCH') {
+          g.inputs.set(id, JSON.parse(body ?? '{}'));
+          g.pending.add(`${dir}/inputs.yml`);
+          return json({ count: 1, items: [g.inputs.get(id)] });
+        }
+      }
+      if (rest === '/system/outputs' && method === 'GET') return json({ count: g.outputs.size, items: [...g.outputs.values()].map((o) => ({ ...o, status: {} })) });
+      if (rest === '/system/outputs' && method === 'POST') {
+        const o = JSON.parse(body ?? '{}');
+        if (g.outputs.has(o.id)) return json({ message: `Output ${o.id} already exists` }, 409);
+        g.outputs.set(o.id, o);
+        g.pending.add(`${dir}/outputs.yml`);
+        return json({ count: 1, items: [o] });
+      }
+      const om = rest.match(/^\/system\/outputs\/([^/]+)$/);
+      if (om) {
+        const id = decodeURIComponent(om[1]);
+        if (!g.outputs.has(id)) return json({ message: 'not found' }, 404);
+        if (method === 'PATCH') g.outputs.set(id, JSON.parse(body ?? '{}'));
+        if (method === 'DELETE') g.outputs.delete(id);
+        if (method !== 'GET') g.pending.add(`${dir}/outputs.yml`);
+        return json({ count: 1, items: [g.outputs.get(id) ?? { id }] });
+      }
+      const pm = rest.match(/^\/pipelines\/([^/]+)$/);
+      if (pm && method === 'GET') return g.pipelines.has(decodeURIComponent(pm[1])) ? json({ count: 1, items: [{ id: decodeURIComponent(pm[1]) }] }) : json({ message: 'not found' }, 404);
+      if (rest === '/routes/default' && method === 'GET') return json({ count: 1, items: [structuredClone(g.routes)] });
+      if (rest === '/routes/default' && method === 'PATCH') {
+        g.routes = JSON.parse(body ?? '{}');
+        g.pending.add(`${dir}/routes.yml`);
+        return json({ count: 1, items: [g.routes] });
+      }
+      if (rest === '/version/status' && method === 'GET') return json({ count: 1, items: [{ modified: [...g.pending], created: [], deleted: [], not_added: [], conflicted: [], renamed: [], staged: [], files: [] }] });
+      if (rest === '/version/commit' && method === 'POST') {
+        const b = JSON.parse(body ?? '{}');
+        const files: string[] = b.files ?? [...g.pending];
+        const touched = files.filter((f) => g.pending.has(f));
+        if (!touched.length) return json({ count: 1, items: [{ commit: '', files: {} }] });
+        touched.forEach((f) => g.pending.delete(f));
+        const commit = `${(++g.commitSeq).toString(16).padStart(7, '0')}${'a'.repeat(33)}`;
+        g.commits.push({ commit, files: touched, message: b.message, effective: b.effective });
+        return json({ count: 1, items: [{ commit, files: { modified: touched } }] });
+      }
+    }
+    const dg = path.match(/^\/products\/stream\/groups\/([^/]+)\/(deploy|configVersion)$/);
+    if (dg) {
+      const g = this.stream.get(decodeURIComponent(dg[1]));
+      if (!g) return json({ message: 'no such group' }, 404);
+      if (dg[2] === 'deploy' && (method === 'POST' || method === 'PATCH')) {
+        const v = JSON.parse(body ?? '{}').version;
+        g.deploys.push({ version: v, method });
+        g.deployed = v;
+        g.lagPolls = g.deployLag;
+        return json({ count: 1, items: [{ id: dg[1], configVersion: v }] });
+      }
+      if (dg[2] === 'configVersion' && method === 'GET') {
+        if (g.lagPolls > 0) {
+          g.lagPolls--;
+          return json({ count: 1, items: [g.previous] });
+        }
+        g.previous = g.deployed.slice(0, 7);
+        return json({ count: 1, items: [g.deployed.slice(0, 7)] });
       }
     }
     if (path === '/products/stream/groups') return json({ items: [{ id: 'default' }, { id: 'prod', name: 'Prod' }, { id: 'edge', isFleet: true }] });

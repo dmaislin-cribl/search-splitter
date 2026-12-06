@@ -7,7 +7,7 @@ import { chunkLabel, type ChunkUnit } from '../chunking.js';
 import { CUSTOM_URL_GROUP } from '../query.js';
 import { cacheDatasetId } from '../runs.js';
 import { DEFAULT_TAG_FIELD } from '../tags.js';
-import { ENGINE_SIZES, type CacheDestination, type EngineSize, type ExtraField, type LakeSearchVersion, type RunConfig, type Settings, type TimeZoneMode } from '../types.js';
+import { ENGINE_SIZES, type CacheDestination, type EngineSize, type ExtraField, type LakeSearchVersion, type RunConfig, type Settings, type StreamRouting, type TimeZoneMode } from '../types.js';
 
 export type SpecDelivery = 'search' | 'direct' | 'lake' | 'export-lake' | 'export-search';
 export const SPEC_DELIVERIES: SpecDelivery[] = ['search', 'direct', 'lake', 'export-lake', 'export-search'];
@@ -27,13 +27,37 @@ export interface SpecDestination {
   newEngineSize?: EngineSize;
   /** Add sc_run and sc_try at the destination (default on). */
   tag?: boolean;
+  /** stream: route to these Stream Destinations through one passthru Route the run adds. */
+  routeTo?: string[];
+  /** stream: what happens to that Route when the run ends (default remove). */
+  routeCleanup?: 'remove' | 'disable' | 'keep';
+  /** stream: turn the group's Cribl HTTP Source on at setup if it is off. */
+  enableSource?: boolean;
+  /** routeTo: use one reusable Route for every run to these Destinations (kept between runs). */
+  routeReuse?: boolean;
+  /** stream: leave Stream to the user, but mark the events with sc_route so a Route can match them. */
+  manualRouting?: boolean;
+}
+
+/** Routing for a stream send from the spec fields (undefined: Stream's Routes decide, unmarked). */
+export function routingFromSpec(r: { routeTo?: string[]; routeCleanup?: 'remove' | 'disable' | 'keep'; enableSource?: boolean; manualRouting?: boolean; routeReuse?: boolean }): StreamRouting | undefined {
+  if (r.routeTo?.length) {
+    const out: StreamRouting = { mode: 'route', outputs: r.routeTo.map(String), cleanup: r.routeCleanup ?? 'remove', enableSource: r.enableSource || undefined };
+    if (r.routeReuse) out.reuse = true;
+    return out;
+  }
+  if (r.manualRouting) return { mode: 'manual', outputs: [], cleanup: 'remove' };
+  return undefined;
 }
 
 /** Spec destinations to run destinations (d1, d2, ...). */
 export function destinationsFromSpec(list: SpecDestination[], lakeId: string): CacheDestination[] {
   return list.map((d, i): CacheDestination => {
     const id = `d${i + 1}`;
-    if (d.kind === 'stream') return { id, kind: 'stream', send: d.url ? { group: CUSTOM_URL_GROUP, url: d.url.trim(), tee: false } : { group: d.group ?? 'default', tee: false } };
+    if (d.kind === 'stream') {
+      const routing = routingFromSpec(d);
+      return { id, kind: 'stream', send: d.url ? { group: CUSTOM_URL_GROUP, url: d.url.trim(), tee: false, routing } : { group: d.group ?? 'default', tee: false, routing } };
+    }
     return {
       id,
       kind: d.kind,
@@ -70,6 +94,13 @@ export interface RunSpec {
   /** direct and lake: a Worker Group id, or a URL of a Cribl HTTP Source. */
   sendGroup?: string;
   sendUrl?: string;
+  /** direct: route to these Stream Destinations through one passthru Route the run adds (see SpecDestination). */
+  routeTo?: string[];
+  routeCleanup?: 'remove' | 'disable' | 'keep';
+  enableSource?: boolean;
+  /** routeTo: use one reusable Route for every run to these Destinations (kept between runs). */
+  routeReuse?: boolean;
+  manualRouting?: boolean;
   /** export-lake / export-search. */
   dataset?: string;
   createDataset?: boolean;
@@ -185,7 +216,7 @@ export function configFromSpec(spec: RunSpec, settings: Settings, opts: { runId:
     order: spec.order ?? 'oldest',
     concurrency: spec.concurrency ?? settings.defaultConcurrency,
     delivery: sends ? delivery : exportKind ? 'export' : 'search',
-    send: sends && !(delivery === 'lake' && spec.destinations?.length) ? { group, url: group === CUSTOM_URL_GROUP ? spec.sendUrl?.trim() : undefined, tee } : undefined,
+    send: sends && !(delivery === 'lake' && spec.destinations?.length) ? { group, url: group === CUSTOM_URL_GROUP ? spec.sendUrl?.trim() : undefined, tee, routing: delivery === 'direct' ? routingFromSpec(spec) : undefined } : undefined,
     export: exportKind
       ? {
           kind: exportKind,

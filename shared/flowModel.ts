@@ -9,7 +9,7 @@
 import { leafChunks, planChunks } from './chunking.js';
 import { deliveryProgress, runDestinations } from './deliver.js';
 import { datasetsInQuery } from './query.js';
-import type { CacheDestination, Chunk, DeliveryBatch, Run, RunConfig } from './types.js';
+import type { CacheDestination, Chunk, DeliveryBatch, Run, RunConfig, SendTarget } from './types.js';
 
 export type FlowMethod = 'direct' | 'lake' | 'export-lake' | 'export-search' | 'search';
 export const FLOW_STEPS = ['data', 'plan', 'run', 'check', 'deliver', 'notify'] as const;
@@ -132,7 +132,7 @@ export function exampleRows(chunks: Chunk[], fmt: (sec: number) => string): Flow
 }
 
 function destLabel(d: CacheDestination): { label: string; kind: FlowDest['kind'] } {
-  if (d.kind === 'stream') return { label: d.send?.group === '__url__' ? 'Stream URL' : `Stream: ${d.send?.group || 'default'}`, kind: 'stream' };
+  if (d.kind === 'stream') return { label: streamLabel(d.send), kind: 'stream' };
   return { label: `${d.kind === 'lake' ? 'Lake' : 'Lakehouse'}: ${d.export?.datasetId || 'new dataset'}`, kind: d.kind };
 }
 
@@ -247,7 +247,7 @@ export function modelFromRun(run: Run, opts: ModelOptions): FlowModel {
   } else {
     const d: FlowDest =
       method === 'direct'
-        ? { label: cfg.send?.group === '__url__' ? 'Stream URL' : `Stream: ${cfg.send?.group || 'default'}`, kind: 'stream', progress: runProgress, state: runState }
+        ? { label: streamLabel(cfg.send), kind: 'stream', progress: runProgress, state: runState }
         : method === 'search'
           ? { label: 'Search history', kind: 'history', progress: runProgress, state: runState }
           : { label: `${method === 'export-lake' ? 'Lake' : 'Lakehouse'}: ${cfg.export?.datasetId || 'new dataset'}`, kind: method === 'export-lake' ? 'lake' : 'search', progress: runProgress, state: runState };
@@ -510,4 +510,13 @@ export function flowLabels(config: Pick<RunConfig, 'earliest' | 'latest' | 'chun
     },
     rangeLabel: span >= 2 * 86_400 ? `${date(a, years)} – ${date(b)}${years ? '' : `, ${spanText}`}` : `${date(a)}, ${spanText}`,
   };
+}
+
+/** Stream destination label; with routing, where the run's Route sends the events. */
+function streamLabel(send: SendTarget | undefined): string {
+  if (send?.group === '__url__') return 'Stream URL';
+  const g = `Stream: ${send?.group || 'default'}`;
+  const r = send?.routing;
+  if (r?.mode !== 'route' || !r.outputs.length) return g;
+  return `${g} → ${r.outputs.length === 1 ? r.outputs[0] : `${r.outputs.length} dests`}`;
 }

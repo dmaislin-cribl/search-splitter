@@ -31,6 +31,8 @@ import { failureGroups, runStats, type Segment } from '../../shared/stats';
 import { validateRun, type CheckState } from '../../shared/validate';
 import RunTimeline from '../components/RunTimeline';
 import LiveFlow from '../components/flow/LiveFlow';
+import StreamRoutingCard from '../components/StreamRoutingCard';
+import { routedTargets as routedTargetsOf } from '../../shared/streamRouting';
 import { runAgainState } from '../lib/templates';
 import { JobLink } from '../components/JobViewer';
 import RunResultsTab from '../components/RunResultsTab';
@@ -482,6 +484,11 @@ export default function RunDetailPage() {
         <div className="span-12">
           <LiveFlow run={run} onOpen={(step) => navigate(`/runs/${run.id}${step === 'check' ? '/validation' : step === 'notify' || step === 'data' || step === 'plan' ? '/activity' : step === 'deliver' && run.config.delivery === 'search' ? '/results' : ''}`)} />
         </div>
+        {run.streamSetup?.length || routedTargetsOf(run.config).length ? (
+          <div className="span-12">
+            <StreamRoutingCard run={run} busy={busy === 'Clean up the Stream Route'} onCleanup={(mode) => act('Clean up the Stream Route', () => sendCommand(run, 'cleanupStream', mode ? { cleanupMode: mode } : {}), 'Cleanup requested. The engine does it within a minute.')} />
+          </div>
+        ) : null}
         <div className="span-12 panel">
           <RunTimeline run={run} selected={segment} onSelect={(sg) => { setSegment(sg); if (sg && tab !== 'chunks') navigate(`/runs/${run.id}`); }} />
         </div>

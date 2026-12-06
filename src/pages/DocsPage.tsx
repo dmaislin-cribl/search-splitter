@@ -444,7 +444,7 @@ export default function DocsPage() {
 
         <h3>Delivery</h3>
         <ul>
-          <li><strong>Direct to Stream.</strong> Each chunk ends with <code>| send</code> to the Worker Group you choose. Chunks are delivered as they finish. Pick a Worker Group from the list, or choose <strong>Custom URL</strong> and enter an IP or DNS name with port
+          <li><strong>Direct to Stream.</strong> Each chunk ends with <code>| send</code> to the Worker Group you choose. Chunks are delivered as they finish. Pick a Worker Group from the list (the run can also route the events to chosen Destinations; see <em>Stream routing</em> below), or choose <strong>Custom URL</strong> and enter an IP or DNS name with port
             (for example <code>https://10.0.0.5:10200</code>) for an on-prem or hybrid Stream group. Cribl Search POSTs NDJSON with no auth
             header, so the URL must be a Cribl HTTP Source or HTTP/Raw HTTP Source, not Splunk HEC directly; to reach Splunk, route that
             Stream group to a Splunk HEC Destination. Custom URLs need the Search Admin role and an address Cribl Search can reach.</li>
@@ -482,6 +482,51 @@ export default function DocsPage() {
           The app won&apos;t create a Lake dataset whose name is still being deleted, or that differs from an existing one only in
           letter case.
         </p>
+
+        <h3 id="stream-routing">Stream routing: Search → Cribl HTTP → Route → Destinations</h3>
+        <p>
+          <code>send</code> delivers to the Worker Group&apos;s Cribl HTTP Source (<code>in_cribl_http</code>, port 10200). From there,
+          Stream&apos;s Routes decide where the events go. When you choose a Worker Group, New run checks that source: it must exist, be on,
+          and send to Routes. If it is off, you can have the run turn it on. Workspaces with Access Control Lists turned on can&apos;t be
+          reached by <code>send</code> at all.
+        </p>
+        <ul>
+          <li>
+            <strong>Route to Destinations (recommended).</strong> Choose one or more of the group&apos;s Destinations. When the run starts,
+            before any chunk sends, it adds <strong>one</strong> passthru Route at the top of the group&apos;s Routing table that matches only
+            this run&apos;s events (<code>__inputId==&apos;cribl_http:in_cribl_http&apos; &amp;&amp; sc_route==&apos;&lt;run&gt;_&lt;target&gt;&apos;</code>). With one Destination the Route
+            points straight at it; with several, at one Output Router whose rules copy every event to each of them. Then it commits
+            <em>only</em> the Routes file (and the Destinations file for the router, and the Sources file if it turned the source on), deploys
+            the group and waits until the group runs that version. Every other Route, Route group and comment is sent back unchanged.
+          </li>
+          <li>
+            <strong>Cleanup.</strong> When the run finishes, fails or is stopped, the server-side engine removes the Route and the Output
+            Router (or only disables the Route, or keeps both, as you chose), commits only those files and deploys, even with your browser
+            closed. Retry puts the Route back. A cleanup that fails doesn&apos;t change the run&apos;s outcome; the run page&apos;s <em>Stream routing</em>
+            card shows why and offers <strong>Clean up now</strong>, which can also remove a Route you kept.
+          </li>
+          <li>
+            <strong>Reusable Route.</strong> For scheduled or back-to-back runs to the same Destinations, choose <em>A reusable Route for
+            every run to these Destinations</em>. Its id and marker come from the Worker Group and the set of Destinations
+            (<code>search_splitter_shared_&lt;hash&gt;</code>), so every such run shares it. The first run adds it, commits and deploys; later
+            runs find it in place and start at once, with no commit and no deploy. If someone changed or disabled it, the next run puts it
+            back. The app never removes a reusable Route, because other runs and schedules use it: remove it in Stream when no run needs it.
+          </li>
+          <li>
+            <strong>Someone else&apos;s changes are never committed.</strong> If the Routes file (or the Destinations file) already holds
+            uncommitted edits, setup stops the run, and cleanup waits, instead of committing them. A deploy still makes earlier commits to
+            that group live if nobody deployed them yet; the Start confirmation says so.
+          </li>
+          <li>
+            <strong>I&apos;ll set up Stream myself.</strong> The app changes nothing in Stream. The events still carry <code>sc_route</code>, and
+            New run and the run page show a filter you can copy into your own Route.
+          </li>
+          <li>
+            <strong>Why not QuickConnect?</strong> QuickConnect is set on a whole Source and bypasses every Route, so switching the shared
+            <code>in_cribl_http</code> to it would redirect everything any sender delivers there, not just this run. A Route that matches only
+            the run&apos;s events is the safe equivalent. Passthru keeps the events as they are, including <code>sc_route</code>.
+          </li>
+        </ul>
 
         <h3>Lakehouse engines and datasets</h3>
         <p>
@@ -712,7 +757,9 @@ export default function DocsPage() {
           The app&apos;s policies list every Cribl API path it uses; an admin approves them when installing. Runs search as the app,
           not as you, so a run can only do what those policies allow. Exports and sends also need Search runtime permissions
           (export to Lake or Search, send to a Worker Group or URL). Creating a Lakehouse engine or dataset, deleting datasets and
-          Dataset Intelligence each need their own grants. Alerts to notification targets need the grants to list and create notification
+          Dataset Intelligence each need their own grants. Routing to Stream Destinations reads each group&apos;s Sources, Destinations, Pipelines,
+          Routes and Git status, and writes only the run&apos;s own Route (<code>search_splitter_*</code>), its Output Router, the Cribl HTTP Source when you asked
+          to turn it on, a commit of those files and a deploy. Alerts to notification targets need the grants to list and create notification
           targets and to create saved searches and their notifications. If one is missing, the chunk or step fails and its error
           names the grant.
           Lakehouse engine sizes are {ENGINE_SIZES.join(', ')}; engines are billed by size until you delete them.

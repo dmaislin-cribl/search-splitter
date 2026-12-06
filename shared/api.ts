@@ -419,6 +419,124 @@ export class CriblApi {
       .map((g) => ({ id: String(g.id), name: String(g.name || g.id) }));
   }
 
+  // ---- Stream: Cribl HTTP Source, Destinations, Routes, commit and deploy (shared/streamRouting.ts)
+
+  private gp(group: string, rest: string): string {
+    return `/m/${encodeURIComponent(group)}${rest}`;
+  }
+
+  /** A group's Source by id, or undefined when it doesn't exist. */
+  async streamInput(group: string, id: string): Promise<Record<string, unknown> | undefined> {
+    const res = await this.call(this.gp(group, `/system/inputs/${encodeURIComponent(id)}`));
+    if (res.status === 404) return undefined;
+    if (!res.ok) return toError(res);
+    const item = (await res.json())?.items?.[0];
+    if (!item) return undefined;
+    const { status: _status, ...conf } = item as Record<string, unknown>;
+    return conf;
+  }
+
+  /** Replaces a Source (Cribl removes omitted fields, so pass the whole object). */
+  async saveStreamInput(group: string, input: Record<string, unknown>): Promise<void> {
+    const res = await this.call(this.gp(group, `/system/inputs/${encodeURIComponent(String(input.id))}`), {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) return toError(res);
+  }
+
+  async streamOutputs(group: string): Promise<Array<Record<string, unknown>>> {
+    const res = await this.call(this.gp(group, '/system/outputs'));
+    if (!res.ok) return toError(res);
+    return ((await res.json())?.items ?? []).map(({ status: _s, ...o }: Record<string, unknown>) => o);
+  }
+
+  /** Creates a Destination, or replaces it when it already exists (idempotent setup). */
+  async putStreamOutput(group: string, output: Record<string, unknown>): Promise<void> {
+    const id = String(output.id);
+    const init = { headers: { 'content-type': 'application/json' }, body: JSON.stringify(output) };
+    const res = await this.call(this.gp(group, '/system/outputs'), { method: 'POST', ...init });
+    if (res.ok) return;
+    if (res.status !== 409 && res.status !== 400) return toError(res);
+    const upd = await this.call(this.gp(group, `/system/outputs/${encodeURIComponent(id)}`), { method: 'PATCH', ...init });
+    if (!upd.ok) return toError(upd);
+  }
+
+  /** Deletes one of the app's own Destinations (search_splitter_*). Missing counts as deleted. */
+  async deleteStreamOutput(group: string, id: string): Promise<void> {
+    if (!id.startsWith('search_splitter_')) throw new Error(`Refusing to delete Destination ${id}: the app only deletes its own.`);
+    const res = await this.call(this.gp(group, `/system/outputs/${encodeURIComponent(id)}`), { method: 'DELETE' });
+    if (res.status === 404) return;
+    if (!res.ok) return toError(res);
+  }
+
+  async streamPipelineExists(group: string, id: string): Promise<boolean> {
+    const res = await this.call(this.gp(group, `/pipelines/${encodeURIComponent(id)}`));
+    if (res.status === 404) return false;
+    if (!res.ok) return toError(res);
+    return ((await res.json())?.items ?? []).length > 0;
+  }
+
+  async routesTable(group: string): Promise<import('./streamRouting.js').RoutesTable> {
+    const res = await this.call(this.gp(group, '/routes/default'));
+    if (!res.ok) return toError(res);
+    const t = (await res.json())?.items?.[0];
+    if (!t || !Array.isArray(t.routes)) throw new ApiError(502, `Worker Group ${group} returned no Routing table.`);
+    return t;
+  }
+
+  /** Replaces the whole Routing table (Cribl removes routes left out, so pass every route). */
+  async saveRoutesTable(group: string, table: import('./streamRouting.js').RoutesTable): Promise<void> {
+    const res = await this.call(this.gp(group, '/routes/default'), {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(table),
+    });
+    if (!res.ok) return toError(res);
+  }
+
+  /** Uncommitted changes in a group's config. Undefined when versioning isn't available. */
+  async versionStatus(group: string): Promise<import('./streamRouting.js').GitStatus | undefined> {
+    const res = await this.call(this.gp(group, '/version/status'));
+    if (res.status === 404 || res.status === 501) return undefined;
+    if (!res.ok) return toError(res);
+    return (await res.json())?.items?.[0];
+  }
+
+  /** Commits only the given files in the group (effective config). Returns the commit id, or
+   * undefined when there was nothing to commit. */
+  async commitFiles(group: string, files: string[], message: string): Promise<string | undefined> {
+    const res = await this.call(this.gp(group, '/version/commit'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message, effective: true, files }),
+    });
+    if (!res.ok) return toError(res);
+    const c = (await res.json())?.items?.[0]?.commit;
+    return typeof c === 'string' && c ? c : undefined;
+  }
+
+  /** Deploys a commit to a Stream Worker Group (POST; the older PATCH form as a fallback). */
+  async deployGroup(group: string, version: string): Promise<void> {
+    const path = `/products/stream/groups/${encodeURIComponent(group)}/deploy`;
+    const init = { headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version }) };
+    const res = await this.call(path, { method: 'POST', ...init });
+    if (res.ok) return;
+    if (res.status !== 404 && res.status !== 405) return toError(res);
+    const old = await this.call(path, { method: 'PATCH', ...init });
+    if (!old.ok) return toError(old);
+  }
+
+  /** The config version a group runs. */
+  async groupConfigVersion(group: string): Promise<string | undefined> {
+    const res = await this.call(`/products/stream/groups/${encodeURIComponent(group)}/configVersion`);
+    if (res.status === 404) return undefined;
+    if (!res.ok) return toError(res);
+    const v = (await res.json())?.items?.[0];
+    return typeof v === 'string' ? v : undefined;
+  }
+
   // ---- Notification targets and saved searches (run alerts, shared/notify.ts) --------------------
 
   /** Every notification target (all types; pickableTargets filters them). Empty when none exist. */

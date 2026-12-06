@@ -12,6 +12,7 @@
 //
 // The catalog is published in MCP tool shape (name, description, inputSchema, annotations).
 
+import { checkCriblHttp, CRIBL_HTTP_ID, pickableOutputs, plannedSetups, routedTargets, routingSummary } from '../streamRouting.js';
 import { describeDestination, runDestinations } from '../deliver.js';
 import { NOTIFY_TYPES, pickableTargets } from '../notify.js';
 import { describeTargetForm, TARGET_TYPE_INFO, targetBody, validateTargetForm, type TargetForm } from '../notifyTargets.js';
@@ -155,6 +156,11 @@ const SPEC_SCHEMA: Json = {
     tee: { type: 'boolean', description: 'Keep results in Search history too (direct, lake, exports). Default true.' },
     sendGroup: { type: 'string', description: 'direct/lake: Worker Group id (list_worker_groups).' },
     sendUrl: { type: 'string', description: 'direct/lake: URL of a Cribl HTTP Source instead, e.g. https://10.0.0.5:10200. Not Splunk HEC. Needs the Search Admin role.' },
+    routeTo: { type: 'array', items: { type: 'string' }, maxItems: 10, description: 'Route the events to these Stream Destinations (ids from list_stream_destinations): the run adds ONE passthru Route at the top of the group\'s Routing table that matches only its events (sc_route), to the Destination or, with several, through one Output Router. It commits only the Routes (and Destinations) file and deploys the group, and removes the Route when the run ends. Leave out to let Stream\'s own Routes decide.' },
+    routeCleanup: { type: 'string', enum: ['remove', 'disable', 'keep'], description: 'routeTo: what happens to the Route when the run ends. Default remove.' },
+    enableSource: { type: 'boolean', description: 'routeTo: turn the group\'s Cribl HTTP Source in_cribl_http on if it is off (only with the user\'s agreement).' },
+    routeReuse: { type: 'boolean', description: 'routeTo: use one reusable Route per Worker Group and Destination set, kept between runs, so later runs start without a Stream deploy. routeCleanup does not apply.' },
+    manualRouting: { type: 'boolean', description: 'The user sets up Stream; the events still carry sc_route so a Route can match them.' },
     destinations: {
       type: 'array',
       maxItems: 5,
@@ -166,6 +172,11 @@ const SPEC_SCHEMA: Json = {
           kind: { type: 'string', enum: ['stream', 'lake', 'search'] },
           group: { type: 'string', description: 'stream: Worker Group id.' },
           url: { type: 'string', description: 'stream: URL of a Cribl HTTP Source instead.' },
+          routeTo: { type: 'array', items: { type: 'string' }, maxItems: 10, description: 'Route the events to these Stream Destinations (ids from list_stream_destinations): the run adds ONE passthru Route at the top of the group\'s Routing table that matches only its events (sc_route), to the Destination or, with several, through one Output Router. It commits only the Routes (and Destinations) file and deploys the group, and removes the Route when the run ends. Leave out to let Stream\'s own Routes decide.' },
+          routeCleanup: { type: 'string', enum: ['remove', 'disable', 'keep'], description: 'routeTo: what happens to the Route when the run ends. Default remove.' },
+          enableSource: { type: 'boolean', description: 'routeTo: turn the group\'s Cribl HTTP Source in_cribl_http on if it is off (only with the user\'s agreement).' },
+          routeReuse: { type: 'boolean', description: 'routeTo: use one reusable Route per Worker Group and Destination set, kept between runs, so later runs start without a Stream deploy. routeCleanup does not apply.' },
+          manualRouting: { type: 'boolean', description: 'The user sets up Stream; the events still carry sc_route so a Route can match them.' },
           dataset: { type: 'string', description: 'lake/search: dataset id.' },
           createDataset: { type: 'boolean', description: 'Create the dataset if missing. search: also give engine (an existing lakehouse engine id, list_lakehouse_engines) or a new engine id with newEngineSize; a new engine is requested when the run starts and provisions while the chunks run.' },
           engine: { type: 'string', description: 'search + createDataset: lakehouse engine id.' },
@@ -699,6 +710,18 @@ export const AGENT_TOOLS: AgentTool[] = [
     },
   },
   {
+    name: 'list_stream_destinations',
+    title: 'Check a Worker Group for routing',
+    description: 'For one Worker Group: whether its Cribl HTTP Source (in_cribl_http, where send delivers) is on and sends to Routes, and the Destinations a run can route to with routeTo.',
+    readOnly: true,
+    inputSchema: { type: 'object', required: ['group'], properties: { group: { type: 'string', description: 'Worker Group id (list_worker_groups).' } } },
+    async run(ctx, args) {
+      const group = str(args.group) ?? 'default';
+      const [input, outputs] = await Promise.all([ctx.api.streamInput(group, CRIBL_HTTP_ID), ctx.api.streamOutputs(group)]);
+      return ok({ group, criblHttpSource: checkCriblHttp(input), destinations: pickableOutputs(outputs) });
+    },
+  },
+  {
     name: 'list_notification_targets',
     title: 'List Cribl notification targets',
     description: 'Notification targets a run alert can go to (Webhook, Slack, PagerDuty, Amazon SNS, Email): pass them as spec.alertTargets. Email targets also need to.',
@@ -806,6 +829,7 @@ export const AGENT_TOOLS: AgentTool[] = [
         ...(costLine(p) ? [`Expected: ${costLine(p)}.`] : []),
         ...(p.approval.length ? [`Needs approval: ${p.approval.join(' ')}`] : []),
         ...(p.overlaps.length ? [`Delivers again a range ${p.overlaps.length} earlier run(s) already delivered.`] : []),
+        ...routingSummary(plannedSetups('<run>', c), (x) => !!routedTargets(c).find((t) => t.key === x.key)?.send.routing?.enableSource),
         ...(p.advice && p.advice.peak > p.advice.capacity && (!p.parts || mode === 'parallel') && !start ? [`Note: ${p.advice.lines[p.advice.lines.length - 1]}`] : []),
       ];
       if (!confirm) return confirmFirst(lines, { startRunArgs: { ...args, spec: p.spec } });

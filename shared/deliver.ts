@@ -4,7 +4,7 @@
 // source again. Pure helpers here; the engine side is deliverAll in shared/engine.ts.
 
 import { CACHE_DATASET_PREFIX, type CacheDestination, type Chunk, type DeliveryBatch, type RunConfig, type SendTarget } from './types.js';
-import { CUSTOM_URL_GROUP, cacheTagFilter, exportClause, kqlString, resultsLimitPrefix, sendClause, validateExportTarget, validateSendTarget } from './query.js';
+import { CUSTOM_URL_GROUP, cacheTagFilter, exportClause, kqlString, markerStage, resultsLimitPrefix, sendClause, validateExportTarget, validateSendTarget } from './query.js';
 
 export const MAX_DESTINATIONS = 5;
 /** A delivery search covers at most this many chunks... */
@@ -28,7 +28,10 @@ export function runDestinations(config: Pick<RunConfig, 'lake' | 'send'>): Cache
 export function describeDestination(d: CacheDestination): string {
   if (d.kind === 'stream') {
     const s = d.send;
-    return !s ? 'Stream (not set)' : s.group === CUSTOM_URL_GROUP ? `Stream URL ${s.url ?? ''}` : `Stream group ${s.group || 'default'}`;
+    if (!s) return 'Stream (not set)';
+    if (s.group === CUSTOM_URL_GROUP) return `Stream URL ${s.url ?? ''}`;
+    const r = s.routing;
+    return `Stream group ${s.group || 'default'}${r?.mode === 'route' && r.outputs.length ? `, routed to ${r.outputs.join(', ')}` : ''}`;
   }
   return `${DEST_KIND_LABEL[d.kind]} ${d.export?.datasetId ?? ''}`;
 }
@@ -121,7 +124,7 @@ export function deliveryQuery(cacheDataset: string, runId: string, b: DeliveryBa
   if (d.kind === 'stream') {
     if (!d.send) throw new Error('Stream destination without a target.');
     const send: SendTarget = { ...d.send, tee: false };
-    return `${read} | ${sendClause(send)}`;
+    return `${read}${markerStage(send, runId, d.id)} | ${sendClause(send)}`;
   }
   if (!d.export) throw new Error('Dataset destination without a dataset.');
   const tag = d.export.tag ? ` | extend sc_run=${kqlString(runId)}, sc_try=${kqlString(tryTag ?? deliveryTag(runId, b, b.tries))}` : '';

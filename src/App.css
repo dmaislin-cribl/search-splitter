@@ -367,3 +367,7 @@ button.flow-steps-btn:focus-visible { outline: 2px solid token('color.border.foc
 .cc-bar-retry { fill: token('color.background.warning.solid.default'); }
 .cc-bar-done { fill: token('color.background.success.solid.default'); }
 .doc .flow-demo-card { margin: token('spacing.lg') 0; }
+
+/* Stream routing (StreamTargetPanel, StreamRoutingCard) */
+.route-filter { flex: 1; padding: token('spacing.sm') token('spacing.md'); }
+.routing-list { display: grid; grid-template-columns: auto 1fr; column-gap: token('spacing.lg'); row-gap: token('spacing.xs'); }

@@ -7,7 +7,7 @@ Run one long Cribl Search query as many smaller time-chunked searches. Runs exec
 Install the latest release straight from its URL: in Cribl, go to **Apps > Add App > Import from URL** and paste
 
 ```
-https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.2.2/search-splitter-1.2.2.tgz
+https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.1/search-splitter-1.3.1.tgz
 ```
 
 Or download the `.tgz` from [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) and use **Apps > Add App > Import from file**. To update, open the three-dot menu on Search Splitter, choose **Upgrade** and give it the newer release's URL or file. Runs, schedules and settings are kept.
@@ -60,6 +60,7 @@ Search Splitter is a Cribl app for pulling back more data than a single search m
   * Staggered and cascading starts. New run recommends how to start, from the searches already running and your Usage Group's concurrent-search limit. A single run can start now, in N minutes, or after another run finishes. Schedules can spread each start by a stable 0 to N minutes, so schedules due at the same time don't launch together.
   * Verify counts against the source (option). After the chunks finish, the app counts what the query matches in each chunk's window and compares it with what the chunk delivered: exact per chunk for Lake caches and tagged exports, the send metrics for Direct to Stream. Mismatches show on the Validation tab and in the chunk table, and stop a Lake cache's automatic delivery.
   * Approval for big runs. Runs over the thresholds in Settings (1 TB read or 24 hours of searching by default) must be approved by typing the run name; the run records who approved it.
+  * Stream routing. Direct to Stream (and each Stream destination of a Lake cache run) checks the Worker Group's Cribl HTTP Source (`in_cribl_http`, port 10200), where `send` delivers: it must exist, be on and send to Routes, and the run can turn it on if you ask. Then choose **Route to Destinations** and pick one or more of the group's Destinations: when the run starts, before anything sends, it adds one passthru Route at the top of the Routing table that matches only its own events (they carry `sc_route`), to that Destination or, for several, through one Output Router. It commits only the Routes file (plus the Destinations file for the router), deploys the group and waits for it. When the run finishes, fails or is stopped, the server-side engine removes the Route and router (or disables or keeps them, as you chose), commits and deploys again. Setup and cleanup never commit someone else's pending changes; they stop instead, and the run page's **Stream routing** card offers **Clean up now**. **I'll set up Stream myself** changes nothing in Stream and shows the filter to copy into your own Route. QuickConnect isn't used, because it redirects a whole Source. Choose a reusable Route for repeated or scheduled runs: the first run adds it, later runs to the same Destinations reuse it without a Stream deploy, and it stays until you remove it in Stream.
   * Duplicate guard. Before a Direct to Stream, Lake cache or export run delivers a time range an earlier run already delivered to the same destination, Start asks you to confirm.
   * Secret and personal data checks on extra fields, tags and send URLs, before they are copied into every event.
   * Alerts. Alert if a run fails, or whenever it finishes: a banner on the Runs page, and optionally a notification to any Cribl notification target (Webhook, Slack, PagerDuty, Amazon SNS, Email), the same targets Cribl Search alerts use. **New target…** creates a Slack, Webhook, PagerDuty, Amazon SNS or Email target from the app, after you review it. The app writes one alert event to the Lake dataset `search_splitter_alerts`, and a scheduled saved search per target (`search_splitter_alert_<target>`, created on first use) sends the notification within about 10 minutes.
@@ -133,7 +134,7 @@ Open **Settings** in the app. Every setting is optional and has a safe default.
 2. **Data.** Pick one or more **Datasets** from the list (it sets `dataset="…"` in the query), then finish the KQL query. Don't add a time range, because each chunk supplies its own, and don't add a `send` operator. Choose **Fields** to see what the dataset contains, and **Test on the first chunk** to check the query returns what you expect.
 3. **Time and chunks.** Set the start and end. **Recommended chunks** sizes the chunks for you; compare the other sizes in the options table and choose **Use** on one, or set the size yourself. The estimate box always describes the selected size, and the Chunk plan card shows every window.
 4. **How it runs.** Chunks at a time, how the run (or its parts) starts, and under **Limits, retries and extra fields** the retries, timeout, throughput tuning and stall restart.
-5. **Delivery and checks.** Choose **Direct to Stream**, **Cribl Lake cache**, an export, or **Search only**, and whether to verify counts against the source. The Summary panel beside the steps shows the searches, destination and an estimate, plus anything still to fix.
+5. **Delivery and checks.** Choose **Direct to Stream**, **Cribl Lake cache**, an export, or **Search only**, and whether to verify counts against the source. For Stream, check the Cribl HTTP Source status and choose **Route to Destinations** (pick them, and what happens to the Route afterwards) or **I'll set up Stream myself**. The Summary panel beside the steps shows the searches, destination and an estimate, plus anything still to fix.
 6. **Notify and review.** Choose who is told when the run ends, check the review list (each line has **Change**), then choose **Start run** (or press Ctrl+Enter / Cmd+Enter) and confirm, or **Schedule…** to start it later or on repeat. Prefer one page? Choose **All on one page** at the top right.
 7. Follow progress on the run page: **How the data is moving** shows the run's diagram live with a progress bar per step, the timeline shows every chunk, and **Time left** estimates when it finishes. You can close the browser at any time.
 8. To hold a run, choose **Pause**, then **Resume** when you're ready.
@@ -223,6 +224,8 @@ Why batches rather than one search per destination: `export` always runs on the 
 Strict mode is off. The package sets `cribl.appAuthMode` to `legacy` (shown as Open on the app's Permissions tab), and the build fails if it is anything else. In the app UI, calls use the signed-in user's own permissions plus the grants in `config/policies.yml`.
 
 Backend functions never act as a user, so the server-side engine has only the `policies.yml` grants. Runs always execute server-side. When a search, send or dataset create is refused for a permission (for example "not allowed to export"), the chunk or step fails and its error names the missing grant; it is not retried. The app's policies include the Search runtime permissions that `export` and `send` check (`exportToLake`, `exportToSearchEngine`, `sendToCustomWorkerGroup`, `sendToUrl`), so once an admin approves them, export and send runs work. (Older builds moved the run to the browser engine on a refusal.)
+
+Routing to Stream Destinations adds grants on each Worker Group: read its Sources, Destinations, Pipelines, Routing table, Git status and deployed version; change only the run's own Route and Output Router (`search_splitter_*`), and the Cribl HTTP Source only when you ask the run to turn it on; commit those files and deploy the group.
 
 If an admin turns Strict mode on, the browser engine is limited to `policies.yml` too. The next upgrade sets it back to Open, because the package's value applies on upgrade.
 
@@ -422,7 +425,7 @@ npm run package    # build and pack build/search-splitter-<version>.tgz (bumps t
 |---|---|
 | App Name | Search Splitter |
 | App ID | search-splitter |
-| Version | 1.2.2 |
+| Version | 1.3.1 |
 | Author | David Maislin & Kevin Morris |
 | Support Model | community-built |
 | Support Label | Community Built |

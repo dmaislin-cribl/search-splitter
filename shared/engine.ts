@@ -9,7 +9,8 @@ import { ApiError, isTerminalJobStatus, type CriblApi } from './api.js';
 import { isStalled, progressDue, recordProgress, tuneFlow } from './flow.js';
 import { isUnstarted, launchOrder, leafChunks, replanUnstarted, splitChunk } from './chunking.js';
 import { alertQuery, chunkQuery, exportCountQuery, finalSendQuery, newCacheTag, verifyQuery, writesAsItRuns } from './query.js';
-import type { CacheDestination, Chunk, Command, DeliveryBatch, EngineKind, LogEntry, Run, RunStatus } from './types.js';
+import type { CacheDestination, Chunk, Command, DeliveryBatch, EngineKind, LogEntry, Run, RunStatus, StreamRouting, StreamSetup } from './types.js';
+import { buildRoute, buildRouter, checkCriblHttp, cleanupLabel, configFiles, CRIBL_HTTP_ID, DEPLOY_WAIT_MS, hasRoute, PASSTHRU, pendingConflicts, routedTargets, routeInPlace, routerInPlace, withoutRoute, withRoute } from './streamRouting.js';
 import { keptResultsCapCount, rowLimitApplies } from './limits.js';
 import { lakeNameConflict } from './datasets.js';
 import { waitingToStart } from './stagger.js';
@@ -243,6 +244,7 @@ export async function applyCommand(input: Run, cmd: Command, deps: EngineDeps): 
       delete run.finishedAt;
       delete run.alerted; // the retried run's outcome gets its own alert
       delete run.countCheck;
+      reactivateRouting(run);
       log(run, now, 'info', n ? `Retrying ${n} unfinished ${n === 1 ? 'chunk' : 'chunks'}.` : 'Resuming.');
       break;
     }
@@ -263,6 +265,7 @@ export async function applyCommand(input: Run, cmd: Command, deps: EngineDeps): 
         run.status = allDone && run.cache?.verify === 'completed' ? 'waiting_to_send' : 'running';
         delete run.finishedAt;
         delete run.alerted;
+        reactivateRouting(run);
       }
       delete run.countCheck;
       log(run, now, 'info', `Retrying ${failed.length} failed ${failed.length === 1 ? 'chunk' : 'chunks'}.`);
@@ -287,10 +290,28 @@ export async function applyCommand(input: Run, cmd: Command, deps: EngineDeps): 
       delete run.cache.error;
       run.status = 'waiting_to_send';
       delete run.finishedAt;
+      if (run.streamSetup?.some((x) => x.cleanup !== 'pending')) reactivateRouting(run);
       const failedBatches = run.cache.deliveries?.filter((b) => b.status === 'failed').length ?? 0;
       log(run, now, 'info', run.config.lake.destinations?.length
         ? failedBatches ? `Delivery of ${failedBatches} failed ${failedBatches === 1 ? 'batch' : 'batches'} requested again by ${cmd.by ?? 'user'}.` : `Delivery requested by ${cmd.by ?? 'user'}.`
         : `Send to Stream requested by ${cmd.by ?? 'user'}.`);
+      break;
+    }
+    case 'cleanupStream': {
+      // Clean up now: try a failed (or kept) Route cleanup again on a finished run.
+      if (!TERMINAL.has(run.status)) break;
+      let n = 0;
+      for (const x of run.streamSetup ?? []) {
+        if (x.shared) continue; // reusable Routes are shared with other runs: removed only in Stream
+        if (x.cleanup === 'failed' || (x.written && (x.cleanup === 'skipped' || (x.cleanup === 'completed' && cmd.cleanupMode === 'remove')))) {
+          x.cleanup = 'pending';
+          if (cmd.cleanupMode) x.cleanupMode = cmd.cleanupMode;
+          delete x.error;
+          routingRetryDone(x);
+          n++;
+        }
+      }
+      if (n) log(run, now, 'info', `Stream Route cleanup requested by ${cmd.by ?? 'user'}.`);
       break;
     }
     case 'deleteCache': {
@@ -321,7 +342,8 @@ export async function stepRun(input: Run, deps: EngineDeps): Promise<StepResult>
   const cancels = !!input.pendingCancels?.length;
   // A run that just ended (stopped, or failed at a create step) still owes its alert.
   const alertDue = TERMINAL.has(input.status) && !!input.config.alert && !input.alerted;
-  if (input.status !== 'running' && !paused && !sendPending && !cancels && !alertDue) return { run: input, changed: false };
+  const cleanupDue = TERMINAL.has(input.status) && routingCleanupDue(input, deps.now());
+  if (input.status !== 'running' && !paused && !sendPending && !cancels && !alertDue && !cleanupDue) return { run: input, changed: false };
 
   const run = clone(input);
   const before = JSON.stringify(run);
@@ -330,6 +352,11 @@ export async function stepRun(input: Run, deps: EngineDeps): Promise<StepResult>
 
   try {
     await retryCancels(run, deps);
+    if ((run.status === 'running' || (run.status === 'waiting_to_send' && run.cache?.sendRequested)) && routingPending(run).length && !waitingToStart(run, now)) {
+      // Stream Routes go live before any chunk or delivery sends.
+      const ready = await setupStreamRouting(run, deps);
+      if (!ready) return finishAfterAlert(run, before, now, deps);
+    }
     if (run.status === 'running' && waitingToStart(run, now)) {
       // Staggered or delayed start: nothing to do until then.
       if (!run.log.some((l) => l.message.startsWith('Starts at'))) log(run, now, 'info', `Starts at ${new Date(run.startAt!).toISOString().replace('T', ' ').slice(0, 16)} UTC.`);
@@ -371,6 +398,7 @@ export async function stepRun(input: Run, deps: EngineDeps): Promise<StepResult>
       if (run.config.lake?.destinations?.length) await deliverAll(run, deps);
       else await sendAndCleanup(run, deps);
     }
+    if (TERMINAL.has(run.status) && routingCleanupDue(run, deps.now())) await cleanupStreamRouting(run, deps);
     if (TERMINAL.has(run.status) && run.config.alert && !run.alerted) await raiseAlert(run, deps);
   } catch (e) {
     // Unexpected error: keep the run alive; the next step retries. Log once per distinct message.
@@ -382,6 +410,7 @@ export async function stepRun(input: Run, deps: EngineDeps): Promise<StepResult>
 }
 
 async function finishAfterAlert(run: Run, before: string, now: number, deps: EngineDeps): Promise<StepResult> {
+  if (TERMINAL.has(run.status) && routingCleanupDue(run, deps.now())) await cleanupStreamRouting(run, deps).catch(() => undefined);
   if (TERMINAL.has(run.status) && run.config.alert && !run.alerted) await raiseAlert(run, deps).catch(() => undefined);
   return finish(run, before, now, deps);
 }
@@ -1188,7 +1217,7 @@ async function sendAndCleanup(run: Run, deps: EngineDeps): Promise<void> {
       delete cache.sendJobId;
       if (deps.checkpoint) await deps.checkpoint(run);
       try {
-        cache.sendJobId = await deps.api.createJob(finalSendQuery(lake.datasetId, tags, target, run.config.maxResults), run.config.earliest, run.config.latest);
+        cache.sendJobId = await deps.api.createJob(finalSendQuery(lake.datasetId, tags, target, run.config.maxResults, run.id), run.config.earliest, run.config.latest);
         cache.sendJobStatus = 'new';
         log(run, now, 'info', 'Sending the cache to Stream in one search.');
       } catch (e) {
@@ -1230,6 +1259,214 @@ async function sendAndCleanup(run: Run, deps: EngineDeps): Promise<void> {
 }
 
 /** After everything was delivered: delete the cache if asked, then finish the run. */
+// ---- Stream routing (shared/streamRouting.ts) ----------------------------------------------------
+
+/** The routing a setup was planned from. */
+function routingOf(run: Run, s: StreamSetup): StreamRouting | undefined {
+  return routedTargets(run.config).find((t) => t.key === s.key)?.send.routing;
+}
+
+/** Setups still to do before chunks may send (pending, not failed). */
+export function routingPending(run: Run): StreamSetup[] {
+  return (run.streamSetup ?? []).filter((s) => s.state === 'pending');
+}
+
+function routingCleanupDue(run: Run, now: number): boolean {
+  return (run.streamSetup ?? []).some((s) => (s.cleanup === 'pending' || s.cleanup === 'running') && (s.retryAt ?? 0) <= now);
+}
+
+/** A transient error: wait and try again for up to CREATE_RETRY_MS. False when it's time to give up. */
+function routingWait(run: Run, s: StreamSetup, now: number, e: unknown, what: string): boolean {
+  if (!isTransient(e)) return false;
+  s.errorSince ??= now;
+  if (now - s.errorSince > CREATE_RETRY_MS) return false;
+  const tries = (s.retries = (s.retries ?? 0) + 1);
+  s.retryAt = now + backoffMs(tries, 5_000, 120_000) + (e instanceof ApiError && e.retryAfterMs ? Math.min(e.retryAfterMs, 120_000) : 0);
+  if (tries === 1) log(run, now, 'warn', `Could not ${what} in Worker Group ${s.group} yet (${errMessage(e)}). Trying again for up to ${CREATE_RETRY_MS / 60_000} minutes.`);
+  return true;
+}
+
+function routingRetryDone(s: StreamSetup): void {
+  delete s.errorSince;
+  delete s.retries;
+  delete s.retryAt;
+}
+
+/** The deployed version matches a commit (Cribl may report either the short or the full hash). */
+function sameVersion(a: string | undefined, b: string | undefined): boolean {
+  return !!a && !!b && (a.startsWith(b) || b.startsWith(a));
+}
+
+/**
+ * Sets up each pending Route: checks the Cribl HTTP Source, the Destinations and the passthru
+ * Pipeline, refuses when someone has uncommitted changes in the files it would commit, adds the
+ * Output Router (several Destinations) and the Route at the top of the table, commits only those
+ * files, deploys the group and waits for it to report the new version. Returns true when every
+ * setup is ready. A setup that cannot be done fails the run; cleanup then removes whatever it wrote.
+ */
+export async function setupStreamRouting(run: Run, deps: EngineDeps): Promise<boolean> {
+  for (const s of routingPending(run)) {
+    const now = deps.now();
+    if ((s.retryAt ?? 0) > now) continue;
+    const r = routingOf(run, s);
+    try {
+      if (!s.deployedAt) {
+        const input = await deps.api.streamInput(s.group, CRIBL_HTTP_ID);
+        const chk = checkCriblHttp(input);
+        const enable = chk.state === 'disabled' && !!r?.enableSource;
+        if (chk.state !== 'ok' && !enable) throw new SetupRefused(chk.text);
+        const rawOutputs = await deps.api.streamOutputs(s.group);
+        const outputs = new Set(rawOutputs.map((o) => String(o.id)));
+        const missing = s.outputs.filter((o) => !outputs.has(o));
+        if (missing.length) throw new SetupRefused(`Worker Group ${s.group} has no Destination ${missing.join(', ')}.`);
+        if (!(await deps.api.streamPipelineExists(s.group, PASSTHRU))) throw new SetupRefused(`Worker Group ${s.group} has no ${PASSTHRU} Pipeline. Restore Stream's default passthru Pipeline, or set up Stream yourself.`);
+        const files = configFiles(s.group, { router: !!s.routerId, input: enable || s.enabledSource });
+        if (s.shared && !enable && !s.written) {
+          // A reusable Route: if it is already in place and committed, use it as it is.
+          const table = await deps.api.routesTable(s.group);
+          const inPlace = routeInPlace(table, buildRoute(s, run.config.name)) && (!s.routerId || routerInPlace(rawOutputs, buildRouter(s)));
+          if (inPlace) {
+            const pending = pendingConflicts(await deps.api.versionStatus(s.group), files);
+            if (!pending.length) {
+              s.state = 'ready';
+              s.reused = true;
+              routingRetryDone(s);
+              log(run, now, 'info', `Using the reusable Route ${s.routeId} already in Worker Group ${s.group} (${s.routerId ? `Output Router ${s.routerId} to ${s.outputs.join(', ')}` : `to ${s.outputs[0]}`}). Nothing changed in Stream and nothing was deployed.`);
+              continue;
+            }
+            // Another run may be committing it right now: wait a little, then refuse.
+            s.errorSince ??= now;
+            if (now - s.errorSince <= CREATE_RETRY_MS) {
+              s.retries = (s.retries ?? 0) + 1;
+              s.retryAt = now + 15_000;
+              if (s.retries === 1) log(run, now, 'info', `The reusable Route ${s.routeId} is in Worker Group ${s.group} but not committed yet (${pending.map((f) => f.split('/').pop()).join(', ')}). Waiting for it to be committed.`);
+              continue;
+            }
+            throw new SetupRefused(`The reusable Route ${s.routeId} is in Worker Group ${s.group}, but ${pending.map((f) => f.split('/').pop()).join(', ')} still ${pending.length === 1 ? 'has' : 'have'} uncommitted changes, so the app can't tell whether it is deployed and won't commit someone else's edits. Commit and deploy in Stream, then Retry.`);
+          }
+        }
+        if (!s.written) {
+          const conflicts = pendingConflicts(await deps.api.versionStatus(s.group), files);
+          if (conflicts.length) throw new SetupRefused(`Worker Group ${s.group} has uncommitted changes in ${conflicts.map((f) => f.split('/').pop()).join(', ')}. The app commits only the files it changes, and would publish those changes too, so it stopped. Commit or undo them in Stream, then Retry.`);
+          s.written = true;
+          await deps.checkpoint?.(run);
+        }
+        if (enable) {
+          await deps.api.saveStreamInput(s.group, { ...input!, disabled: false });
+          s.enabledSource = true;
+          log(run, deps.now(), 'info', `Turned on the Cribl HTTP Source ${CRIBL_HTTP_ID} in Worker Group ${s.group}.`);
+        }
+        if (s.routerId) await deps.api.putStreamOutput(s.group, buildRouter(s));
+        const table = await deps.api.routesTable(s.group);
+        await deps.api.saveRoutesTable(s.group, withRoute(table, buildRoute(s, run.config.name)));
+        const commit = await deps.api.commitFiles(s.group, files, s.shared ? `Search Splitter: reusable route to ${s.outputs.join(', ')} (run ${run.id})` : `Search Splitter: route for run ${run.config.name} (${run.id})`);
+        s.commit = commit ?? s.commit;
+        if (s.commit) await deps.api.deployGroup(s.group, s.commit);
+        s.deployedAt = deps.now();
+        log(run, s.deployedAt, 'info', `${s.shared ? 'Added the reusable' : 'Added'} Route ${s.routeId} in Worker Group ${s.group} (passthru ${s.routerId ? `through Output Router ${s.routerId} to ${s.outputs.join(', ')}` : `to ${s.outputs[0]}`})${s.commit ? `, committed ${s.commit.slice(0, 7)} and deployed` : ''}.`);
+        if (!s.commit) {
+          s.state = 'ready';
+          routingRetryDone(s);
+          continue;
+        }
+      }
+      const live = await deps.api.groupConfigVersion(s.group);
+      if (sameVersion(live, s.commit)) {
+        s.state = 'ready';
+        routingRetryDone(s);
+        log(run, deps.now(), 'info', `Worker Group ${s.group} is running the new Route.`);
+      } else if (deps.now() - s.deployedAt! > DEPLOY_WAIT_MS) {
+        s.state = 'ready';
+        routingRetryDone(s);
+        log(run, deps.now(), 'warn', `Worker Group ${s.group} has not reported version ${s.commit!.slice(0, 7)} after ${DEPLOY_WAIT_MS / 60_000} minutes (it reports ${live ?? 'nothing'}). Starting anyway; events that arrive before its Workers update follow the group's other Routes.`);
+      }
+    } catch (e) {
+      if (!(e instanceof SetupRefused) && routingWait(run, s, now, e, 'set up the Route')) continue;
+      s.state = 'failed';
+      s.error = e instanceof SetupRefused ? e.message : `Could not set up the Stream Route: ${permissionHint(errMessage(e)) ?? errMessage(e)}`;
+      setFinal(run, 'failed', now);
+      log(run, now, 'error', s.error);
+      return false;
+    }
+  }
+  return (run.streamSetup ?? []).every((s) => s.state === 'ready');
+}
+
+class SetupRefused extends Error {}
+
+/**
+ * When the run has ended: removes or disables each Route it added (and deletes its Output Router
+ * when removing), commits only those files and deploys. A failure is recorded on the run without
+ * changing its outcome; Clean up now (command cleanupStream) tries again.
+ */
+export async function cleanupStreamRouting(run: Run, deps: EngineDeps): Promise<void> {
+  for (const s of run.streamSetup ?? []) {
+    if (s.cleanup !== 'pending' && s.cleanup !== 'running') continue;
+    const now = deps.now();
+    if ((s.retryAt ?? 0) > now) continue;
+    const mode = s.cleanupMode ?? routingOf(run, s)?.cleanup ?? 'remove';
+    if (s.shared) {
+      s.cleanup = 'skipped';
+      if (s.state === 'ready') log(run, now, 'info', `Kept the reusable Route ${s.routeId} in Worker Group ${s.group} for later runs. Remove it in Stream when no run needs it.`);
+      continue;
+    }
+    if (!s.written) {
+      s.cleanup = 'skipped';
+      continue;
+    }
+    if (mode === 'keep') {
+      s.cleanup = 'skipped';
+      log(run, now, 'info', `Kept Route ${s.routeId} in Worker Group ${s.group}, as chosen. Remove it in Stream when you no longer need it.`);
+      continue;
+    }
+    s.cleanup = 'running';
+    try {
+      const files = configFiles(s.group, { router: !!s.routerId && mode === 'remove' });
+      const conflicts = pendingConflicts(await deps.api.versionStatus(s.group), files);
+      const table = await deps.api.routesTable(s.group);
+      const present = hasRoute(table, s.routeId, false);
+      if (conflicts.length && present) throw new SetupRefused(`Worker Group ${s.group} has uncommitted changes in ${conflicts.map((f) => f.split('/').pop()).join(', ')}, so the app did not commit its cleanup (it would publish those changes too). Commit or undo them in Stream, then choose Clean up now.`);
+      if (present) await deps.api.saveRoutesTable(s.group, withoutRoute(table, s.routeId, mode));
+      if (s.routerId && mode === 'remove') await deps.api.deleteStreamOutput(s.group, s.routerId);
+      const commit = await deps.api.commitFiles(s.group, files, `Search Splitter: ${mode === 'remove' ? 'remove' : 'disable'} route for run ${run.config.name} (${run.id})`);
+      if (commit) {
+        await deps.api.deployGroup(s.group, commit);
+        s.cleanupCommit = commit;
+      }
+      s.cleanup = 'completed';
+      s.written = mode === 'disable';
+      delete s.error;
+      routingRetryDone(s);
+      log(run, deps.now(), 'info', `${mode === 'remove' ? 'Removed' : 'Disabled'} Route ${s.routeId}${s.routerId ? (mode === 'remove' ? ` and Output Router ${s.routerId}` : ` (Output Router ${s.routerId} kept, unused)`) : ''} in Worker Group ${s.group}${commit ? `, committed ${commit.slice(0, 7)} and deployed` : ''}.`);
+    } catch (e) {
+      if (!(e instanceof SetupRefused) && routingWait(run, s, now, e, `${cleanupLabel(mode) === 'removed' ? 'remove' : 'disable'} the Route`)) {
+        s.cleanup = 'pending';
+        continue;
+      }
+      s.cleanup = 'failed';
+      s.error = e instanceof SetupRefused ? e.message : `The run finished, but its Stream Route could not be cleaned up: ${errMessage(e)}. Choose Clean up now, or remove ${s.routeId} in Stream.`;
+      routingRetryDone(s);
+      log(run, now, 'error', s.error);
+    }
+  }
+}
+
+/** A run that becomes active again (Retry, Deliver again) needs its Routes back. */
+function reactivateRouting(run: Run): void {
+  for (const s of run.streamSetup ?? []) {
+    if (s.state === 'pending' && s.cleanup === 'pending') continue;
+    s.state = 'pending';
+    s.cleanup = 'pending';
+    delete s.deployedAt;
+    delete s.commit;
+    delete s.cleanupCommit;
+    delete s.error;
+    delete s.reused;
+    if (s.shared) delete s.written;
+    routingRetryDone(s);
+  }
+}
+
 async function cleanupAndFinish(run: Run, deps: EngineDeps, now: number): Promise<void> {
   const cache = run.cache!;
   const lake = run.config.lake!;

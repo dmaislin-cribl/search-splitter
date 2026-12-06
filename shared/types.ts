@@ -135,6 +135,62 @@ export interface SendTarget {
   group: string;
   url?: string;
   tee: boolean;
+  /** How Stream handles the events once its Cribl HTTP Source receives them. Missing on older runs
+   * = manual (Stream's existing Routes decide). shared/streamRouting.ts */
+  routing?: StreamRouting;
+}
+
+/** Route mode: the app adds one passthru Route for the run (to one Destination, or through an
+ * Output Router to several) and removes or disables it when the run ends. Manual: Stream's own
+ * Routes decide; the events still carry the sc_route marker so a Route can match them. */
+export interface StreamRouting {
+  mode: 'manual' | 'route';
+  /** Route mode: Destination ids in the Worker Group, 1 to MAX_ROUTED_OUTPUTS. */
+  outputs: string[];
+  /** What happens to the Route (and Output Router) when the run ends. */
+  cleanup: 'remove' | 'disable' | 'keep';
+  /** Turn the group's Cribl HTTP Source on at setup if it is off. */
+  enableSource?: boolean;
+  /** Route mode: use one standing Route per Worker Group and Destination set, shared by every run
+   * that sends there. The first run adds it (commit + deploy); later runs find it and start without
+   * a deploy. It is never removed automatically (`cleanup` does not apply). */
+  reuse?: boolean;
+}
+
+/** What the engine set up in Stream for one routed send target, and its cleanup. */
+export interface StreamSetup {
+  /** 'send' for a direct run, else the CacheDestination id. */
+  key: string;
+  group: string;
+  /** Value of the sc_route field the run's events carry. */
+  marker: string;
+  routeId: string;
+  /** Set when there is more than one Destination. */
+  routerId?: string;
+  /** A reusable Route (StreamRouting.reuse): kept after the run, shared with other runs. */
+  shared?: boolean;
+  /** Reusable Route: it was already in place, so this run committed and deployed nothing. */
+  reused?: boolean;
+  outputs: string[];
+  state: 'pending' | 'ready' | 'failed';
+  /** Commit that added the Route, and the one that cleaned it up. */
+  commit?: string;
+  cleanupCommit?: string;
+  /** Set once the deploy was requested; ready once the group reports that version. */
+  deployedAt?: number;
+  /** Setup turned the Cribl HTTP Source on. */
+  enabledSource?: boolean;
+  /** The Route (or Output Router) may exist in Stream: set just before the first write, cleared once
+   * cleanup removed it. Cleanup skips setups that never wrote anything. */
+  written?: boolean;
+  cleanup: 'pending' | 'running' | 'completed' | 'failed' | 'skipped';
+  error?: string;
+  /** Clean up now chose this instead of the run's setting. */
+  cleanupMode?: 'remove' | 'disable';
+  /** Transient-error retry state, as for the create steps. */
+  errorSince?: number;
+  retries?: number;
+  retryAt?: number;
 }
 
 export interface LakeCacheConfig {
@@ -427,6 +483,8 @@ export interface Run {
   alerted?: { at: number; sent?: boolean; error?: string; notified?: string[] };
   /** Set when the server-side engine hit a permission error and moved the run to the browser. */
   handedOff?: { at: number; reason: string };
+  /** Stream Routes the run set up (SendTarget.routing mode 'route'), and their cleanup. */
+  streamSetup?: StreamSetup[];
   log: LogEntry[];
 }
 
@@ -462,7 +520,7 @@ export interface RunSummary {
 }
 
 /** `retryFailed` only resets chunks that already failed, so it is safe while a run is going. */
-export type CommandType = 'stop' | 'retry' | 'retryFailed' | 'send' | 'deleteCache' | 'pause' | 'resume' | 'resize';
+export type CommandType = 'stop' | 'retry' | 'retryFailed' | 'send' | 'deleteCache' | 'pause' | 'resume' | 'resize' | 'cleanupStream';
 
 export interface Command {
   id: string;
@@ -476,6 +534,8 @@ export interface Command {
   concurrency?: number;
   /** resize: the size was chosen as about this many events per chunk. */
   targetEvents?: number;
+  /** cleanupStream: remove or disable the run's Routes now, overriding the run's choice (Keep). */
+  cleanupMode?: 'remove' | 'disable';
 }
 
 export interface Settings {

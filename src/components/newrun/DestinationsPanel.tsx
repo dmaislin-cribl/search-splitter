@@ -7,11 +7,14 @@ import { CUSTOM_URL_GROUP } from '../../../shared/query';
 import { BATCH_MAX_CHUNKS, BATCH_MAX_EVENTS, DEST_KIND_LABEL, MAX_DESTINATIONS } from '../../../shared/deliver';
 import { CACHE_DATASET_PREFIX, type CacheDestKind, type CacheDestination, type ExportCreate, type LakeSearchVersion } from '../../../shared/types';
 import { LakeVersionField } from './parts';
+import StreamTargetPanel, { DEFAULT_ROUTING } from './StreamTargetPanel';
 
 interface Props {
   value: CacheDestination[];
   onChange: (v: CacheDestination[]) => void;
   groupItems: Array<{ id: string; label: string }>;
+  /** The run id New run will use, for each Stream destination's sc_route marker. */
+  runId: string;
   lakeId: string;
   lakeDatasets?: LakeDataset[];
   searchDatasets?: SearchDataset[];
@@ -64,11 +67,11 @@ export function newDestination(kind: CacheDestKind, taken: CacheDestination[], l
   let n = taken.length + 1;
   while (taken.some((d) => d.id === `d${n}`)) n++;
   const id = `d${n}`;
-  if (kind === 'stream') return { id, kind, send: { group, tee: false } };
+  if (kind === 'stream') return { id, kind, send: { group, tee: false, routing: { ...DEFAULT_ROUTING } } };
   return { id, kind, export: { kind, datasetId: '', lakeId: kind === 'lake' ? lakeId : undefined, tag: true } };
 }
 
-export default function DestinationsPanel({ value, onChange, groupItems, lakeId, lakeDatasets, searchDatasets, datasetsError, engines, enginesError, onReloadLakehouse, sizing, showErr }: Props) {
+export default function DestinationsPanel({ value, onChange, groupItems, runId, lakeId, lakeDatasets, searchDatasets, datasetsError, engines, enginesError, onReloadLakehouse, sizing, showErr }: Props) {
   const set = (i: number, d: CacheDestination) => onChange(value.map((x, j) => (j === i ? d : x)));
   const [engineFilter, setEngineFilter] = useState<Record<string, string>>({});
   const lakeItems = (lakeDatasets ?? []).filter((d) => !d.id.startsWith(CACHE_DATASET_PREFIX)).map((d) => ({ id: d.id, label: d.id }));
@@ -99,7 +102,7 @@ export default function DestinationsPanel({ value, onChange, groupItems, lakeId,
                 items={groupItems}
                 canSearch
                 value={d.send?.group ?? 'default'}
-                onChange={(k: Key | null) => k && set(i, { ...d, send: { group: String(k), url: String(k) === CUSTOM_URL_GROUP ? d.send?.url ?? '' : undefined, tee: false } })}
+                onChange={(k: Key | null) => k && set(i, { ...d, send: { group: String(k), url: String(k) === CUSTOM_URL_GROUP ? d.send?.url ?? '' : undefined, tee: false, routing: { ...DEFAULT_ROUTING, ...d.send?.routing, outputs: String(k) === d.send?.group ? d.send?.routing?.outputs ?? [] : [] } } })}
               />
             )}
             {d.kind === 'lake' && !d.export?.create && (
@@ -155,6 +158,16 @@ export default function DestinationsPanel({ value, onChange, groupItems, lakeId,
               appearance={showErr(!d.send.url?.trim()) ? 'danger' : 'default'}
               helperText="The URL of a Cribl HTTP Source reachable from Cribl Search. Custom URLs need the Search Admin role."
               onChange={(v) => set(i, { ...d, send: { ...d.send!, url: v } })}
+            />
+          )}
+          {d.kind === 'stream' && d.send && (
+            <StreamTargetPanel
+              group={d.send.group}
+              routing={d.send.routing ?? DEFAULT_ROUTING}
+              onChange={(r) => set(i, { ...d, send: { ...d.send!, routing: r } })}
+              runId={runId}
+              targetKey={d.id}
+              showErr={showErr}
             />
           )}
           {d.kind === 'lake' && (
