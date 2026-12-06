@@ -1,0 +1,161 @@
+---
+name: search-splitter
+description: Operate the Search Splitter Cribl App from a prompt — plan, start, pause, resume, resize, retry and stop chunked Cribl Search runs (backfill to Stream, Lake cache then deliver to one or more destinations at once, export to Lake or Lakehouse, long-range summaries), size and create Lakehouse engines, and create or change schedules and settings. Use when the user asks to backfill, replay, migrate or search a long time range in Cribl Search, or to check on or control a Search Splitter run.
+---
+
+# Search Splitter
+
+Search Splitter is a Cribl App. It runs one Cribl Search KQL query over a long time range as many back-to-back chunks, one search per chunk, a few at a time, with retries. It runs on Cribl's side, so runs keep going with no browser open.
+
+This skill drives the app through its **agent endpoint**. The same tools power **Ask Billy** inside the app.
+
+## Connect
+
+You need four things:
+
+- **Base URL:** `https://<workspaceName>-<organizationId>.cribl.cloud`, or your Leader URL on customer-managed deployments.
+- **Endpoint:** `<base>/api/v1/a/search-splitter/endpoints/agent`.
+- **Auth:** a Cribl API bearer token. On Cribl.Cloud, use OAuth client credentials:
+
+  ```bash
+  TOKEN=$(curl -s https://login.cribl.cloud/oauth/token \
+    -H 'content-type: application/json' \
+    -d "{\"grant_type\":\"client_credentials\",\"client_id\":\"$CRIBL_CLIENT_ID\",\"client_secret\":\"$CRIBL_CLIENT_SECRET\",\"audience\":\"https://api.cribl.cloud\"}" \
+    | jq -r .access_token)
+  ```
+
+  Read the credentials from the environment. Never print, log or echo them.
+- **Access:** the app must be installed and shared with that identity.
+
+List the tools, with their input schemas, in MCP shape:
+
+```bash
+curl -s "$BASE/api/v1/a/search-splitter/endpoints/agent" -H "authorization: Bearer $TOKEN"
+```
+
+Call a tool:
+
+```bash
+curl -s -X POST "$BASE/api/v1/a/search-splitter/endpoints/agent" \
+  -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"tool":"list_runs","args":{"status":"running"}}'
+```
+
+Every reply has a `status`:
+- **`ok`:** carries `result` and an optional `message`.
+- **`error`:** carries `error` and sometimes `details`.
+- **`needs_confirmation`:** carries `summary` lines. Nothing has changed yet.
+
+## The one rule: confirm before changing anything
+
+Tools with `annotations.readOnlyHint: false` answer `needs_confirmation` first. Then:
+
+1. Show the user the `summary` lines as they are.
+2. Ask whether to go ahead.
+3. Only after a clear yes, send the **same** call again with `"confirm": true`.
+
+Never send `confirm: true` on your own initiative. Never add these flags unless the user explicitly agreed to what each one means:
+- `approve`: the run's cost passed the approval threshold.
+- `acknowledgeOverlap`: earlier runs already delivered this range to the same destination.
+- `acknowledgeSecrets`: the settings may contain secrets or personal data.
+- `splitParts`: the run needs more chunks than one run allows.
+
+Nothing can be deleted through the endpoint: no runs, datasets, caches or schedules. Usage Group limits can't be changed either. Send the user to the app for those: Runs, Datasets, Cache datasets, Schedules, and New run → Results limit.
+
+## Tools
+
+| Tool | Changes something | What it does |
+|---|---|---|
+| `describe_app` | no | How the app works, delivery modes, query rules, limits. Call first. |
+| `list_runs`, `get_run`, `chunk_queries` | no | Runs, progress, time left, failures, the run report, each chunk's exact KQL |
+| `list_datasets`, `list_worker_groups`, `list_lakehouse_engines`, `list_notification_targets`, `list_schedules`, `get_settings` | no | What exists |
+| `create_notification_target` | yes | Create a Slack, Webhook, PagerDuty, Amazon SNS or Email target for run alerts. Shared across the org; never edited or deleted by the app. Ask the user for URLs, keys and passwords |
+| `plan_run` | no (runs small count searches) | Errors, estimate, recommended chunk size, cost, approval, overlaps, possible secrets, engine sizing; returns `startRunArgs` |
+| `engine_sizing_guide` | no | Engine sizes and a recommended size |
+| `start_run` | yes | Start a run from `plan_run`'s `startRunArgs` |
+| `pause_run`, `resume_run`, `stop_run`, `retry_failed_chunks`, `retry_run`, `send_cache` | yes | Control a run |
+| `resize_run` | yes | New chunk size for unstarted chunks (pause first), or chunks at a time |
+| `create_engine` | yes (billed) | Create a Lakehouse engine of a chosen size |
+| `create_schedule`, `update_schedule`, `set_schedule_enabled` | yes | Schedules |
+| `update_settings` | yes | Defaults and limits |
+
+### Run spec (`plan_run`, `start_run`, schedules)
+
+`{ "query": "...", "earliest": "-30d", "latest": "now", "delivery": "direct", "chunk": "1h", ... }`
+
+- **query:** KQL with no time range and no `export` or `send`; the app adds those. For several datasets use `(dataset="a" or dataset="b")`. To cap events per chunk, add `| limit N`.
+- **earliest / latest:** ISO (`2026-11-01T00:00:00Z`), epoch seconds, or relative (`-30d`, `-12h`, `-90m`, `-2w`, `now`).
+- **delivery:**
+  - `search`: results stay in Search.
+  - `direct`: each chunk is sent to Stream as it finishes. Set `sendGroup` or `sendUrl`. The URL must be a Cribl HTTP Source, not Splunk HEC.
+  - `lake`: stage in Lake, verify, then deliver once (`send_cache`, or `autoSend`): to `sendGroup`/`sendUrl`, or to up to five `destinations` (see below).
+  - `export-lake` / `export-search`: write to a `dataset` you keep. Add `createDataset`; for a new Lakehouse dataset also set `engine` and `newEngineSize` to create the engine.
+- **chunk** (`15m`, `1h`, `1d`) or **targetEvents:** leave both out to use the recommendation.
+- **verifyCounts:** `true` counts the source for each chunk afterwards and compares it with what was delivered. The results are in `get_run`'s validation.
+- **Optional:** `concurrency`, `tee`, `adaptive`, `alert` (`failure`/`always`), `alertTargets` (from `list_notification_targets`; email targets need `to`; delivered within about 10 minutes), `extraFields`, `tags`, `maxResults`, `retries`, `timeoutMinutes`.
+
+## Workflows
+
+**Backfill or replay to Stream**
+1. `list_worker_groups`.
+2. `plan_run` with `delivery: "direct"` and `sendGroup`.
+3. Explain the plan: chunks, expected events and time, approval, overlaps.
+4. `start_run` with `startRunArgs`.
+5. Confirm with the user, then follow progress with `get_run`.
+
+**Exactly-once to Stream:** use `delivery: "lake"`. When `get_run` shows `waiting_to_send`, call `send_cache` (confirm).
+
+**Several destinations at once (read the source once):** use `delivery: "lake"` with `destinations`, up to five, for example `[{"kind": "stream", "group": "prod"}, {"kind": "lake", "dataset": "fw_archive", "createDataset": true}, {"kind": "search", "dataset": "fw_hot"}]`. A `search` destination is an existing Lakehouse dataset (`list_datasets`, `lakehouse: true`), or a new one with `createDataset: true` plus `engine` (an existing engine from `list_lakehouse_engines`) or a new engine id with `newEngineSize` (size it with `engine_sizing_guide`; it is billed until deleted, so say so before `start_run`). A new engine is requested when the run starts and provisions while the chunks run. After `send_cache`, `get_run` shows `cache.deliveries`, one entry per batch and destination. If some failed, the run ends `completed_with_errors` and keeps the cache; tell the user which destination failed and why, then `send_cache` again (confirm) reruns only the failed batches. Say that a failed batch may have delivered part of its events, so a Stream destination can receive those twice.
+
+**Migrate Lake or S3 data to Lakehouse**
+1. `list_datasets`; the source has `migratable: true`.
+2. `list_lakehouse_engines`.
+3. `plan_run` with `delivery: "export-search"`, `dataset`, `createDataset: true`, and either an existing `engine` or a new one with `newEngineSize`. The plan's `engineSizing` recommends a size. `engine_sizing_guide` with `ongoingGbPerDay` accounts for data that keeps arriving.
+4. `start_run`.
+
+**Summaries over months:** use `delivery: "search"`. Counts and sums add up across chunks; averages and distinct counts do not.
+
+**Too slow, or results cut off**
+1. `pause_run`.
+2. `resize_run` with a smaller `chunk`, or with `targetEvents`.
+3. `resume_run`.
+
+To change speed without pausing, use `resize_run` with `concurrency`.
+
+**Several runs at once (many sources, or a run split into parts)**
+1. `plan_run` for each. Each plan's `startAdvice` compares the searches they would run at once, including runs already going, with the Usage Group's concurrent-search limit.
+2. Follow its `recommendedStartMode`:
+   - `parallel`: everything fits, so start them now.
+   - `staggered`: start them `staggerMinutes` apart, so their first searches don't land together.
+   - `sequential`: start each after the one before (cascade).
+3. For split parts, pass `splitParts: true` with `startMode` (and `staggerMinutes`).
+4. For separate runs:
+   - Stagger: `startDelayMinutes` 0, 15, 30…
+   - Cascade: `startAfterRunId` set to the previous run's id.
+   - A set time: `startAt`.
+5. For schedules that fire at the same time, set `jitterMinutes` on each. It spreads their starts by a stable 0 to N minutes; the time range each run covers doesn't move.
+
+**Every day, yesterday's data:** use `create_schedule` with `mode: "repeat"`, `everyAmount: 1`, `everyUnit: "days"`, `lagMinutes: 15`, and a `spec` that includes `chunk`.
+
+**Why did it fail?** Use `get_run`, look at `failures` and `log`, then `retry_failed_chunks` (confirm).
+
+## With the Cribl MCP server
+
+If the Cribl MCP server is connected, use it to explore before planning: list datasets, sample events, or count with `<query> | summarize events=count()` over the range. Pass that count to `plan_run` and `start_run` as `events`, so the app does not count again. Starting and controlling runs always goes through this endpoint.
+
+## Engine sizing
+
+An engine's size is the raw data it takes in per day:
+
+| Size | Raw data per day |
+|---|---|
+| Nano (`3xsmall`) | 75 GB |
+| Micro (`2xsmall`) | 150 GB |
+| X-Small | 300 GB |
+| Small | 600 GB |
+| Medium | 1.2 TB |
+| Large | 2.4 TB |
+| X-Large | 4.8 TB |
+| 2X-Large | 9.6 TB |
+
+A backfill counts as ingest while it runs, on top of ongoing data. Loads shorter than 6 hours are averaged over 6 hours. The app recommends the smallest size that leaves 25% headroom. Engines are billed by size plus storage until deleted.

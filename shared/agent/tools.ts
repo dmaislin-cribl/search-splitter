@@ -1,0 +1,1024 @@
+// Everything the app can do, as tools an AI can call: Billy inside the app (src/components/
+// AssistantDrawer.tsx) and outside AI clients through the agent endpoint (backend/agent.ts) with
+// the skill in skills/search-splitter/SKILL.md.
+//
+// Rules:
+// - Read-only tools change nothing (plan_run runs small count searches, nothing else).
+// - Every tool that changes something returns `needs_confirmation` with plain lines saying exactly
+//   what will happen, and does it only when called again with `confirm: true`.
+// - Nothing here deletes (runs, datasets, caches, schedules) or changes Usage Groups; those stay in
+//   the app's own screens with their type-to-confirm dialogs.
+// - Runs are started and commanded through shared/commands.ts, the same path as the UI.
+//
+// The catalog is published in MCP tool shape (name, description, inputSchema, annotations).
+
+import { describeDestination, runDestinations } from '../deliver.js';
+import { NOTIFY_TYPES, pickableTargets } from '../notify.js';
+import { describeTargetForm, TARGET_TYPE_INFO, targetBody, validateTargetForm, type TargetForm } from '../notifyTargets.js';
+import type { CriblApi } from '../api.js';
+import { countChunks, isUnstarted, leafChunks, chunkLabel } from '../chunking.js';
+import { issueCommand, saveNewPartRuns, saveNewRun, type CommandDeps } from '../commands.js';
+import { approvalReasons, costPreview, fmtHours, fmtTB } from '../cost.js';
+import { checkQuery, countQuery, sizeQuery } from '../query.js';
+import { chunkQueries, runReport } from '../report.js';
+import { findOverlaps, newRunId, splitIntoParts, validateConfig } from '../runs.js';
+import { describeSchedule, newScheduleId, validateSchedule, windowFor, type RepeatUnit, type Schedule } from '../schedules.js';
+import { scanConfig } from '../secrets.js';
+import { validateRun } from '../validate.js';
+import { activeLoad, DEFAULT_STAGGER_MINUTES, MAX_STAGGER_MINUTES, searchCapacity, startAdvice, type RunStart, type StartAdvice, type StartMode } from '../stagger.js';
+import { failureGroups, runStats } from '../stats.js';
+import { deliveryTarget, needsEngine, type RunStore } from '../store.js';
+import {
+  DEFAULT_WRITE_FACTOR,
+  FULL_COUNT_MAX_SECONDS,
+  estimateFromSamples,
+  observedRate,
+  sampleWindows,
+  sizeForEvents,
+  suggestChunking,
+  type Estimate,
+  type Sample,
+} from '../suggest.js';
+import { rowLimitApplies } from '../limits.js';
+import { engineSizingGuide, recommendEngineSize } from '../engineSizing.js';
+import { ENGINE_ID } from '../query.js';
+import { ENGINE_SIZES, ENGINE_SIZE_INFO, type EngineSize } from '../types.js';
+import type { CommandType, EngineKind, Run, RunConfig, Settings } from '../types.js';
+import { configFromSpec, parseChunk, parseTime, SPEC_DELIVERIES, type RunSpec } from './spec.js';
+
+export interface ToolContext {
+  api: CriblApi;
+  store: RunStore;
+  now?: () => number;
+  user?: string;
+  /** Where the tool runs. The backend has a small per-minute call budget, so it samples less. */
+  where: 'browser' | 'backend';
+  wake?: (engine: EngineKind) => void;
+}
+
+export type ToolOutcome =
+  | { status: 'ok'; result: unknown; message?: string }
+  | { status: 'error'; error: string; details?: unknown }
+  | { status: 'needs_confirmation'; summary: string[]; proposal?: unknown; hint: string };
+
+type Json = Record<string, unknown>;
+
+export interface AgentTool {
+  name: string;
+  title: string;
+  description: string;
+  readOnly: boolean;
+  inputSchema: Json;
+  run(ctx: ToolContext, args: Json, opts: { confirm: boolean }): Promise<ToolOutcome>;
+}
+
+const ok = (result: unknown, message?: string): ToolOutcome => ({ status: 'ok', result, message });
+const fail = (error: string, details?: unknown): ToolOutcome => ({ status: 'error', error, details });
+const confirmFirst = (summary: string[], proposal?: unknown): ToolOutcome => ({
+  status: 'needs_confirmation',
+  summary,
+  proposal,
+  hint: 'Nothing has changed yet. Show these lines to the user, and call the same tool again with the same arguments and confirm: true only after they agree.',
+});
+
+const nowMs = (ctx: ToolContext) => ctx.now?.() ?? Date.now();
+const iso = (sec: number) => new Date(sec * 1000).toISOString().replace('.000Z', 'Z');
+const num = (n: number | undefined) => (n === undefined ? undefined : Math.round(n).toLocaleString('en-US'));
+const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
+
+function deps(ctx: ToolContext): CommandDeps {
+  return { api: ctx.api, store: ctx.store, now: ctx.now, user: ctx.user, wake: ctx.wake };
+}
+
+async function loadRun(ctx: ToolContext, args: Json): Promise<Run | ToolOutcome> {
+  const id = str(args.runId);
+  if (!id) return fail('Give runId. Use list_runs to find it.');
+  const run = await ctx.store.getRun(id);
+  return run ?? fail(`No run with id ${id}. Use list_runs to find it.`);
+}
+const isOutcome = (x: unknown): x is ToolOutcome => !!x && typeof x === 'object' && 'status' in x && !('v' in x);
+
+function destination(c: RunConfig): string {
+  switch (c.delivery) {
+    case 'search':
+      return 'results stay in Cribl Search';
+    case 'direct':
+      return `send to Stream ${c.send?.url ? `at ${c.send.url}` : `Worker Group ${c.send?.group ?? 'default'}`}`;
+    case 'lake':
+      return c.lake?.destinations?.length
+        ? `stage in Lake dataset ${c.lake.datasetId}, verify, then deliver to ${c.lake.destinations.map(describeDestination).join(', ')}`
+        : `stage in Lake dataset ${c.lake?.datasetId}, verify, then send once to Stream ${c.send?.url ?? `Worker Group ${c.send?.group ?? 'default'}`}`;
+    case 'export':
+      return `export to ${c.export?.kind === 'search' ? 'Lakehouse (Search)' : 'Lake'} dataset ${c.export?.datasetId}${c.export?.create ? ' (created if it does not exist)' : ''}`;
+  }
+}
+
+function configSummary(c: RunConfig) {
+  return {
+    name: c.name,
+    query: c.query,
+    earliest: iso(c.earliest),
+    latest: iso(c.latest),
+    delivery: c.delivery,
+    destination: destination(c),
+    chunk: c.chunkLabel,
+    chunks: countChunks(c.earliest, c.latest, c.chunkSeconds),
+    concurrency: c.concurrency,
+    tee: c.send?.tee ?? c.export?.tee ?? c.lake?.tee,
+    adaptive: !!c.adaptive,
+    alert: c.alert?.on ?? 'off',
+    alertTargets: c.alert?.notify?.map((t) => t.id),
+    verifyCounts: !!c.verifyCounts,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Planning (shared by plan_run and start_run)
+
+const SPEC_SCHEMA: Json = {
+  type: 'object',
+  description: 'The run. Only query and earliest are required; everything else has the same default as New run.',
+  required: ['query', 'earliest'],
+  properties: {
+    name: { type: 'string' },
+    query: { type: 'string', description: 'KQL, e.g. dataset="cribl_logs" | where level=="error". No time range, export or send: the app adds those.' },
+    earliest: { type: 'string', description: 'ISO time (2026-11-01T00:00:00Z), epoch seconds, or relative: -30d, -12h, -90m, -2w.' },
+    latest: { type: 'string', description: 'Same formats; default now.' },
+    delivery: { type: 'string', enum: SPEC_DELIVERIES, description: 'search (results stay in Search), direct (send each chunk to Stream), lake (stage in Lake, verify, then deliver to one or more destinations), export-lake, export-search (write to a dataset you keep).' },
+    chunk: { type: 'string', description: '15m, 1h, 1d, 1w. Leave out to use the recommended size.' },
+    targetEvents: { type: 'number', description: 'Size chunks for about this many events each instead.' },
+    concurrency: { type: 'number', description: 'Chunks at a time.' },
+    order: { type: 'string', enum: ['oldest', 'newest'] },
+    tee: { type: 'boolean', description: 'Keep results in Search history too (direct, lake, exports). Default true.' },
+    sendGroup: { type: 'string', description: 'direct/lake: Worker Group id (list_worker_groups).' },
+    sendUrl: { type: 'string', description: 'direct/lake: URL of a Cribl HTTP Source instead, e.g. https://10.0.0.5:10200. Not Splunk HEC. Needs the Search Admin role.' },
+    destinations: {
+      type: 'array',
+      maxItems: 5,
+      description: 'lake only: deliver the verified cache to several places at once (Stream, Lake datasets, Lakehouse datasets), reading the source only once. Replaces sendGroup/sendUrl. Each is fed in batches of chunks.',
+      items: {
+        type: 'object',
+        required: ['kind'],
+        properties: {
+          kind: { type: 'string', enum: ['stream', 'lake', 'search'] },
+          group: { type: 'string', description: 'stream: Worker Group id.' },
+          url: { type: 'string', description: 'stream: URL of a Cribl HTTP Source instead.' },
+          dataset: { type: 'string', description: 'lake/search: dataset id.' },
+          createDataset: { type: 'boolean', description: 'Create the dataset if missing. search: also give engine (an existing lakehouse engine id, list_lakehouse_engines) or a new engine id with newEngineSize; a new engine is requested when the run starts and provisions while the chunks run.' },
+          engine: { type: 'string', description: 'search + createDataset: lakehouse engine id.' },
+          newEngineSize: { type: 'string', enum: [...ENGINE_SIZES], description: 'search + createDataset: create `engine` at this size. Billed until deleted.' },
+          retentionDays: { type: 'number' },
+          lakeVersion: { type: 'string', enum: ['v1', 'v2'] },
+          tag: { type: 'boolean', description: 'Add sc_run and sc_try at the destination (default true).' },
+        },
+      },
+    },
+    dataset: { type: 'string', description: 'export-lake/export-search: dataset id.' },
+    createDataset: { type: 'boolean' },
+    retentionDays: { type: 'number' },
+    engine: { type: 'string', description: 'export-search + createDataset: lakehouse engine id.' },
+    newEngineSize: { type: 'string', description: 'Create that engine at this size (3xsmall … 2xlarge).' },
+    lakeVersion: { type: 'string', enum: ['v1', 'v2'] },
+    datasetSuffix: { type: 'boolean', description: 'Add _YYYYmmddHH to a new dataset name. Default true.' },
+    deleteCacheAfterSend: { type: 'boolean' },
+    autoSend: { type: 'boolean', description: 'lake: send without waiting for send_cache.' },
+    rowLimit: { type: 'number' },
+    maxResults: { type: 'number', description: 'set max_results_per_search for each chunk.' },
+    retries: { type: 'number' },
+    timeoutMinutes: { type: 'number' },
+    adaptive: { type: 'boolean', description: 'Split unstarted chunks that look too big. Default true.' },
+    extraFields: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, value: { type: 'string' } } } },
+    tags: { type: 'array', items: { type: 'string' }, description: 'Tags written to ss_tags; tokens {YYmmddHH} {YYYYmmdd} {run}.' },
+    alert: { type: 'string', enum: ['off', 'failure', 'always'] },
+    verifyCounts: { type: 'boolean', description: 'After the run, count what the query matches in each chunk and compare with what was delivered (exact per chunk for Lake and tagged exports). One extra count search per chunk. Lake runs check before Send.' },
+    alertTargets: {
+      type: 'array',
+      description: 'Cribl notification targets to alert (Webhook, Slack, PagerDuty, SNS, Email), from list_notification_targets. Email targets need to (comma-separated recipients). Delivered within about 10 minutes through a scheduled saved search per target. Omit for in-app only.',
+      items: { type: 'object', properties: { id: { type: 'string' }, type: { type: 'string' }, to: { type: 'string' } }, required: ['id'] },
+    },
+    timeZone: { type: 'string', enum: ['local', 'utc'] },
+  },
+};
+
+const PLAN_PROPS: Json = {
+  spec: SPEC_SCHEMA,
+  events: { type: 'number', description: 'Events over the whole range if you already counted them (skips the app\'s own count).' },
+  bytes: { type: 'number', description: 'Bytes of _raw over the range, if known.' },
+  estimate: { type: 'boolean', description: 'Count or sample events to size chunks (default true). Runs small count searches.' },
+};
+
+interface Plan {
+  spec: RunSpec;
+  advice?: StartAdvice;
+  config?: RunConfig;
+  errors: string[];
+  warnings: string[];
+  estimate?: Estimate;
+  estimateNote?: string;
+  recommendation?: string;
+  chunks: number;
+  parts?: RunConfig[];
+  cost: ReturnType<typeof costPreview>;
+  approval: string[];
+  secrets: { where: string; kind: string; sample: string }[];
+  overlaps: ReturnType<typeof findOverlaps>;
+}
+
+async function measure(ctx: ToolContext, query: string, earliest: number, latest: number): Promise<Sample> {
+  const t0 = Date.now();
+  const poll = ctx.where === 'backend' ? 3000 : 1000;
+  let rows: Record<string, unknown>[];
+  try {
+    rows = (await ctx.api.runAndWait(sizeQuery(query), earliest, latest, 1, 90_000, poll)).rows;
+  } catch {
+    // Queries without _raw can't sum its length; count only.
+    rows = (await ctx.api.runAndWait(countQuery(query), earliest, latest, 1, 90_000, poll)).rows;
+  }
+  const events = Number(rows[0]?.events ?? 0);
+  const bytes = Number(rows[0]?.bytes);
+  return { seconds: latest - earliest, events: Number.isFinite(events) ? events : 0, bytes: Number.isFinite(bytes) && bytes > 0 ? bytes : undefined, searchSeconds: (Date.now() - t0) / 1000 };
+}
+
+async function estimateRange(ctx: ToolContext, query: string, earliest: number, latest: number): Promise<{ est?: Estimate; note?: string }> {
+  const range = latest - earliest;
+  const sampled = range > FULL_COUNT_MAX_SECONDS;
+  const windows = sampled ? sampleWindows(earliest, latest, ctx.where === 'backend' ? 2 : 6) : [{ earliest, latest }];
+  const samples: Sample[] = [];
+  const errors: string[] = [];
+  for (const w of windows) {
+    try {
+      samples.push(await measure(ctx, query, w.earliest, w.latest));
+    } catch (e) {
+      errors.push(e instanceof Error ? e.message : String(e));
+    }
+  }
+  const est = samples.length ? estimateFromSamples(samples, range) : undefined;
+  if (!est) return { note: `Could not count events (${errors[0] ?? 'no result'}); sized from the time range only.` };
+  return { est, note: sampled ? `Estimated from ${samples.length} sample windows${errors.length ? `; ${errors.length} failed` : ''}.` : 'Counted over the whole range.' };
+}
+
+async function planRun(ctx: ToolContext, args: Json): Promise<Plan | ToolOutcome> {
+  const spec = args.spec as RunSpec | undefined;
+  if (!spec || typeof spec !== 'object' || typeof spec.query !== 'string') return fail('Give spec with at least query and earliest.');
+  const settings = await ctx.store.settings();
+  const nowSec = Math.floor(nowMs(ctx) / 1000);
+  const earliest = parseTime(spec.earliest, nowSec);
+  const latest = parseTime(spec.latest ?? 'now', nowSec);
+  const delivery = spec.delivery ?? 'search';
+
+  let est: Estimate | undefined;
+  let estimateNote: string | undefined;
+  const queryErrors = checkQuery(spec.query, delivery === 'export-lake' || delivery === 'export-search' ? 'export' : delivery === 'direct' || delivery === 'lake' ? delivery : 'search').filter((i) => i.level === 'error');
+  if (earliest !== undefined && latest !== undefined && latest > earliest && !queryErrors.length) {
+    const range = latest - earliest;
+    if (typeof args.events === 'number' && args.events >= 0) {
+      est = { rate: args.events / range, events: args.events, bytes: typeof args.bytes === 'number' ? args.bytes : undefined, peak: 1, coverage: 1 };
+      estimateNote = 'Using the event count you gave.';
+    } else if (args.estimate !== false && (!spec.chunk || ctx.where === 'browser')) {
+      ({ est, note: estimateNote } = await estimateRange(ctx, spec.query, earliest, latest));
+    }
+  }
+
+  const writes = delivery !== 'search';
+  const exportKind = delivery === 'export-lake' ? 'lake' : delivery === 'export-search' ? 'search' : undefined;
+  let recommendation: string | undefined;
+  let size = parseChunk(spec.chunk);
+  if (!size && earliest !== undefined && latest !== undefined && latest > earliest) {
+    if (spec.targetEvents && est) {
+      const fit = sizeForEvents(spec.targetEvents, est.rate, latest - earliest, est.peak);
+      if (fit) {
+        size = fit;
+        recommendation = `${fit.chunks} chunks of ${chunkLabel(fit.amount, fit.unit)}, about ${num(fit.perChunk)} events each.`;
+      }
+    }
+    if (!size) {
+      const rec = suggestChunking({
+        earliest,
+        latest,
+        rowLimit: spec.rowLimit ?? settings.defaultRowLimit,
+        maxChunks: settings.maxChunks,
+        maxConcurrency: settings.maxConcurrency,
+        estimatedEvents: est?.events,
+        rowBound: rowLimitApplies({ delivery: exportKind ? 'export' : delivery === 'direct' || delivery === 'lake' ? delivery : 'search', export: exportKind ? { kind: exportKind, datasetId: '', tag: false, tee: spec.tee ?? true } : undefined }),
+        peakFactor: est?.peak,
+        searchCost: est?.cost,
+        writeFactor: writes ? DEFAULT_WRITE_FACTOR : 1,
+        timeoutSeconds: (spec.timeoutMinutes ?? settings.jobTimeoutMinutes) * 60,
+      });
+      if (rec) {
+        size = rec;
+        recommendation = rec.reason;
+      }
+    }
+  }
+
+  const runId = newRunId(nowMs(ctx));
+  const built = configFromSpec(spec, settings, { runId, nowSec, size });
+  const config = built.config;
+  const errors = [...built.errors];
+  const warnings: string[] = [];
+  let chunks = 0;
+  let parts: RunConfig[] | undefined;
+  let secrets: Plan['secrets'] = [];
+  let overlaps: Plan['overlaps'] = [];
+  let advice: StartAdvice | undefined;
+  if (config) {
+    errors.push(...validateConfig(config, settings));
+    for (const i of checkQuery(config.query, config.delivery)) if (i.level !== 'error') warnings.push(i.message);
+    chunks = countChunks(config.earliest, config.latest, config.chunkSeconds);
+    if (chunks > settings.maxChunks) parts = splitIntoParts(config, settings.maxChunks);
+    secrets = scanConfig(config).map((f) => ({ where: f.where, kind: f.kind, sample: f.sample }));
+    const summaries = await ctx.store.summaries();
+    overlaps = findOverlaps(config, summaries, deliveryTarget(config));
+    advice = startAdvice({
+      runs: parts?.length ?? 1,
+      concurrency: config.concurrency,
+      active: activeLoad(summaries, nowMs(ctx)),
+      limit: await searchCapacity(ctx.api, ctx.user),
+      settingsMax: settings.maxConcurrency,
+    });
+  }
+  const cost = costPreview(config ?? { earliest: earliest ?? 0, latest: latest ?? 0 }, {
+    events: est?.events,
+    bytes: est?.bytes,
+    searchCost: est?.cost,
+    writeFactor: writes ? DEFAULT_WRITE_FACTOR : 1,
+    chunks,
+  });
+  return { spec: { ...spec, chunk: spec.chunk ?? (size ? compactChunk(size.seconds) : undefined) }, config, errors, warnings, estimate: est, estimateNote, recommendation, chunks, parts, cost, approval: approvalReasons(cost, settings), secrets, overlaps, advice };
+}
+
+function compactChunk(sec: number): string {
+  if (sec % 86_400 === 0) return `${sec / 86_400}d`;
+  if (sec % 3600 === 0) return `${sec / 3600}h`;
+  return `${Math.round(sec / 60)}m`;
+}
+
+function costLine(p: Plan): string | undefined {
+  const bits = [
+    p.cost.events !== undefined ? `about ${num(p.cost.events)} events` : undefined,
+    p.cost.bytes !== undefined ? `${fmtTB(p.cost.bytes)} read` : undefined,
+    p.cost.searchSeconds !== undefined ? `${fmtHours(p.cost.searchSeconds)} of searching in total` : undefined,
+  ].filter(Boolean);
+  return bits.length ? bits.join(', ') : undefined;
+}
+
+function planResult(p: Plan) {
+  return {
+    run: p.config ? configSummary(p.config) : undefined,
+    errors: p.errors,
+    warnings: p.warnings,
+    estimate: p.estimate ? { events: Math.round(p.estimate.events), bytes: p.estimate.bytes, busiestVsAverage: Number(p.estimate.peak.toFixed(2)), note: p.estimateNote } : { note: p.estimateNote ?? 'No estimate.' },
+    recommendation: p.recommendation,
+    expected: costLine(p),
+    needsApproval: p.approval,
+    splitInto: p.parts ? `${p.parts.length} runs (the limit is ${p.parts[0] ? countChunks(p.parts[0].earliest, p.parts[0].latest, p.parts[0].chunkSeconds) : 0} chunks per run); pass splitParts: true to start_run, with startMode` : undefined,
+    startAdvice: p.advice ? { recommendedStartMode: p.advice.mode, staggerMinutes: p.advice.staggerMinutes, searchesAtOnce: p.advice.peak, capacity: p.advice.capacity, capacityFrom: p.advice.capacityFrom, why: p.advice.lines } : undefined,
+    possibleSecrets: p.secrets,
+    overlaps: p.overlaps.map((o) => ({ runId: o.id, name: o.name, status: o.status, from: iso(o.earliest), to: iso(o.latest), sameQuery: o.sameQuery })),
+    engineSizing: p.config?.delivery === 'export' && p.config.export?.kind === 'search' ? recommendEngineSize({ runBytes: p.cost.bytes, runSeconds: p.cost.totalSeconds, rangeSeconds: p.config.latest - p.config.earliest }) : undefined,
+    startRunArgs: { spec: p.spec, events: p.estimate ? Math.round(p.estimate.events) : undefined, bytes: p.estimate?.bytes },
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Run commands
+
+interface CommandToolDef {
+  name: string;
+  title: string;
+  type: CommandType;
+  description: string;
+  allowed: (run: Run) => string | undefined;
+  line: (run: Run) => string;
+}
+
+const COMMAND_TOOLS: CommandToolDef[] = [
+  {
+    name: 'pause_run',
+    title: 'Pause a run',
+    type: 'pause',
+    description: 'Pause a running run: no new chunks start, running chunks finish. resume_run carries on; resize_run can change the chunk size while paused.',
+    allowed: (r) => (r.status === 'running' ? undefined : `The run is ${r.status}; only running runs can be paused.`),
+    line: (r) => `Pause "${r.config.name}". Running chunks finish; no new chunks start until you resume.`,
+  },
+  {
+    name: 'resume_run',
+    title: 'Resume a paused run',
+    type: 'resume',
+    description: 'Resume a paused run where it left off.',
+    allowed: (r) => (r.status === 'paused' ? undefined : `The run is ${r.status}, not paused.`),
+    line: (r) => `Resume "${r.config.name}" where it left off.`,
+  },
+  {
+    name: 'stop_run',
+    title: 'Stop a run',
+    type: 'stop',
+    description: 'Stop a run: cancels running chunk searches and starts no more. Finished chunks keep what they delivered. Cannot be undone, but retry_run can start the unfinished chunks again.',
+    allowed: (r) => (r.status === 'running' || r.status === 'paused' || r.status === 'waiting_to_send' ? undefined : `The run is already ${r.status}.`),
+    line: (r) => `Stop "${r.config.name}": cancel its running searches and start no more chunks. Finished chunks are kept.`,
+  },
+  {
+    name: 'retry_failed_chunks',
+    title: 'Retry failed chunks',
+    type: 'retryFailed',
+    description: 'Retry only the chunks that failed. Safe while the run is going.',
+    allowed: (r) => (leafChunks(r.chunks).some((c) => c.status === 'failed') ? undefined : 'No chunks have failed.'),
+    line: (r) => `Retry the ${leafChunks(r.chunks).filter((c) => c.status === 'failed').length} failed chunks of "${r.config.name}".`,
+  },
+  {
+    name: 'retry_run',
+    title: 'Retry a stopped or failed run',
+    type: 'retry',
+    description: 'For a finished, failed or stopped run: start every unfinished chunk (failed, canceled, never started) again.',
+    allowed: (r) => (needsEngine(r) ? 'The run is still going; use retry_failed_chunks instead.' : leafChunks(r.chunks).some((c) => c.status !== 'completed') || (r.cache && r.cache.verify !== 'completed' && r.cache.verify !== 'skipped') ? undefined : 'Every chunk already completed.'),
+    line: (r) => `Start the unfinished chunks of "${r.config.name}" again (${leafChunks(r.chunks).filter((c) => c.status !== 'completed').length} chunks).${r.config.delivery === 'direct' || r.config.delivery === 'export' ? ' Chunks that failed part way may deliver some events twice.' : ''}`,
+  },
+  {
+    name: 'send_cache',
+    title: 'Send or deliver a verified Lake cache',
+    type: 'send',
+    description: 'Lake-cache runs: send the verified cache to Stream once, or deliver it to every destination of a run with several. Only when the run is waiting_to_send, or after a delivery failed (then only the failed batches run again).',
+    allowed: (r) => (r.config.delivery !== 'lake' ? 'Only Lake-cache runs have a cache to send.' : r.status !== 'waiting_to_send' && !(r.cache?.send === 'failed' && r.cache.verify === 'completed') ? `The run is ${r.status}; the cache must be complete and verified first.` : r.cache?.send === 'running' || (r.cache?.sendRequested && r.cache.send !== 'failed') ? 'A send is already under way.' : undefined),
+    line: (r) => {
+      const failed = r.cache?.deliveries?.filter((b) => b.status === 'failed').length ?? 0;
+      if (r.config.lake?.destinations?.length) {
+        return failed
+          ? `Deliver the ${failed} failed ${failed === 1 ? 'batch' : 'batches'} of "${r.config.name}" again. Batches that finished are not repeated; a failed batch may have delivered part of its events.`
+          : `Deliver the cache of "${r.config.name}" (${num(r.cache?.verifyCount) ?? 'verified'} events) to ${runDestinations(r.config).map(describeDestination).join(', ')}.`;
+      }
+      return `Send the cache of "${r.config.name}" (${num(r.cache?.verifyCount) ?? 'verified'} events) to Stream ${r.config.send?.url ?? `Worker Group ${r.config.send?.group ?? 'default'}`} once.`;
+    },
+  },
+];
+
+function commandTool(d: CommandToolDef): AgentTool {
+  return {
+    name: d.name,
+    title: d.title,
+    description: d.description,
+    readOnly: false,
+    inputSchema: { type: 'object', required: ['runId'], properties: { runId: { type: 'string' } } },
+    async run(ctx, args, { confirm }) {
+      const run = await loadRun(ctx, args);
+      if (isOutcome(run)) return run;
+      const why = d.allowed(run);
+      if (why) return fail(why);
+      if (!confirm) return confirmFirst([d.line(run)], { runId: run.id });
+      const next = await issueCommand(deps(ctx), run, d.type);
+      return ok({ runId: run.id, applied: next ? 'now' : 'queued', status: next?.status }, next ? `Done. "${run.config.name}" is now ${next.status}.` : `Sent to the engine; it applies on its next pass (within a minute).`);
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Settings an AI may change (everything except the export operator and engine choice)
+
+const SETTINGS_RANGES: Partial<Record<keyof Settings, [number, number]>> = {
+  defaultConcurrency: [1, 20],
+  maxConcurrency: [1, 20],
+  retries: [0, 10],
+  jobTimeoutMinutes: [1, 1440],
+  defaultRowLimit: [0, 10_000_000],
+  maxChunks: [1, 5000],
+  keepRuns: [1, 10_000],
+  cacheRetentionDays: [1, 365],
+  backendPollSeconds: [5, 50],
+  approvalBytes: [0, 1e17],
+  approvalSearchHours: [0, 100_000],
+};
+const SETTINGS_TEXT: (keyof Settings)[] = ['lakeId', 'sendGroup', 'defaultTimeZone'];
+
+// ---------------------------------------------------------------------------------------------
+// Schedules
+
+const SCHEDULE_PROPS: Json = {
+  name: { type: 'string' },
+  spec: { ...SPEC_SCHEMA, description: 'The run to start. For repeat schedules the time range is replaced each time; give earliest as e.g. -1d and a chunk size.' },
+  mode: { type: 'string', enum: ['once', 'repeat'] },
+  startAt: { type: 'string', description: 'When it (first) starts: ISO time or relative (+ not supported; use ISO). Default: the next whole hour.' },
+  everyAmount: { type: 'number', description: 'repeat: every N units.' },
+  everyUnit: { type: 'string', enum: ['hours', 'days', 'weeks'] },
+  lagMinutes: { type: 'number', description: 'repeat: start this long after each period ends, for late data. Default 15.' },
+  jitterMinutes: { type: 'number', description: 'Spread each start by a stable 0 to N minutes so schedules due at the same time don\'t all launch together. The time range is unchanged. 0 = off.' },
+};
+
+function nextHour(nowSec: number): number {
+  return Math.ceil((nowSec + 60) / 3600) * 3600;
+}
+
+function scheduleView(s: Schedule) {
+  return {
+    id: s.id,
+    name: s.name,
+    enabled: s.enabled,
+    how: describeSchedule(s),
+    next: s.nextAt ? iso(s.nextAt) : undefined,
+    last: s.lastAt ? iso(s.lastAt) : undefined,
+    lastRunId: s.lastRunId,
+    lastError: s.lastError,
+    query: s.config.query,
+    delivery: s.config.delivery,
+    destination: destination(s.config),
+    chunk: s.config.chunkLabel,
+  };
+}
+
+async function buildSchedule(ctx: ToolContext, args: Json, existing?: Schedule): Promise<Schedule | ToolOutcome> {
+  const settings = await ctx.store.settings();
+  const nowSec = Math.floor(nowMs(ctx) / 1000);
+  const mode = (str(args.mode) ?? existing?.mode ?? 'once') as Schedule['mode'];
+  let config = existing?.config;
+  if (args.spec) {
+    const spec = args.spec as RunSpec;
+    if (!spec.chunk) return fail('Give spec.chunk (for example 1h) for a schedule.');
+    const built = configFromSpec({ ...spec, earliest: spec.earliest ?? '-1d' }, settings, { runId: newRunId(nowMs(ctx)), nowSec });
+    if (!built.config) return fail(built.errors.join(' '));
+    config = built.config;
+  }
+  if (!config) return fail('Give spec, the run to start.');
+  const startAt = args.startAt !== undefined ? parseTime(args.startAt as string, nowSec) : existing?.nextAt ?? existing?.startAt ?? nextHour(nowSec);
+  if (startAt === undefined) return fail(`Can't read startAt "${String(args.startAt)}".`);
+  const every =
+    mode === 'repeat'
+      ? { amount: typeof args.everyAmount === 'number' ? Math.round(args.everyAmount) : existing?.every?.amount ?? 1, unit: (str(args.everyUnit) ?? existing?.every?.unit ?? 'days') as RepeatUnit }
+      : undefined;
+  const lagSeconds = mode === 'repeat' ? (typeof args.lagMinutes === 'number' ? Math.max(0, args.lagMinutes) * 60 : existing?.lagSeconds ?? 900) : undefined;
+  const now = nowMs(ctx);
+  const name = (str(args.name) ?? existing?.name ?? config.name).trim();
+  const jitterMinutes = typeof args.jitterMinutes === 'number' ? (args.jitterMinutes > 0 ? Math.round(args.jitterMinutes) : undefined) : existing?.jitterMinutes;
+  const draft: Schedule = existing
+    ? { ...existing, name, mode, config, every, lagSeconds, jitterMinutes, startAt: existing.lastAt ? existing.startAt : startAt, nextAt: startAt, enabled: existing.enabled || !!existing.lastError, lastError: undefined, updatedAt: now }
+    : { id: newScheduleId(now), name, enabled: true, mode, config, startAt, nextAt: startAt, every, lagSeconds, jitterMinutes, runIds: [], createdAt: now, createdBy: ctx.user, updatedAt: now };
+  const problems = validateSchedule(draft, settings, nowSec);
+  if (problems.length) return fail(problems.join(' '));
+  return draft;
+}
+
+function scheduleLines(s: Schedule, verb: string): string[] {
+  const first = windowFor(s, s.nextAt ?? s.startAt);
+  return [
+    `${verb} schedule "${s.name}": ${describeSchedule(s)}.`,
+    `Next start ${iso(s.nextAt ?? s.startAt)}, covering ${iso(first.earliest)} to ${iso(first.latest)}.`,
+    `Each run: ${s.config.query} → ${destination(s.config)}, chunks of ${s.config.chunkLabel}, ${s.config.concurrency} at a time.`,
+  ];
+}
+
+// ---------------------------------------------------------------------------------------------
+// The catalog
+
+export const AGENT_TOOLS: AgentTool[] = [
+  {
+    name: 'describe_app',
+    title: 'What Search Splitter does',
+    description: 'How the app works, the delivery modes, the rules for queries, and what the AI can and cannot do. Call this first.',
+    readOnly: true,
+    inputSchema: { type: 'object', properties: {} },
+    async run(ctx) {
+      const s = await ctx.store.settings();
+      return ok({
+        app: 'Search Splitter runs one Cribl Search KQL query over a long time range as many back-to-back chunks (one search per chunk, a few at a time, with retries), on Cribl\'s side, so it keeps going with no browser open.',
+        deliveries: {
+          search: 'Results stay in Cribl Search; nothing is sent. Summaries and investigations.',
+          direct: 'Each chunk sends to a Stream Worker Group (or a Cribl HTTP Source URL) as it finishes. Backfills and replays. A chunk retried after a partial failure can send some events twice.',
+          lake: 'Each chunk is staged in a temporary Cribl Lake dataset and the totals are checked; then the cache is delivered (send_cache, or autoSend) to sendGroup/sendUrl, or to up to five `destinations` at once (Stream, Lake datasets, Lakehouse datasets, new or existing), in batches, reading the source only once. No duplicates unless a delivery batch fails part-way. Cribl.Cloud only.',
+          'export-lake': 'Each chunk writes to a Cribl Lake dataset you keep. Every event is written regardless of the results limit.',
+          'export-search': 'Each chunk writes to a Lakehouse (Search) dataset. Migrating Lake or S3 data into Lakehouse.',
+        },
+        queryRules: [
+          'No time range in the query; each chunk supplies its own.',
+          'No export or send; the app adds them.',
+          'Several datasets: (dataset="a" or dataset="b").',
+          'Each chunk summarizes separately: counts and sums add up across chunks, averages and distinct counts do not.',
+          'To cap events per chunk, add | limit N to the query.',
+        ],
+        workflow: 'plan_run first (errors, estimate, recommended chunk size, approval needs, overlaps), show the plan, then start_run with plan_run\'s startRunArgs. Every change returns needs_confirmation first; repeat the call with confirm: true only after the user agrees.',
+        limits: { maxChunksPerRun: s.maxChunks, maxConcurrency: s.maxConcurrency, approvalAboveTB: s.approvalBytes / 1e12 || 'off', approvalAboveSearchHours: s.approvalSearchHours || 'off' },
+        startingManyRuns: 'Several runs at once (split parts, or a batch the user asks for) can overload Cribl Search. plan_run\'s startAdvice compares the searches they would run at once with the Usage Group\'s concurrent-search limit and recommends a startMode: sequential (back to back, cascade), staggered (starts staggerMinutes apart) or parallel (all at once, when it fits). For a batch of separate runs use startAfterRunId to cascade or startDelayMinutes to stagger. For schedules due at the same time, set jitterMinutes. The engine also slows down on its own when Cribl throttles.',
+        notAvailableToAI: 'Deleting runs, datasets, caches or schedules, changing Usage Group results limits, and moving runs between engines. Point the user to Runs, Datasets, Schedules or New run → Results limit in the app.',
+        tools: AGENT_TOOLS.map((t) => `${t.name}${t.readOnly ? '' : ' (asks to confirm)'}: ${t.title}`),
+      });
+    },
+  },
+  {
+    name: 'list_runs',
+    title: 'List runs',
+    description: 'Runs, newest first, with status and progress.',
+    readOnly: true,
+    inputSchema: { type: 'object', properties: { status: { type: 'string', description: 'Only runs with this status (running, paused, waiting_to_send, completed, completed_with_errors, failed, canceled).' }, limit: { type: 'number', description: 'Default 25.' } } },
+    async run(ctx, args) {
+      const all = (await ctx.store.summaries()).sort((a, b) => b.updatedAt - a.updatedAt);
+      const want = str(args.status);
+      const rows = all.filter((s) => !want || s.status === want).slice(0, typeof args.limit === 'number' ? args.limit : 25);
+      return ok(rows.map((s) => ({ runId: s.id, name: s.name, status: s.status, delivery: s.delivery, target: s.target, from: iso(s.earliest), to: iso(s.latest), chunks: `${s.done}/${s.total} done${s.failed ? `, ${s.failed} failed` : ''}`, events: s.events, part: s.part ? `${s.part.n} of ${s.part.of}` : undefined, updated: new Date(s.updatedAt).toISOString() })));
+    },
+  },
+  {
+    name: 'get_run',
+    title: 'Run details and progress',
+    description: 'One run: status, progress, estimated time left, failures grouped by cause, the latest log lines. report: true adds the full Markdown run report.',
+    readOnly: true,
+    inputSchema: { type: 'object', required: ['runId'], properties: { runId: { type: 'string' }, report: { type: 'boolean' } } },
+    async run(ctx, args) {
+      const run = await loadRun(ctx, args);
+      if (isOutcome(run)) return run;
+      const now = nowMs(ctx);
+      const st = runStats(run, now);
+      const mins = (ms?: number) => (ms === undefined ? undefined : `${Math.round(ms / 60_000)} min`);
+      return ok({
+        runId: run.id,
+        status: run.status,
+        settings: configSummary(run.config),
+        progress: { done: st.completed, running: st.running, pending: st.pending, failed: st.failed, canceled: st.canceled, total: st.total, percent: Math.round(st.fraction * 100), events: st.events },
+        time: { elapsed: mins(st.elapsedMs), left: mins(st.etaMs), total: mins(st.totalMs) },
+        cache: run.cache ? { verify: run.cache.verify, send: run.cache.send, events: run.cache.verifyCount, error: run.cache.error } : undefined,
+        failures: failureGroups(run).map((g) => ({ reason: g.reason, chunks: g.chunks.length })),
+        validation: validateRun(run).map((c) => ({ check: c.label, state: c.state, detail: c.detail })),
+        countCheck: run.countCheck ? { state: run.countCheck.state, mismatchedChunks: run.countCheck.mismatched, missing: run.countCheck.missing, extra: run.countCheck.extra } : undefined,
+        startsAt: run.startAt && run.startAt > now ? new Date(run.startAt).toISOString() : undefined,
+        throttled: run.throttle ? `Launching at most ${run.throttle.limit} at a time after Cribl throttled searches.` : undefined,
+        log: run.log.slice(-10).map((l) => `${new Date(l.at).toISOString()} ${l.level}: ${l.message}`),
+        report: args.report ? runReport(run, now) : undefined,
+      });
+    },
+  },
+  {
+    name: 'chunk_queries',
+    title: 'The exact query each chunk runs',
+    description: 'The KQL and time window of each chunk of a run, to rerun one by hand.',
+    readOnly: true,
+    inputSchema: { type: 'object', required: ['runId'], properties: { runId: { type: 'string' }, limit: { type: 'number', description: 'Default 20.' } } },
+    async run(ctx, args) {
+      const run = await loadRun(ctx, args);
+      if (isOutcome(run)) return run;
+      const qs = chunkQueries(run.config, run.id, leafChunks(run.chunks), typeof args.limit === 'number' ? args.limit : 20);
+      return ok(qs.map((q) => ({ chunk: q.id, earliest: iso(q.earliest), latest: iso(q.latest), query: q.query })));
+    },
+  },
+  {
+    name: 'list_datasets',
+    title: 'List Search datasets',
+    description: 'Cribl Search datasets, with which are Lakehouse (export-search targets) and which are Lake/S3 (can be migrated to Lakehouse).',
+    readOnly: true,
+    inputSchema: { type: 'object', properties: {} },
+    async run(ctx) {
+      const ds = await ctx.api.searchDatasets();
+      return ok(ds.map((d) => ({ id: d.id, type: d.type, provider: d.provider, lakehouse: d.lakehouse, migratable: d.migratable, description: d.description })));
+    },
+  },
+  {
+    name: 'list_worker_groups',
+    title: 'List Stream Worker Groups',
+    description: 'Worker Groups a run can send to (direct and lake deliveries).',
+    readOnly: true,
+    inputSchema: { type: 'object', properties: {} },
+    async run(ctx) {
+      return ok(await ctx.api.workerGroups());
+    },
+  },
+  {
+    name: 'list_notification_targets',
+    title: 'List Cribl notification targets',
+    description: 'Notification targets a run alert can go to (Webhook, Slack, PagerDuty, Amazon SNS, Email): pass them as spec.alertTargets. Email targets also need to.',
+    readOnly: true,
+    inputSchema: { type: 'object', properties: {} },
+    async run(ctx) {
+      return ok(pickableTargets(await ctx.api.notificationTargets()).map((t) => ({ ...t, typeLabel: NOTIFY_TYPES[t.type] })));
+    },
+  },
+  {
+    name: 'list_lakehouse_engines',
+    title: 'List Lakehouse engines',
+    description: 'Lakehouse engines a new export-search dataset can be created on.',
+    readOnly: true,
+    inputSchema: { type: 'object', properties: {} },
+    async run(ctx) {
+      return ok(await ctx.api.listEngines());
+    },
+  },
+  {
+    name: 'list_schedules',
+    title: 'List schedules',
+    description: 'Scheduled runs: when they start next and what they run.',
+    readOnly: true,
+    inputSchema: { type: 'object', properties: {} },
+    async run(ctx) {
+      return ok((await ctx.store.schedules()).map(scheduleView));
+    },
+  },
+  {
+    name: 'get_settings',
+    title: 'App settings',
+    description: 'Defaults and limits new runs use.',
+    readOnly: true,
+    inputSchema: { type: 'object', properties: {} },
+    async run(ctx) {
+      return ok(await ctx.store.settings());
+    },
+  },
+  {
+    name: 'plan_run',
+    title: 'Plan a run (no changes)',
+    description: 'Check a run before starting it: problems, warnings, an event estimate (counts or samples the range with small searches), the recommended chunk size, expected cost, whether it needs approval, possible secrets and earlier runs that delivered the same range. Returns startRunArgs for start_run.',
+    readOnly: true,
+    inputSchema: { type: 'object', required: ['spec'], properties: PLAN_PROPS },
+    async run(ctx, args) {
+      const p = await planRun(ctx, args);
+      if (isOutcome(p)) return p;
+      return ok(planResult(p), p.errors.length ? 'The run has problems to fix before it can start.' : 'Ready to start with start_run.');
+    },
+  },
+  {
+    name: 'start_run',
+    title: 'Start a run',
+    description: 'Start a run on Cribl. Pass plan_run\'s startRunArgs. Asks to confirm first. Needs approve: true when the plan said it needs approval, acknowledgeOverlap: true when earlier runs delivered the same range, acknowledgeSecrets: true for possible secrets, and splitParts: true when it needs more chunks than one run allows.',
+    readOnly: false,
+    inputSchema: {
+      type: 'object',
+      required: ['spec'],
+      properties: {
+        ...PLAN_PROPS,
+        splitParts: { type: 'boolean' },
+        startMode: { type: 'string', enum: ['sequential', 'staggered', 'parallel'], description: 'Split parts only: back to back (default), staggered starts, or all at once. plan_run\'s startAdvice recommends one.' },
+        staggerMinutes: { type: 'number', description: `startMode staggered: minutes between starts (default ${DEFAULT_STAGGER_MINUTES}).` },
+        startDelayMinutes: { type: 'number', description: 'Start this run this many minutes from now.' },
+        startAt: { type: 'string', description: 'Start this run at this time (ISO or epoch seconds).' },
+        startAfterRunId: { type: 'string', description: 'Start once this other run has finished (cascade).' },
+        approve: { type: 'boolean', description: 'The user approved the cost.' },
+        acknowledgeOverlap: { type: 'boolean' },
+        acknowledgeSecrets: { type: 'boolean' },
+      },
+    },
+    async run(ctx, args, { confirm }) {
+      const p = await planRun(ctx, args);
+      if (isOutcome(p)) return p;
+      const blocking = args.splitParts ? p.errors.filter((e) => !/chunks\. The limit is/.test(e)) : p.errors;
+      if (blocking.length || !p.config) return fail('The run cannot start yet.', { errors: blocking.length ? blocking : ['Could not build the run.'] });
+      if (p.parts && !args.splitParts) return fail(`This needs ${p.chunks.toLocaleString()} chunks, more than one run allows. Use a larger chunk, a shorter range, or splitParts: true to start ${p.parts.length} runs back to back.`);
+      if (p.overlaps.length && !args.acknowledgeOverlap)
+        return fail('Earlier runs already delivered this time range to the same destination. Tell the user; pass acknowledgeOverlap: true only if they want it delivered again.', { overlaps: planResult(p).overlaps });
+      if (p.secrets.length && !args.acknowledgeSecrets)
+        return fail('The run settings may contain secrets or personal data (extra fields, tags or URLs). Tell the user; pass acknowledgeSecrets: true only if they confirm it is fine.', { possibleSecrets: p.secrets });
+      const c = p.config;
+      const mode = (str(args.startMode) ?? 'sequential') as StartMode;
+      if (!['sequential', 'staggered', 'parallel'].includes(mode)) return fail('startMode is sequential, staggered or parallel.');
+      const stagger = typeof args.staggerMinutes === 'number' ? Math.min(MAX_STAGGER_MINUTES, Math.max(1, Math.round(args.staggerMinutes))) : DEFAULT_STAGGER_MINUTES;
+      const nowSec = Math.floor(nowMs(ctx) / 1000);
+      const atSec = args.startAt !== undefined ? parseTime(args.startAt as string, nowSec) : undefined;
+      if (args.startAt !== undefined && atSec === undefined) return fail(`Can't read startAt "${String(args.startAt)}".`);
+      const afterId = str(args.startAfterRunId);
+      if (afterId && !(await ctx.store.getRun(afterId))) return fail(`No run ${afterId}.`);
+      const start: RunStart | undefined =
+        atSec !== undefined || typeof args.startDelayMinutes === 'number' || afterId
+          ? { at: atSec !== undefined ? atSec * 1000 : undefined, delayMinutes: typeof args.startDelayMinutes === 'number' ? Math.max(0, args.startDelayMinutes) : undefined, afterRunId: afterId }
+          : undefined;
+      const how = { sequential: 'back to back', staggered: `staggered ${stagger} minutes apart`, parallel: 'all at once' }[mode];
+      const when = start
+        ? [start.at ? `at ${iso(Math.floor(start.at / 1000))}` : start.delayMinutes ? `in ${start.delayMinutes} minutes` : '', start.afterRunId ? `after run ${start.afterRunId} finishes` : ''].filter(Boolean).join(', ')
+        : '';
+      const lines = [
+        p.parts ? `Start ${p.parts.length} runs ${how} named "${c.name}" (parts 1 to ${p.parts.length}).` : `Start the run "${c.name}"${when ? ` ${when}` : ''}.`,
+        `Query: ${c.query}`,
+        `Range: ${iso(c.earliest)} to ${iso(c.latest)}, ${p.chunks.toLocaleString()} chunks of ${c.chunkLabel}, ${c.concurrency} at a time.`,
+        `Delivery: ${destination(c)}.`,
+        ...(costLine(p) ? [`Expected: ${costLine(p)}.`] : []),
+        ...(p.approval.length ? [`Needs approval: ${p.approval.join(' ')}`] : []),
+        ...(p.overlaps.length ? [`Delivers again a range ${p.overlaps.length} earlier run(s) already delivered.`] : []),
+        ...(p.advice && p.advice.peak > p.advice.capacity && (!p.parts || mode === 'parallel') && !start ? [`Note: ${p.advice.lines[p.advice.lines.length - 1]}`] : []),
+      ];
+      if (!confirm) return confirmFirst(lines, { startRunArgs: { ...args, spec: p.spec } });
+      if (p.approval.length && !args.approve) return fail('This run needs approval. Ask the user to approve the cost, then call again with approve: true and confirm: true.', { needsApproval: p.approval });
+      const extras = {
+        estimate: { totalSeconds: p.cost.totalSeconds, events: p.cost.events, bytes: p.cost.bytes, searchSeconds: p.cost.searchSeconds },
+        approval: p.approval.length ? { by: ctx.user, at: nowMs(ctx), reasons: p.approval } : undefined,
+        start,
+        partsMode: mode,
+        staggerMinutes: stagger,
+      };
+      if (p.parts) {
+        const runs = await saveNewPartRuns(deps(ctx), p.parts, 'backend', extras);
+        return ok({ runIds: runs.map((r) => r.id), startMode: mode }, `${runs.length} runs created, ${how}; the first starts within a minute.`);
+      }
+      const run = await saveNewRun(deps(ctx), c, 'backend', newRunId(nowMs(ctx)), extras);
+      return ok({ runId: run.id, name: c.name }, 'Started on Cribl. It keeps going with no browser open; use get_run to follow it.');
+    },
+  },
+  {
+    name: 'engine_sizing_guide',
+    title: 'Lakehouse engine sizing guide',
+    description: 'The Lakehouse engine sizes (raw data a day each takes in) and a recommended size. Give ongoingGbPerDay (new data a day), and/or runBytes with runSeconds or rangeSeconds for a backfill or migration (plan_run gives these).',
+    readOnly: true,
+    inputSchema: { type: 'object', properties: { ongoingGbPerDay: { type: 'number' }, runBytes: { type: 'number' }, runSeconds: { type: 'number' }, rangeSeconds: { type: 'number' } } },
+    async run(_ctx, args) {
+      const n = (k: string) => (typeof args[k] === 'number' ? (args[k] as number) : undefined);
+      return ok({
+        sizes: engineSizingGuide(),
+        recommendation: recommendEngineSize({ ongoingGbPerDay: n('ongoingGbPerDay'), runBytes: n('runBytes'), runSeconds: n('runSeconds'), rangeSeconds: n('rangeSeconds') }),
+        notes: [
+          'Size is the raw data the engine takes in a day; a backfill or migration counts as ingest while it runs, on top of ongoing data.',
+          '25% headroom is kept for bursts and for searching while data arrives.',
+          'Engines are billed by size, plus storage, until deleted. They can be resized later in Cribl Search.',
+        ],
+      });
+    },
+  },
+  {
+    name: 'create_engine',
+    title: 'Create a Lakehouse engine',
+    description: `Create a Lakehouse engine of a chosen size (${ENGINE_SIZES.join(', ')}). Billed by size until deleted in Cribl Search; provisioning takes a few minutes. Use engine_sizing_guide to pick the size. To create one only for a migration run, start_run with spec.createDataset, spec.engine and spec.newEngineSize instead.`,
+    readOnly: false,
+    inputSchema: { type: 'object', required: ['engineId', 'size'], properties: { engineId: { type: 'string', description: 'Starts with a letter; letters, digits, underscores. Not main.' }, size: { type: 'string', enum: [...ENGINE_SIZES] }, description: { type: 'string' } } },
+    async run(ctx, args, { confirm }) {
+      const id = (str(args.engineId) ?? '').trim();
+      const size = str(args.size) as EngineSize | undefined;
+      if (!ENGINE_ID.test(id) || id === 'main') return fail('The engine ID must start with a letter and use only letters, digits and underscores; main is reserved.');
+      if (!size || !(ENGINE_SIZES as readonly string[]).includes(size)) return fail(`Size must be one of ${ENGINE_SIZES.join(', ')}.`);
+      const existing = await ctx.api.getEngine(id).catch(() => undefined);
+      if (existing) return fail(`An engine named ${id} already exists (${existing.tierSize ?? 'size unknown'}, ${existing.status ?? 'status unknown'}).`);
+      const info = ENGINE_SIZE_INFO[size];
+      if (!confirm) return confirmFirst([`Create the Lakehouse engine "${id}" at ${info.label} (up to ${info.perDay} of raw data a day).`, 'It is billed by size, plus storage, until you delete it in Cribl Search. Provisioning takes a few minutes. The app never deletes or resizes engines.']);
+      const created = await ctx.api.createEngine(id, size, str(args.description) ?? `Created by Search Splitter${ctx.user ? ` for ${ctx.user}` : ''}`);
+      if (!created) return fail(`An engine named ${id} already exists.`);
+      return ok({ engineId: id, size }, `Engine ${id} is provisioning. list_lakehouse_engines shows when it is ready.`);
+    },
+  },
+  {
+    name: 'create_notification_target',
+    title: 'Create a Cribl notification target',
+    description: 'Create a Slack, Webhook, PagerDuty, Amazon SNS or Email (smtp) notification target in Cribl, for run alerts (spec.alertTargets) and Cribl Search alerts. Targets are shared across the org; the app never edits or deletes them. Fields by type: slack {url}; webhook {url, method, format json_array|ndjson, authType none|basic|token, username, password, token}; pager_duty {routingKey, severity}; sns {region, destinationType topic|phoneNumber, topicArn, topicType standard|fifo, messageGroupId, phoneNumber, awsAuthenticationMethod auto|manual, awsApiKey, awsSecretKey}; smtp {host, port, from, encryptionOption, smtpUsername, smtpPassword}. Webhook URLs, keys and passwords are secrets: ask the user for them, never invent or repeat them.',
+    readOnly: false,
+    inputSchema: { type: 'object', required: ['id', 'type'], properties: { id: { type: 'string' }, type: { type: 'string', enum: ['slack', 'webhook', 'pager_duty', 'sns', 'smtp'] } }, additionalProperties: true },
+    async run(ctx, args, { confirm }) {
+      const form = { ...args, id: str(args.id) ?? '', type: str(args.type) } as TargetForm;
+      if (!TARGET_TYPE_INFO[form.type]) return fail('type must be slack, webhook, pager_duty, sns or smtp.');
+      if (typeof args.port === 'string') form.port = Number(args.port);
+      const existing = await ctx.api.notificationTargets().catch(() => []);
+      const problems = validateTargetForm(form, existing.map((t) => t.id));
+      if (problems.length) return fail(problems.join(' '));
+      if (!confirm) return confirmFirst(describeTargetForm(form));
+      await ctx.api.createNotificationTarget(targetBody(form));
+      return ok({ id: form.id.trim(), type: form.type }, `Created ${TARGET_TYPE_INFO[form.type].label} target ${form.id.trim()}. Use it as spec.alertTargets: [{ id: "${form.id.trim()}"${form.type === 'smtp' ? ', type: "smtp", to: "<recipients>"' : ''} }].`);
+    },
+  },
+  ...COMMAND_TOOLS.map(commandTool),
+  {
+    name: 'resize_run',
+    title: 'Change chunk size or chunks at a time',
+    description: 'Re-plan the chunks that have not started (the run must be paused to change the size), and/or change how many run at a time (any time). Finished and running chunks are unchanged. Give chunk (e.g. 30m) or targetEvents (sized from what finished chunks returned), and/or concurrency.',
+    readOnly: false,
+    inputSchema: { type: 'object', required: ['runId'], properties: { runId: { type: 'string' }, chunk: { type: 'string' }, targetEvents: { type: 'number' }, concurrency: { type: 'number' } } },
+    async run(ctx, args, { confirm }) {
+      const run = await loadRun(ctx, args);
+      if (isOutcome(run)) return run;
+      const settings = await ctx.store.settings();
+      const leaves = leafChunks(run.chunks);
+      const unstarted = leaves.filter(isUnstarted);
+      const extra: { chunkSeconds?: number; chunkLabel?: string; concurrency?: number; targetEvents?: number } = {};
+      const lines: string[] = [];
+      if (args.chunk || args.targetEvents) {
+        if (run.status !== 'paused') return fail('Pause the run first (pause_run) to change the chunk size. Chunks at a time can change any time.');
+        if (!unstarted.length) return fail('No chunks are left to re-plan.');
+        let size = parseChunk(str(args.chunk));
+        if (!size && typeof args.targetEvents === 'number') {
+          const seen = observedRate(leaves);
+          if (!seen) return fail('No chunks have finished with a count yet, so sizing by events is not possible. Give chunk instead.');
+          const left = unstarted.reduce((a, c) => a + (c.latest - c.earliest), 0);
+          const fit = sizeForEvents(args.targetEvents, seen.rate, Math.max(60, left), seen.busiest);
+          if (fit) size = fit;
+          extra.targetEvents = args.targetEvents;
+        }
+        if (!size) return fail(`Can't read the chunk size "${String(args.chunk)}". Use 15m, 1h, 1d.`);
+        extra.chunkSeconds = size.seconds;
+        extra.chunkLabel = chunkLabel(size.amount, size.unit);
+        const left = unstarted.reduce((a, c) => a + (c.latest - c.earliest), 0);
+        lines.push(`Re-plan the ${unstarted.length} chunks that have not started as about ${Math.ceil(left / size.seconds)} chunks of ${extra.chunkLabel}.`);
+      }
+      if (typeof args.concurrency === 'number') {
+        const n = Math.round(args.concurrency);
+        if (!(n >= 1 && n <= settings.maxConcurrency)) return fail(`Chunks at a time must be 1 to ${settings.maxConcurrency}.`);
+        extra.concurrency = n;
+        lines.push(`Run ${n} chunks at a time (now ${run.config.concurrency}).`);
+      }
+      if (!lines.length) return fail('Give chunk, targetEvents or concurrency.');
+      lines.unshift(`Change "${run.config.name}":`);
+      if (!confirm) return confirmFirst(lines, { runId: run.id, ...extra });
+      const next = await issueCommand(deps(ctx), run, 'resize', extra);
+      return ok({ runId: run.id, applied: next ? 'now' : 'queued' }, next ? 'Changed.' : 'Sent to the engine; it applies on its next pass.');
+    },
+  },
+  {
+    name: 'create_schedule',
+    title: 'Schedule a run',
+    description: 'Start a run once at a set time, or repeatedly (every N hours/days/weeks over the period that just ended, back to back, with a delay for late data). Asks to confirm first.',
+    readOnly: false,
+    inputSchema: { type: 'object', required: ['spec'], properties: SCHEDULE_PROPS },
+    async run(ctx, args, { confirm }) {
+      const s = await buildSchedule(ctx, args);
+      if (isOutcome(s)) return s;
+      if (!confirm) return confirmFirst(scheduleLines(s, 'Create'));
+      await ctx.store.saveSchedule(s);
+      return ok({ scheduleId: s.id, next: s.nextAt ? iso(s.nextAt) : undefined }, `Schedule "${s.name}" saved.`);
+    },
+  },
+  {
+    name: 'update_schedule',
+    title: 'Change a schedule',
+    description: 'Change a schedule in place: name, the run (spec), when, how often. Give only what changes. Asks to confirm first.',
+    readOnly: false,
+    inputSchema: { type: 'object', required: ['scheduleId'], properties: { scheduleId: { type: 'string' }, ...SCHEDULE_PROPS } },
+    async run(ctx, args, { confirm }) {
+      const existing = (await ctx.store.schedules()).find((x) => x.id === args.scheduleId);
+      if (!existing) return fail(`No schedule with id ${String(args.scheduleId)}. Use list_schedules.`);
+      const s = await buildSchedule(ctx, args, existing);
+      if (isOutcome(s)) return s;
+      if (!confirm) return confirmFirst(scheduleLines(s, 'Update'));
+      await ctx.store.saveSchedule(s, existing);
+      return ok({ scheduleId: s.id, next: s.nextAt ? iso(s.nextAt) : undefined }, `Schedule "${s.name}" updated.`);
+    },
+  },
+  {
+    name: 'set_schedule_enabled',
+    title: 'Turn a schedule on or off',
+    description: 'Turn a schedule on or off. Turning it on again resumes from its next start.',
+    readOnly: false,
+    inputSchema: { type: 'object', required: ['scheduleId', 'enabled'], properties: { scheduleId: { type: 'string' }, enabled: { type: 'boolean' } } },
+    async run(ctx, args, { confirm }) {
+      const existing = (await ctx.store.schedules()).find((x) => x.id === args.scheduleId);
+      if (!existing) return fail(`No schedule with id ${String(args.scheduleId)}. Use list_schedules.`);
+      const enabled = !!args.enabled;
+      if (existing.enabled === enabled) return ok(scheduleView(existing), `Already ${enabled ? 'on' : 'off'}.`);
+      const nowSec = Math.floor(nowMs(ctx) / 1000);
+      const nextAt = enabled ? (existing.nextAt && existing.nextAt > nowSec - 60 ? existing.nextAt : existing.mode === 'once' ? undefined : nextHour(nowSec)) : existing.nextAt;
+      if (enabled && nextAt === undefined) return fail('That one-time schedule already ran or its time passed. Use update_schedule with a new startAt.');
+      const s: Schedule = { ...existing, enabled, nextAt, lastError: enabled ? undefined : existing.lastError, updatedAt: nowMs(ctx) };
+      if (!confirm) return confirmFirst([`Turn schedule "${s.name}" ${enabled ? `on; next start ${iso(nextAt!)}` : 'off; nothing more starts until it is turned on'}.`]);
+      await ctx.store.saveSchedule(s, existing);
+      return ok(scheduleView(s), `Schedule "${s.name}" is ${enabled ? 'on' : 'off'}.`);
+    },
+  },
+  {
+    name: 'update_settings',
+    title: 'Change app settings',
+    description: `Change defaults and limits. Allowed: ${[...Object.keys(SETTINGS_RANGES), ...SETTINGS_TEXT].join(', ')}. approvalBytes is in bytes (1e12 = 1 TB). Asks to confirm first.`,
+    readOnly: false,
+    inputSchema: { type: 'object', required: ['changes'], properties: { changes: { type: 'object', description: 'Only the settings that change, e.g. {"defaultConcurrency": 4}.' } } },
+    async run(ctx, args, { confirm }) {
+      const changes = (args.changes ?? {}) as Record<string, unknown>;
+      const current = await ctx.store.settings();
+      const next: Settings = { ...current };
+      const lines: string[] = [];
+      const ignored: string[] = [];
+      for (const [k, v] of Object.entries(changes)) {
+        const key = k as keyof Settings;
+        const range = SETTINGS_RANGES[key];
+        if (range) {
+          const n = Number(v);
+          if (!Number.isFinite(n) || n < range[0] || n > range[1]) return fail(`${k} must be a number from ${range[0]} to ${range[1]}.`);
+          (next as unknown as Record<string, unknown>)[k] = n;
+        } else if (SETTINGS_TEXT.includes(key)) {
+          if (typeof v !== 'string' || !v.trim()) return fail(`${k} must be text.`);
+          if (key === 'defaultTimeZone' && v !== 'local' && v !== 'utc') return fail('defaultTimeZone must be local or utc.');
+          (next as unknown as Record<string, unknown>)[k] = v.trim();
+        } else {
+          ignored.push(k);
+          continue;
+        }
+        lines.push(`${k}: ${String(current[key])} → ${String(next[key])}`);
+      }
+      if (!lines.length) return fail(`Nothing to change.${ignored.length ? ` Not changeable here: ${ignored.join(', ')}.` : ''}`);
+      next.defaultConcurrency = Math.min(next.defaultConcurrency, next.maxConcurrency);
+      if (!confirm) return confirmFirst(['Change settings:', ...lines, ...(ignored.length ? [`Ignored (not changeable by the AI): ${ignored.join(', ')}`] : [])]);
+      await ctx.store.saveSettings(next);
+      return ok({ changed: lines, ignored }, 'Settings saved.');
+    },
+  },
+];
+
+export function findTool(name: string): AgentTool | undefined {
+  return AGENT_TOOLS.find((t) => t.name === name);
+}
+
+/** The catalog in MCP tool shape. */
+export function toolCatalog() {
+  return AGENT_TOOLS.map((t) => ({
+    name: t.name,
+    title: t.title,
+    description: t.readOnly ? t.description : `${t.description} Changes something: returns needs_confirmation first; call again with confirm: true after the user agrees.`,
+    inputSchema: t.readOnly ? t.inputSchema : { ...t.inputSchema, properties: { ...((t.inputSchema.properties as Json) ?? {}), confirm: { type: 'boolean', description: 'true only after the user agreed to the needs_confirmation summary.' } } },
+    annotations: { readOnlyHint: t.readOnly, destructiveHint: false, idempotentHint: t.readOnly },
+  }));
+}
+
+/** Runs one tool call; never throws. */
+export async function callTool(ctx: ToolContext, name: string, args: unknown, confirm = false): Promise<ToolOutcome> {
+  const tool = findTool(name);
+  if (!tool) return fail(`Unknown tool ${name}. Tools: ${AGENT_TOOLS.map((t) => t.name).join(', ')}.`);
+  const a = args && typeof args === 'object' && !Array.isArray(args) ? { ...(args as Json) } : {};
+  const c = confirm || a.confirm === true;
+  delete a.confirm;
+  try {
+    return await tool.run(ctx, a, { confirm: !tool.readOnly && c });
+  } catch (e) {
+    return fail(e instanceof Error ? e.message : String(e));
+  }
+}

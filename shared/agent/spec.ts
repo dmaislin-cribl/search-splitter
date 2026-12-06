@@ -1,0 +1,225 @@
+// A run described the way a person (or an AI) would say it, turned into the RunConfig New run would
+// build. Defaults match New run's for a new run (src/pages/NewRunPage.tsx), so a run started by an
+// agent behaves like one started from the form with the same choices.
+
+import { chunkLabel, type ChunkUnit } from '../chunking.js';
+import { CUSTOM_URL_GROUP } from '../query.js';
+import { cacheDatasetId } from '../runs.js';
+import { DEFAULT_TAG_FIELD } from '../tags.js';
+import { ENGINE_SIZES, type CacheDestination, type EngineSize, type ExtraField, type LakeSearchVersion, type RunConfig, type Settings, type TimeZoneMode } from '../types.js';
+
+export type SpecDelivery = 'search' | 'direct' | 'lake' | 'export-lake' | 'export-search';
+export const SPEC_DELIVERIES: SpecDelivery[] = ['search', 'direct', 'lake', 'export-lake', 'export-search'];
+
+export interface SpecDestination {
+  kind: 'stream' | 'lake' | 'search';
+  /** stream: Worker Group id, or url of a Cribl HTTP Source. */
+  group?: string;
+  url?: string;
+  /** lake / search: dataset id, and createDataset to create it if missing (retentionDays; lake:
+   * lakeVersion; search: an existing `engine`, or a new one with `newEngineSize`). */
+  dataset?: string;
+  createDataset?: boolean;
+  retentionDays?: number;
+  lakeVersion?: LakeSearchVersion;
+  engine?: string;
+  newEngineSize?: EngineSize;
+  /** Add sc_run and sc_try at the destination (default on). */
+  tag?: boolean;
+}
+
+/** Spec destinations to run destinations (d1, d2, ...). */
+export function destinationsFromSpec(list: SpecDestination[], lakeId: string): CacheDestination[] {
+  return list.map((d, i): CacheDestination => {
+    const id = `d${i + 1}`;
+    if (d.kind === 'stream') return { id, kind: 'stream', send: d.url ? { group: CUSTOM_URL_GROUP, url: d.url.trim(), tee: false } : { group: d.group ?? 'default', tee: false } };
+    return {
+      id,
+      kind: d.kind,
+      export: {
+        kind: d.kind,
+        datasetId: (d.dataset ?? '').trim(),
+        lakeId: d.kind === 'lake' ? lakeId : undefined,
+        tag: d.tag ?? true,
+        create: !d.createDataset
+          ? undefined
+          : d.kind === 'lake'
+            ? { retentionDays: d.retentionDays ?? 30, searchVersion: d.lakeVersion ?? 'v2' }
+            : { retentionDays: d.retentionDays ?? 30, engineId: (d.engine ?? '').trim(), newEngine: d.newEngineSize ? { tierSize: d.newEngineSize } : undefined },
+      },
+    };
+  });
+}
+
+export interface RunSpec {
+  name?: string;
+  query: string;
+  /** ISO date-time, epoch seconds, `now`, or relative such as `-30d`, `-12h`, `-90m`, `-2w`. */
+  earliest: string | number;
+  latest?: string | number;
+  delivery?: SpecDelivery;
+  /** Chunk size such as `15m`, `1h`, `1d`. Leave out to use the recommended size. */
+  chunk?: string;
+  /** Size chunks for about this many events each (needs an estimate). */
+  targetEvents?: number;
+  concurrency?: number;
+  order?: 'oldest' | 'newest';
+  /** Keep results in Search history (tee=true) for direct, lake and exports. */
+  tee?: boolean;
+  /** direct and lake: a Worker Group id, or a URL of a Cribl HTTP Source. */
+  sendGroup?: string;
+  sendUrl?: string;
+  /** export-lake / export-search. */
+  dataset?: string;
+  createDataset?: boolean;
+  retentionDays?: number;
+  /** export-search with createDataset: an existing lakehouse engine id, or a new one with newEngineSize. */
+  engine?: string;
+  newEngineSize?: EngineSize;
+  lakeVersion?: LakeSearchVersion;
+  /** Add _YYYYmmddHH to a new dataset's name (default on). */
+  datasetSuffix?: boolean;
+  /** lake: delete the cache after a successful send (default on), send without asking (default off). */
+  deleteCacheAfterSend?: boolean;
+  autoSend?: boolean;
+  /** lake: deliver the verified cache to several places at once, instead of sendGroup/sendUrl. */
+  destinations?: SpecDestination[];
+  rowLimit?: number;
+  maxResults?: number;
+  retries?: number;
+  timeoutMinutes?: number;
+  adaptive?: boolean;
+  extraFields?: ExtraField[];
+  tags?: string[];
+  alert?: 'off' | 'failure' | 'always';
+  /** Cribl notification targets for the alert (ids from list_notification_targets); email targets need `to`. */
+  alertTargets?: Array<{ id: string; type?: string; to?: string }>;
+  /** Older callers: alert to Stream. Still accepted, no longer advertised. */
+  alertGroup?: string;
+  alertUrl?: string;
+  timeZone?: TimeZoneMode;
+  /** Count the source for each chunk afterwards and compare with what was delivered. */
+  verifyCounts?: boolean;
+}
+
+const REL = /^-(\d+(?:\.\d+)?)\s*(s|m|h|d|w)$/i;
+const REL_SECONDS: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86_400, w: 604_800 };
+
+/** Epoch seconds for an ISO time, epoch seconds or ms, `now`, or `-30d`; undefined when unreadable. */
+export function parseTime(v: string | number | undefined, nowSec: number): number | undefined {
+  if (v === undefined || v === '') return undefined;
+  if (typeof v === 'number') return Number.isFinite(v) ? Math.floor(v > 1e12 ? v / 1000 : v) : undefined;
+  const t = v.trim();
+  if (/^now$/i.test(t)) return Math.floor(nowSec);
+  const rel = REL.exec(t);
+  if (rel) return Math.floor(nowSec - Number(rel[1]) * REL_SECONDS[rel[2].toLowerCase()]);
+  if (/^\d+(\.\d+)?$/.test(t)) return parseTime(Number(t), nowSec);
+  const ms = Date.parse(t);
+  return Number.isFinite(ms) ? Math.floor(ms / 1000) : undefined;
+}
+
+/** `15m`, `1h`, `2d`, `1w` to a chunk size; undefined when unreadable. */
+export function parseChunk(chunk: string | undefined): { amount: number; unit: ChunkUnit; seconds: number } | undefined {
+  const m = /^(\d+)\s*(m|min|mins|minutes?|h|hours?|d|days?|w|weeks?)$/i.exec((chunk ?? '').trim());
+  if (!m) return undefined;
+  const n = Number(m[1]);
+  if (!(n > 0)) return undefined;
+  const u = m[2][0].toLowerCase();
+  if (u === 'w') return { amount: n * 7, unit: 'days', seconds: n * 7 * 86_400 };
+  const unit: ChunkUnit = u === 'm' ? 'minutes' : u === 'h' ? 'hours' : 'days';
+  return { amount: n, unit, seconds: n * { minutes: 60, hours: 3600, days: 86_400 }[unit] };
+}
+
+export interface SpecResult {
+  config?: RunConfig;
+  errors: string[];
+}
+
+/**
+ * Builds the RunConfig. `size` is the chunk size to use when the spec has none (the caller's
+ * recommendation); without either the result has an error.
+ */
+export function configFromSpec(spec: RunSpec, settings: Settings, opts: { runId: string; nowSec: number; size?: { amount: number; unit: ChunkUnit; seconds: number } }): SpecResult {
+  const errors: string[] = [];
+  const earliest = parseTime(spec.earliest, opts.nowSec);
+  const latest = parseTime(spec.latest ?? 'now', opts.nowSec);
+  if (earliest === undefined) errors.push(`Can't read the start time "${spec.earliest}". Use an ISO time such as 2026-11-01T00:00:00Z, or -30d.`);
+  if (latest === undefined) errors.push(`Can't read the end time "${spec.latest}".`);
+  const delivery: SpecDelivery = spec.delivery ?? 'search';
+  if (!SPEC_DELIVERIES.includes(delivery)) errors.push(`Delivery must be one of ${SPEC_DELIVERIES.join(', ')}.`);
+  const size = spec.chunk ? parseChunk(spec.chunk) : opts.size;
+  if (spec.chunk && !size) errors.push(`Can't read the chunk size "${spec.chunk}". Use 15m, 1h, 1d or 1w.`);
+  if (!size) errors.push('Give a chunk size such as 1h, or plan the run first to get a recommendation.');
+  if (spec.newEngineSize && !(ENGINE_SIZES as readonly string[]).includes(spec.newEngineSize)) errors.push(`Engine size must be one of ${ENGINE_SIZES.join(', ')}.`);
+  if (errors.length) return { errors };
+
+  const sends = delivery === 'direct' || delivery === 'lake';
+  const group = spec.sendUrl ? CUSTOM_URL_GROUP : spec.sendGroup ?? settings.sendGroup;
+  const exportKind = delivery === 'export-lake' ? 'lake' : delivery === 'export-search' ? 'search' : undefined;
+  const tee = spec.tee ?? true;
+  const lakeVersion = spec.lakeVersion ?? 'v2';
+  const retention = spec.retentionDays ?? 30;
+  const suffix = spec.datasetSuffix ?? true;
+  const alert = spec.alert && spec.alert !== 'off'
+    ? {
+        on: spec.alert,
+        ...(spec.alertTargets?.length ? { notify: spec.alertTargets.filter((t) => t?.id).map((t) => ({ id: String(t.id), ...(t.type ? { type: String(t.type) } : {}), ...(t.to ? { to: String(t.to) } : {}) })) } : {}),
+        ...(spec.alertUrl ? { send: { group: CUSTOM_URL_GROUP, url: spec.alertUrl.trim() } } : spec.alertGroup ? { send: { group: spec.alertGroup } } : {}),
+      }
+    : undefined;
+
+  const config: RunConfig = {
+    name: spec.name?.trim() || `Run ${new Date(opts.nowSec * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`,
+    query: spec.query ?? '',
+    earliest: earliest!,
+    latest: latest!,
+    chunkSeconds: size!.seconds,
+    chunkLabel: chunkLabel(size!.amount, size!.unit),
+    order: spec.order ?? 'oldest',
+    concurrency: spec.concurrency ?? settings.defaultConcurrency,
+    delivery: sends ? delivery : exportKind ? 'export' : 'search',
+    send: sends && !(delivery === 'lake' && spec.destinations?.length) ? { group, url: group === CUSTOM_URL_GROUP ? spec.sendUrl?.trim() : undefined, tee } : undefined,
+    export: exportKind
+      ? {
+          kind: exportKind,
+          datasetId: (spec.dataset ?? '').trim(),
+          lakeId: exportKind === 'lake' ? settings.lakeId : undefined,
+          create: spec.createDataset
+            ? exportKind === 'lake'
+              ? { retentionDays: retention, searchVersion: lakeVersion, suffix: suffix || undefined }
+              : { retentionDays: retention, engineId: (spec.engine ?? '').trim(), newEngine: spec.newEngineSize ? { tierSize: spec.newEngineSize } : undefined, suffix: suffix || undefined }
+            : undefined,
+          tag: true,
+          tee,
+        }
+      : undefined,
+    lake:
+      delivery === 'lake'
+        ? {
+            lakeId: settings.lakeId,
+            datasetId: cacheDatasetId(opts.runId),
+            retentionDays: settings.cacheRetentionDays,
+            exportClause: settings.exportClause,
+            tee,
+            searchVersion: lakeVersion,
+            deleteAfterSend: spec.deleteCacheAfterSend ?? true,
+            autoSend: spec.autoSend ?? false,
+            ...(spec.destinations?.length ? { destinations: destinationsFromSpec(spec.destinations, settings.lakeId) } : {}),
+          }
+        : undefined,
+    rowLimit: spec.rowLimit ?? spec.maxResults ?? settings.defaultRowLimit,
+    autoSplit: delivery === 'search',
+    minChunkSeconds: 60,
+    retries: spec.retries ?? settings.retries,
+    jobTimeoutMinutes: spec.timeoutMinutes ?? settings.jobTimeoutMinutes,
+    timeZone: spec.timeZone ?? settings.defaultTimeZone,
+    extraFields: (spec.extraFields ?? []).filter((f) => f?.name?.trim()),
+    tags: spec.tags?.length ? { field: DEFAULT_TAG_FIELD, templates: spec.tags, values: [] } : undefined,
+    maxResults: spec.maxResults,
+    targetEvents: spec.chunk ? undefined : spec.targetEvents,
+    adaptive: spec.adaptive ?? true,
+    alert,
+    verifyCounts: spec.verifyCounts || undefined,
+  };
+  return { config, errors: [] };
+}

@@ -1,0 +1,6 @@
+# Drives server-side runs every minute (UTC cron, one-minute minimum). When no run is active the tick
+# makes two KV reads and exits. The UI also triggers the same endpoint immediately after creating a
+# run or queueing a command, so a new run doesn't wait for the next minute.
+engine-tick:
+  endpoint: engine
+  cronSchedule: '* * * * *'

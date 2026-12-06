@@ -1,0 +1,297 @@
+// In-memory stand-in for the Cribl REST endpoints the app uses: search jobs, Lake datasets and the
+// app KV store. Jobs advance one status per poll so tests can step the engine deterministically.
+
+export interface JobPlan {
+  /** Polls before the job reaches its final status. */
+  polls?: number;
+  final?: 'completed' | 'failed' | 'canceled';
+  count?: number;
+  sent?: number;
+  dropped?: number;
+  reason?: string;
+  /** Events a failed attempt writes before failing (export runs). */
+  partial?: number;
+  /** A delivery from the Lake cache (shared/deliver.ts). */
+  delivery?: boolean;
+}
+
+export interface FakeJob {
+  id: string;
+  query: string;
+  earliest: number;
+  latest: number;
+  polls: number;
+  plan: JobPlan;
+  status: string;
+  canceled?: boolean;
+}
+
+type Planner = (job: Omit<FakeJob, 'plan' | 'status' | 'polls'>, nth: number) => JobPlan;
+
+export class FakeCribl {
+  jobs = new Map<string, FakeJob>();
+  kv = new Map<string, string>();
+  datasets = new Map<string, { id: string; rows: Map<string, number> }>();
+  /** The POST body each Lake dataset was created with. */
+  datasetBodies = new Map<string, Record<string, any>>();
+  /** Lake datasets whose deletion is in progress (listed with deletionStartedAt). */
+  deletingDatasets = new Set<string>();
+  /** Answer 403 to Search v2 Lake datasets, like an org without Search v2. */
+  refuseV2 = false;
+  calls: string[] = [];
+  /** Respond 429 to the next N job creations. */
+  throttleNext = 0;
+  /** Lake: how many verify polls a newly exported count stays invisible for (data settling). */
+  private seq = 0;
+  planner: Planner = () => ({ polls: 1, final: 'completed', count: 10 });
+  /** Search datasets returned by GET /search/datasets. */
+  searchDatasetList: Record<string, unknown>[] = [];
+  intelligence = new Map<string, { status: string; content?: string }>();
+  /** Lakehouse engines: a new one reports `provisioning` for `engineProvisionPolls` GETs, then `ready`. */
+  engines = new Map<string, { id: string; tierSize: string; status: string; polls: number }>();
+  engineProvisionPolls = 2;
+  /** Notification targets (GET /notification-targets), saved searches and their notifications. */
+  notificationTargetList: Array<{ id: string; type: string }> = [];
+  saved = new Map<string, Record<string, any>>();
+  createdTargets: Record<string, any>[] = [];
+  notifications = new Map<string, Record<string, any>>();
+
+  maxConcurrentRunning = 0;
+  /** Delivery searches matching one of these fail once each (the pattern is then removed), after
+   * writing `partial` events. */
+  failDeliveries: Array<{ match: RegExp; partial?: number; reason?: string }> = [];
+
+  private isDelivery(q: string) {
+    return /^(set [^;]+; )?cribl dataset="[^"]+" \| where sc_try in \([^)]*\) \| project-away sc_run, sc_try \|/.test(q);
+  }
+
+  private cacheCount(q: string): number {
+    const m = q.match(/cribl dataset="([^"]+)" \| where sc_try in \(([^)]*)\)/);
+    if (!m) return 0;
+    const ds = this.datasets.get(m[1]);
+    return [...m[2].matchAll(/"([^"]+)"/g)].reduce((n, x) => n + (ds?.rows.get(x[1]) ?? 0), 0);
+  }
+
+  running(): number {
+    return [...this.jobs.values()].filter((j) => j.status === 'running' && !this.isMeta(j)).length;
+  }
+
+  private isMeta(j: FakeJob) {
+    return j.query.startsWith('cribl dataset=') && !this.isDelivery(j.query);
+  }
+
+  fetch = async (input: string, init: RequestInit = {}): Promise<Response> => {
+    const url = new URL(input, 'https://leader.test');
+    const path = url.pathname.replace(/^\/api\/v1/, '');
+    const method = (init.method ?? 'GET').toUpperCase();
+    this.calls.push(`${method} ${path}${url.search}`);
+    const body = typeof init.body === 'string' ? init.body : undefined;
+    const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { 'content-type': 'application/json' } });
+
+    // ---- KV
+    if (path === '/kvstore/keys' && method === 'POST') {
+      const { prefix } = JSON.parse(body ?? '{}');
+      return json([...this.kv.keys()].filter((k) => k.startsWith(prefix)));
+    }
+    if (path.startsWith('/kvstore/')) {
+      const key = decodeURIComponent(path.slice('/kvstore/'.length));
+      if (method === 'GET') return this.kv.has(key) ? new Response(this.kv.get(key)) : new Response('', { status: 404 });
+      if (method === 'PUT') {
+        this.kv.set(key, body ?? '');
+        return new Response(null, { status: 204 });
+      }
+      if (method === 'DELETE') {
+        this.kv.delete(key);
+        return new Response(null, { status: 204 });
+      }
+    }
+
+    // ---- Search jobs
+    const jobsBase = '/m/default_search/search/jobs';
+    if (path === jobsBase && method === 'POST') {
+      if (this.throttleNext > 0) {
+        this.throttleNext--;
+        return json({ message: 'Too many searches' }, 429);
+      }
+      const req = JSON.parse(body ?? '{}');
+      const id = `job${++this.seq}`;
+      const base = { id, query: req.query, earliest: req.earliest, latest: req.latest };
+      let plan: JobPlan = this.isMeta(base as FakeJob) ? { polls: 0, final: 'completed' as const } : this.planner(base, this.seq);
+      if (this.isDelivery(req.query)) {
+        const f = this.failDeliveries.findIndex((x) => x.match.test(req.query));
+        const count = this.cacheCount(req.query);
+        if (f >= 0) {
+          const [fail] = this.failDeliveries.splice(f, 1);
+          plan = { polls: 1, final: 'failed', partial: fail.partial ?? 0, reason: fail.reason ?? 'Destination unavailable', delivery: true };
+        } else plan = { polls: 1, final: 'completed', count, delivery: true };
+      }
+      this.jobs.set(id, { ...base, plan, polls: 0, status: 'running' });
+      this.maxConcurrentRunning = Math.max(this.maxConcurrentRunning, this.running());
+      return json({ items: [{ id }] });
+    }
+    const m = path.match(/^\/m\/default_search\/search\/jobs\/([^/]+)(\/[a-z]+)?$/);
+    if (m) {
+      const job = this.jobs.get(decodeURIComponent(m[1]));
+      if (!job) return json({ message: 'not found' }, 404);
+      const sub = m[2] ?? '';
+      if (sub === '/status') {
+        if (job.status === 'running' && !job.canceled) {
+          if (job.polls >= (job.plan.polls ?? 0)) this.finish(job);
+          else job.polls++;
+        }
+        return json({ items: [{ status: job.status }] });
+      }
+      if (sub === '/cancel') {
+        job.canceled = true;
+        job.status = 'canceled';
+        return new Response(null, { status: 200 });
+      }
+      if (sub === '/metrics') {
+        if (job.plan.sent === undefined) return json({ metrics: {} });
+        return json({ metrics: { sendMetrics: { eventsOut: job.plan.sent, droppedEvents: job.plan.dropped ?? 0 } } });
+      }
+      if (sub === '/results') return new Response(this.results(job));
+      if (sub === '') return json({ items: [{ id: job.id, completionInfo: job.plan.reason }] });
+    }
+
+    // ---- Lake datasets
+    const dm = path.match(/^\/products\/lake\/lakes\/([^/]+)\/datasets(?:\/([^/]+))?$/);
+    if (dm) {
+      const id = dm[2] && decodeURIComponent(dm[2]);
+      if (!id && method === 'POST') {
+        const req = JSON.parse(body ?? '{}');
+        if (this.datasets.has(req.id)) return json({ message: 'exists' }, 409);
+        if (this.refuseV2 && req.searchConfig?.searchVersion === 'v2') {
+          return json({ status: 'error', message: 'Search v2 is not enabled or licensed for this organization' }, 403);
+        }
+        this.datasets.set(req.id, { id: req.id, rows: new Map() });
+        this.datasetBodies.set(req.id, req);
+        return json({ items: [{ id: req.id }] });
+      }
+      if (!id && method === 'GET') {
+        const live = [...this.datasets.keys()].map((k) => ({ id: k }));
+        const deleting = [...this.deletingDatasets].map((k) => ({ id: k, deletionStartedAt: 1 }));
+        return json({ items: [...live, ...deleting] });
+      }
+      if (id && method === 'DELETE') {
+        if (!this.datasets.delete(id)) return json({ message: 'not found' }, 404);
+        return new Response(null, { status: 200 });
+      }
+    }
+    if (path === '/m/default_search/search/datasets' && method === 'GET') return json({ items: this.searchDatasetList });
+    if (path === '/m/default_search/search/datasets' && method === 'POST') {
+      const b = JSON.parse(body ?? '{}');
+      if (this.searchDatasetList.some((d) => d.id === b.id)) return json({ message: `Dataset ${b.id} already exists` }, 409);
+      this.searchDatasetList.push(b);
+      return json({ count: 1, items: [b] });
+    }
+    const enginesBase = '/m/default_search/search/local_search/engines';
+    if (path === enginesBase && method === 'POST') {
+      const b = JSON.parse(body ?? '{}');
+      if (this.engines.has(b.id)) return json({ message: `Engine ${b.id} already exists` }, 409);
+      this.engines.set(b.id, { id: b.id, tierSize: b.tierSize, status: 'provisioning', polls: 0 });
+      return json({ count: 1, items: [this.engines.get(b.id)] });
+    }
+    if (path === enginesBase && method === 'GET') return json({ items: [...this.engines.values()] });
+    const em = path.match(/^\/m\/default_search\/search\/local_search\/engines\/([^/]+)$/);
+    if (em && method === 'GET') {
+      const e = this.engines.get(decodeURIComponent(em[1]));
+      if (!e) return json({ message: 'not found' }, 404);
+      if (e.status === 'provisioning' && ++e.polls > this.engineProvisionPolls) e.status = 'ready';
+      return json({ count: 1, items: [{ id: e.id, tierSize: e.tierSize, status: e.status }] });
+    }
+    const im = path.match(/^\/ai\/settings\/dataset-intelligence\/([^/]+)$/);
+    if (im) {
+      const id = decodeURIComponent(im[1]);
+      if (method === 'GET') return this.intelligence.has(id) ? json(this.intelligence.get(id)) : json({ error: 'Dataset intelligence not found' }, 404);
+      if (method === 'POST') {
+        if (this.intelligence.get(id)?.status === 'processing') return json({ error: 'Dataset intelligence generation is already in progress' }, 409);
+        this.intelligence.set(id, { status: 'processing' });
+        return json({ status: 'processing' }, 201);
+      }
+      if (method === 'DELETE') {
+        this.intelligence.delete(id);
+        return new Response(null, { status: 204 });
+      }
+    }
+    if (path === '/notification-targets' && method === 'POST') {
+      const body = JSON.parse(String(init?.body));
+      if (this.notificationTargetList.some((t) => t.id === body.id)) return new Response('exists', { status: 409 });
+      this.createdTargets.push(body);
+      this.notificationTargetList.push({ id: body.id, type: body.type });
+      return json({ items: [body] });
+    }
+    if (path === '/notification-targets' && method === 'GET') return json({ items: this.notificationTargetList, count: this.notificationTargetList.length });
+    if (path === '/m/default_search/search/saved' && method === 'POST') {
+      const body = JSON.parse(String(init?.body));
+      if (this.saved.has(body.id)) return new Response('exists', { status: 409 });
+      this.saved.set(body.id, body);
+      return json({ items: [body] });
+    }
+    const sm = path.match(/^\/m\/default_search\/search\/saved\/([^/]+)(\/notifications)?$/);
+    if (sm) {
+      const id = decodeURIComponent(sm[1]);
+      const saved = this.saved.get(id);
+      if (!saved) return new Response('not found', { status: 404 });
+      if (!sm[2] && method === 'GET') {
+        const items = [...this.notifications.values()].filter((n) => n.conf?.savedQueryId === id);
+        return json({ items: [{ ...saved, schedule: { ...saved.schedule, notifications: { ...saved.schedule?.notifications, items } } }] });
+      }
+      if (sm[2] && method === 'POST') {
+        const body = JSON.parse(String(init?.body));
+        if (body.conf?.savedQueryId !== id) return new Response('savedQueryId mismatch', { status: 400 });
+        if (this.notifications.has(body.id)) return new Response('exists', { status: 409 });
+        this.notifications.set(body.id, body);
+        return json({ items: [body] });
+      }
+    }
+    if (path === '/products/stream/groups') return json({ items: [{ id: 'default' }, { id: 'prod', name: 'Prod' }, { id: 'edge', isFleet: true }] });
+    return json({ message: `fake: no route for ${method} ${path}` }, 501);
+  };
+
+  private finish(job: FakeJob) {
+    job.status = job.plan.final ?? 'completed';
+    // Export into a Lake or Search dataset: credit the attempt's tag with what it wrote.
+    const exp = job.query.match(/sc_try="([^"]+)" \| export to (?:lake|search) (\S+)/);
+    const written = job.status === 'completed' ? (job.plan.count ?? 0) : (job.plan.partial ?? 0);
+    if (exp && written) {
+      const ds = this.datasets.get(exp[2]);
+      if (ds) ds.rows.set(exp[1], (ds.rows.get(exp[1]) ?? 0) + written);
+    }
+    if (job.status !== 'completed') return;
+    // Final send from the cache (also a delivery batch to Stream).
+    const send = job.query.match(/^(?:set [^;]+; )?cribl dataset="([^"]+)" \| where sc_try in \(([^)]*)\).*\| send/);
+    if (send) {
+      const ds = this.datasets.get(send[1]);
+      const tags = [...send[2].matchAll(/"([^"]+)"/g)].map((x) => x[1]);
+      job.plan.sent = tags.reduce((s, t) => s + (ds?.rows.get(t) ?? 0), 0);
+      job.plan.dropped = 0;
+    }
+  }
+
+  private results(job: FakeJob): string {
+    if (job.plan.delivery && /\| export to /.test(job.query)) {
+      const n = job.status === 'completed' ? job.plan.count ?? 0 : job.plan.partial ?? 0;
+      return [JSON.stringify({ isFinished: true, job: {}, totalEventCount: 1 }), JSON.stringify({ status: 'Exporting complete', eventsOut: n })].join('\n');
+    }
+    const verify = job.query.match(/^cribl dataset="([^"]+)" \| where sc_try in \(([^)]*)\) \| summarize/);
+    if (verify) {
+      const ds = this.datasets.get(verify[1]);
+      const tags = [...verify[2].matchAll(/"([^"]+)"/g)].map((x) => x[1]);
+      const rows = tags.filter((t) => ds?.rows.has(t)).map((t) => ({ sc_try: t, n: ds!.rows.get(t) }));
+      return [JSON.stringify({ isFinished: true, job: {}, totalEventCount: rows.length }), ...rows.map((r) => JSON.stringify(r))].join('\n');
+    }
+    // Export run count: every attempt the run wrote, grouped by tag.
+    const all = job.query.match(/^cribl dataset="([^"]+)" \| where sc_run == "([^"]+)" \| summarize/);
+    if (all) {
+      const ds = this.datasets.get(all[1]);
+      const rows = [...(ds?.rows.entries() ?? [])].filter(([t]) => t.startsWith(`${all[2]}-`)).map(([t, n]) => ({ sc_try: t, n }));
+      return [JSON.stringify({ isFinished: true, job: {}, totalEventCount: rows.length }), ...rows.map((r) => JSON.stringify(r))].join('\n');
+    }
+    // Verify counts: a source count for one chunk window.
+    if (/\| summarize n=count\(\)$/.test(job.query)) {
+      return [JSON.stringify({ isFinished: true, job: {}, totalEventCount: 1 }), JSON.stringify({ n: job.plan.count ?? 0 })].join('\n');
+    }
+    return JSON.stringify({ isFinished: true, job: {}, totalEventCount: job.plan.count ?? 0 });
+  }
+}

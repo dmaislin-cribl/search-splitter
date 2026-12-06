@@ -1,0 +1,635 @@
+import { waitingToStart } from '../../shared/stagger';
+import {
+  Alert,
+  BooleanPillter,
+  Breadcrumb,
+  Breadcrumbs,
+  Button,
+  Card,
+  EMPTY_CELL_PLACEHOLDER,
+  FilterToolbar,
+  IconButton,
+  Menu,
+  Modal,
+  PageHeader,
+  Pill,
+  Spinner,
+  TabNav,
+  Table,
+  Text,
+  Toast,
+  defineColumns,
+} from '@capra/core';
+import { Copy, Ellipsis, Pause, Play, Reload, Stream } from '@capra/icons';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
+import { leafChunks } from '../../shared/chunking';
+import { deliveryProgress, describeDestination, destinationCleanQuery, runDestinations } from '../../shared/deliver';
+import { needsEngine } from '../../shared/store';
+import type { Chunk, ChunkStatus, CommandType, Run } from '../../shared/types';
+import { failureGroups, runStats, type Segment } from '../../shared/stats';
+import { validateRun, type CheckState } from '../../shared/validate';
+import RunTimeline from '../components/RunTimeline';
+import { runAgainState } from '../lib/templates';
+import { JobLink } from '../components/JobViewer';
+import RunResultsTab from '../components/RunResultsTab';
+import { ChunkStatusPill, EnginePill, Metric, RunStatusPill, StepPill } from '../components/common';
+import { deleteRun, moveRun, sendCommand } from '../lib/actions';
+import { browserEngine } from '../lib/browserEngine';
+import { fmtAgo, fmtDuration, fmtNum, fmtStamp, fmtTime, tzLabel } from '../lib/format';
+import { useAppState, useRun } from '../lib/hooks';
+import HelpTip, { HelpHeading } from '../components/HelpTip';
+import ResizeModal from '../components/ResizeModal';
+import ChunkQueriesDrawer from '../components/ChunkQueriesDrawer';
+import { runReport } from '../../shared/report';
+
+/** The engine should save a heartbeat at least once a minute; warn well after that. */
+const STALE_MS = 4 * 60_000;
+
+type ChunkRow = {
+  id: string;
+  window: string;
+  status: ChunkStatus;
+  throttled: boolean;
+  attempts: number;
+  events: string;
+  sent: string;
+  duration: string;
+  detail: string;
+  jobId: string;
+  truncated: boolean;
+  minimum: boolean;
+  /** Verify counts: the source count, and whether it matches what was delivered. */
+  source: string;
+  sourceMismatch: boolean;
+};
+
+type DestRow = {
+  id: string;
+  destination: string;
+  batches: string;
+  events: string;
+  dropped: string;
+  state: 'pending' | 'running' | 'completed' | 'failed';
+  detail: string;
+};
+
+const destColumns = defineColumns<DestRow>([
+  { id: 'destination', label: 'Destination', allowsHiding: false },
+  { id: 'state', label: 'Status', render: (v) => <StepPill status={v as DestRow['state']} /> },
+  { id: 'batches', label: 'Batches delivered' },
+  { id: 'events', label: 'Events' },
+  { id: 'dropped', label: 'Dropped' },
+  { id: 'detail', label: 'Detail', render: (v) => (v ? <Text variant="body-sm-normal">{String(v)}</Text> : EMPTY_CELL_PLACEHOLDER) },
+]);
+
+function destRows(run: Run): DestRow[] {
+  const dests = run.config.lake?.destinations ?? [];
+  return deliveryProgress(dests, run.cache?.deliveries).map((p) => ({
+    id: p.dest.id,
+    destination: describeDestination(p.dest),
+    batches: p.total ? `${fmtNum(p.completed)} of ${fmtNum(p.total)}` : 'Not started',
+    events: p.total ? fmtNum(p.events) : EMPTY_CELL_PLACEHOLDER,
+    dropped: p.total ? fmtNum(p.dropped) : EMPTY_CELL_PLACEHOLDER,
+    state: !p.total ? 'pending' : p.failed ? 'failed' : p.running || p.completed < p.total ? (run.cache?.send === 'running' ? 'running' : 'pending') : 'completed',
+    detail: [
+      p.dest.export?.create
+        ? `Created by the run if missing (${p.dest.export.create.retentionDays} days${p.dest.kind === 'search' ? `, engine ${p.dest.export.create.engineId}${p.dest.export.create.newEngine ? ', new' : ''}` : ''})`
+        : '',
+      run.cache?.destEngines?.[p.dest.id]?.status && run.cache.destEngines[p.dest.id].status !== 'ready' && !run.cache.destReady?.includes(p.dest.id)
+        ? `Engine ${run.cache.destEngines[p.dest.id].status}; delivery waits until it is Ready`
+        : '',
+      p.errors[0] ?? '',
+      p.partial ? `${p.partial} earlier ${p.partial === 1 ? 'attempt' : 'attempts'} failed part-way${p.dest.export?.tag ? `; read the run's events without them: ${destinationCleanQuery(p.dest, run.id, p.partialTags) ?? ''}` : '; Stream may have received some events twice'}` : '',
+    ].filter(Boolean).join(' · '),
+  }));
+}
+
+const chunkColumns = defineColumns<ChunkRow>([
+  { id: 'id', label: 'Chunk', allowsHiding: false },
+  { id: 'window', label: 'Window' },
+  { id: 'status', label: 'Status', render: (v, r) => <ChunkStatusPill status={v as ChunkStatus} throttled={r.throttled} /> },
+  { id: 'attempts', label: 'Attempts' },
+  { id: 'events', label: 'Events', render: (v, r) => (r.truncated ? <span className="warning-text">{String(v)} (limit)</span> : r.minimum ? `≥ ${String(v)}` : String(v)) },
+  { id: 'sent', label: 'Sent / dropped' },
+  { id: 'source', label: 'Source', render: (v, r) => (r.sourceMismatch ? <span className="warning-text">{`${String(v)} (differs)`}</span> : String(v)) },
+  { id: 'duration', label: 'Duration' },
+  { id: 'jobId', label: 'Search job', render: (v) => (v ? <JobLink jobId={String(v)} /> : EMPTY_CELL_PLACEHOLDER) },
+  { id: 'detail', label: 'Detail', render: (v) => (v ? <Text variant="body-sm-normal">{String(v)}</Text> : EMPTY_CELL_PLACEHOLDER) },
+]);
+
+const CHECK_PILL: Record<CheckState, ['success' | 'warning' | 'danger' | 'default', string]> = {
+  pass: ['success', 'Pass'],
+  warn: ['warning', 'Check'],
+  fail: ['danger', 'Fail'],
+  unknown: ['default', 'Unknown'],
+};
+
+export default function RunDetailPage() {
+  const { id = '' } = useParams();
+  const { pathname } = useLocation();
+  const navigate = useNavigate();
+  const { backend, settings } = useAppState();
+  const { data: run, error, loading, refresh, setData } = useRun(id);
+  const [busy, setBusy] = useState<string>();
+  const [segment, setSegment] = useState<Segment>();
+  const [resizeOpen, setResizeOpen] = useState(false);
+  const [queriesOpen, setQueriesOpen] = useState(false);
+
+  // Page title shows live progress, so a background tab tells you how far along the run is.
+  const pct = run ? Math.round(runStats(run, Date.now()).fraction * 100) : 0;
+  useEffect(() => {
+    if (!run) return;
+    document.title = `${run.status === 'running' ? `${pct}% · ` : ''}${run.config.name} · Search Splitter`;
+    return () => {
+      document.title = 'Search Splitter';
+    };
+  }, [run, pct]);
+
+  // Say so when the run finishes while you're watching.
+  const lastStatus = useRef(run?.status);
+  useEffect(() => {
+    const prev = lastStatus.current;
+    lastStatus.current = run?.status;
+    if (!run || !prev || prev === run.status) return;
+    if (run.status === 'completed') Toast.success(`"${run.config.name}" completed.`);
+    else if (run.status === 'completed_with_errors') Toast.warning(`"${run.config.name}" finished and needs attention.`);
+    else if (run.status === 'waiting_to_send') Toast.info(`"${run.config.name}" is ready to send.`);
+    else if (run.status === 'failed') Toast.error(`"${run.config.name}" failed.`);
+  }, [run]);
+
+  const tab = pathname.endsWith('/validation') ? 'validation' : pathname.endsWith('/activity') ? 'activity' : pathname.endsWith('/results') ? 'results' : 'chunks';
+
+  if (loading && !run) return <div className="content"><div className="span-12"><Spinner title="Loading run" /></div></div>;
+  if (!run) {
+    return (
+      <>
+        <PageHeader breadcrumbs={<Breadcrumbs><Breadcrumb href="/">Runs</Breadcrumb><Breadcrumb>Not found</Breadcrumb></Breadcrumbs>} />
+        <div className="content"><div className="span-12"><Alert appearance="danger" title="Run not found">{error ?? 'This run was deleted or never existed.'}</Alert></div></div>
+      </>
+    );
+  }
+
+  const act = async (label: string, fn: () => Promise<Run | undefined | void>, done?: string) => {
+    setBusy(label);
+    try {
+      const next = await fn();
+      if (next) setData(next);
+      if (done) Toast.success(done);
+      await refresh();
+    } catch (e) {
+      Toast.error(`${label} failed: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy(undefined);
+    }
+  };
+  const command = (type: CommandType, label: string, done: string) => act(label, () => sendCommand(run, type), done);
+  const downloadReport = () => {
+    const blob = new Blob([runReport(run)], { type: 'text/markdown' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${run.config.name.replace(/[^\w.-]+/g, '_').slice(0, 80) || run.id}-report.md`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  };
+
+  const leaves = leafChunks(run.chunks);
+  const stats = runStats(run, Date.now());
+  const done = stats.completed;
+  const failed = stats.failed;
+  const unfinished = leaves.filter((c) => c.status !== 'completed').length;
+  const active = needsEngine(run);
+  const events = stats.events;
+  const failures = failed ? failureGroups(run) : [];
+  const stale = active && Date.now() - (run.heartbeat?.at ?? run.updatedAt) > STALE_MS;
+  const canSend = !!run.cache && (run.status === 'waiting_to_send' || (run.status === 'completed_with_errors' && run.cache.send === 'failed')) && !run.cache.sendRequested;
+  const paused = run.status === 'paused';
+  const inFlight = run.chunks.filter((c) => c.status === 'running' || c.status === 'launching').length;
+  const canRetry = !active && !paused && (unfinished > 0 || run.cache?.verify === 'failed');
+  const waitingFor = run.after && run.status === 'running' && !run.chunks.some((c) => c.attempts > 0) ? run.after : undefined;
+  const cacheLeft = !!run.cache && run.cache.create === 'completed' && run.cache.cleanup !== 'completed';
+
+  const confirmStop = () =>
+    Modal.warning({
+      title: 'Stop this run?',
+      content: `Running searches are canceled and waiting chunks are skipped. ${run.config.delivery === 'direct' ? 'Chunks that already sent events are not undone. ' : run.config.delivery === 'export' ? 'Events already written to the dataset stay there. ' : ''}You can retry the unfinished chunks later.`,
+      confirmButtonText: 'Stop run',
+      onConfirm: () => command('stop', 'Stop', 'Stop requested.'),
+    });
+
+  const confirmPause = () =>
+    Modal.confirm({
+      title: 'Pause this run?',
+      content: `No new chunks start. ${inFlight ? `The ${inFlight} running ${inFlight === 1 ? 'chunk finishes' : 'chunks finish'} normally, so nothing is cut off or written twice. ` : ''}Finished chunks are kept. Choose Resume to carry on from where it stopped.`,
+      confirmButtonText: 'Pause',
+      onConfirm: () => command('pause', 'Pause', 'Pausing: no new chunks will start.'),
+    });
+
+  const confirmRetry = () =>
+    Modal.confirm({
+      title: `Retry ${unfinished || ''} unfinished ${unfinished === 1 ? 'chunk' : 'chunks'}?`.replace('  ', ' '),
+      content:
+        run.config.delivery === 'direct'
+          ? 'Chunks that failed part-way may have sent some events already, so retrying can deliver those events twice.'
+          : 'Completed chunks are kept. In Lake mode only the newest attempt of each chunk is counted and sent.',
+      confirmButtonText: 'Retry',
+      onConfirm: () => command('retry', 'Retry', 'Retrying unfinished chunks.'),
+    });
+
+  // While the run is going, only chunks that already failed are retried; running chunks are left alone.
+  const confirmRetryFailed = () =>
+    Modal.confirm({
+      title: `Retry ${failed} failed ${failed === 1 ? 'chunk' : 'chunks'} now?`,
+      content: `They go back in the queue behind the waiting chunks. Running chunks are not touched. ${
+        run.config.delivery === 'direct' || run.config.delivery === 'export'
+          ? 'A chunk that failed part-way may have written some events already, so retrying can write those events twice.'
+          : 'In Lake mode only the newest attempt of each chunk is counted and sent.'
+      }`,
+      confirmButtonText: 'Retry failed',
+      onConfirm: () => command('retryFailed', 'Retry failed', 'Retrying failed chunks.'),
+    });
+
+  const multi = !!run.config.lake?.destinations?.length;
+  const failedBatches = run.cache?.deliveries?.filter((b) => b.status === 'failed').length ?? 0;
+  const sendLabel = multi ? (failedBatches ? `Deliver ${failedBatches} failed ${failedBatches === 1 ? 'batch' : 'batches'} again` : 'Deliver') : 'Send to Stream';
+  const confirmSend = () => {
+    if (multi) {
+      const dests = runDestinations(run.config);
+      const lines = failedBatches
+        ? [
+            `Reruns only the ${fmtNum(failedBatches)} failed ${failedBatches === 1 ? 'batch' : 'batches'}; batches that finished are not delivered again.`,
+            'A failed batch may already have delivered some of its events. Lake and Lakehouse destinations with tags can tell those apart (see the Destinations table); Stream destinations may receive them twice.',
+          ]
+        : [
+            `The cache dataset "${run.config.lake?.datasetId}" holds ${fmtNum(run.cache?.verifyCount)} events from ${leaves.length} chunks.`,
+            `It is delivered to ${dests.map(describeDestination).join(', ')}, in batches of chunks, ${run.config.concurrency} ${run.config.concurrency === 1 ? 'search' : 'searches'} at a time.`,
+          ];
+      lines.push(run.config.lake?.deleteAfterSend ? 'The cache is deleted once every destination has its data.' : 'The cache is kept until you delete it.');
+      Modal.confirm({ title: `${sendLabel}?`, content: lines.join(' '), confirmButtonText: sendLabel, onConfirm: () => command('send', 'Send', 'Delivery started.') });
+      return;
+    }
+    const lines = [
+      `The cache dataset "${run.config.lake?.datasetId}" holds ${fmtNum(run.cache?.verifyCount)} events from ${leaves.length} chunks.`,
+      'One search will read it and send everything to Stream.',
+      run.config.lake?.deleteAfterSend ? 'The dataset is deleted after the send succeeds.' : 'The dataset is kept until you delete it.',
+    ];
+    if (run.cache?.send === 'failed') lines.push('An earlier send failed part-way, so some events may already be at the destination and could arrive twice. Check the destination first.');
+    Modal.confirm({ title: 'Send to Stream?', content: lines.join(' '), confirmButtonText: 'Send to Stream', onConfirm: () => command('send', 'Send', 'Send started.') });
+  };
+
+  const confirmDeleteCache = () =>
+    Modal.danger({
+      title: 'Delete the cache dataset?',
+      content: `Lake dataset "${run.config.lake?.datasetId}" and the events in it are deleted. This can't be undone. Cribl can take 24 hours or more to finish removing it.`,
+      confirmButtonText: 'Delete dataset',
+      onConfirm: () => command('deleteCache', 'Delete cache', 'Cache dataset deleted.'),
+    });
+
+  const confirmDeleteRun = () =>
+    Modal.danger({
+      title: 'Delete this run?',
+      content: `"${run.config.name}" is removed from the app. Nothing in Cribl Search, Lake or your destinations is deleted.${cacheLeft ? ' Its cache dataset is kept; delete it from Cache datasets.' : ''}`,
+      confirmButtonText: 'Delete run',
+      onConfirm: () => act('Delete run', () => deleteRun(run)).then(() => navigate('/')),
+    });
+
+  // Runs execute on Cribl. Older runs still on the browser engine can be moved there; nothing moves the other way.
+  const confirmMove = () =>
+    Modal.warning({
+      title: 'Run this on Cribl instead?',
+      content: 'The server-side engine takes over. You can close the browser and the run keeps going. Its searches use the app’s permissions.',
+      confirmButtonText: 'Move run',
+      onConfirm: () => act('Move run', () => moveRun(run, 'backend'), 'Run moved.'),
+    });
+
+  const tabs = [
+    { key: 'chunks', name: `Chunks (${leaves.length})`, href: `/runs/${run.id}` },
+    { key: 'results', name: 'Results', href: `/runs/${run.id}/results` },
+    { key: 'validation', name: 'Validation', href: `/runs/${run.id}/validation` },
+    { key: 'activity', name: 'Activity', href: `/runs/${run.id}/activity` },
+  ];
+
+  return (
+    <>
+      <PageHeader
+        breadcrumbs={<Breadcrumbs><Breadcrumb href="/">Runs</Breadcrumb><Breadcrumb>{run.config.name}</Breadcrumb></Breadcrumbs>}
+        actions={
+          <div className="row">
+            <HelpTip placement="bottom" label="this run" text="Stop cancels running searches. Retry unfinished runs failed or stopped chunks again and keeps finished ones. Run again copies the settings to a new run. The run keeps going on Cribl when you close the app." />
+            <RunStatusPill status={run.status} />
+            <EnginePill engine={run.engine} />
+            {canSend && <Button variant="primary" leadingIcon={Stream} onClick={confirmSend} pending={busy === 'Send'}>{sendLabel}</Button>}
+            {run.status === 'running' && <Button variant="secondary" leadingIcon={Pause} onClick={confirmPause} pending={busy === 'Pause'}>Pause</Button>}
+            {paused && <Button variant="secondary" onClick={() => setResizeOpen(true)}>Change chunk size</Button>}
+            {paused && <Button variant="primary" leadingIcon={Play} onClick={() => command('resume', 'Resume', 'Resuming. The next chunks start within a minute.')} pending={busy === 'Resume'}>Resume</Button>}
+            {(run.status === 'running' || paused) && <Button appearance="danger" onClick={confirmStop} pending={busy === 'Stop'}>Stop run</Button>}
+            {canRetry && <Button leadingIcon={Reload} onClick={confirmRetry} pending={busy === 'Retry'}>Retry unfinished</Button>}
+            {!active && !paused && <Button variant={canRetry || canSend ? 'secondary' : 'primary'} leadingIcon={Copy} onClick={() => navigate('/runs/new', { state: runAgainState(run) })}>Run again</Button>}
+            <Menu trigger={<IconButton icon={Ellipsis} aria-label="More actions" variant="tertiary" />}>
+              <Menu.Item label="Download report (Markdown)" onPress={downloadReport} />
+              <Menu.Item label="Show the query each chunk runs" onPress={() => setQueriesOpen(true)} />
+              {run.status === 'running' && <Menu.Item label="Change chunks at a time" onPress={() => setResizeOpen(true)} />}
+              {active && <Menu.Item label="Copy settings to a new run" onPress={() => navigate('/runs/new', { state: runAgainState(run) })} />}
+              {run.engine === 'browser' && backend?.available && (active ? true : run.status !== 'completed') && (
+                <Menu.Item label="Run on Cribl (server-side)" onPress={confirmMove} />
+              )}
+              {cacheLeft && !active && <Menu.Item label="Delete cache dataset" variant="danger" onPress={confirmDeleteCache} />}
+              <Menu.Item label="Delete run" variant="danger" disabled={active} onPress={confirmDeleteRun} />
+            </Menu>
+          </div>
+        }
+        navigation={<TabNav aria-label="Run sections" activeKey={tab} items={tabs} />}
+      />
+      <ResizeModal
+        run={run}
+        isOpen={resizeOpen}
+        onClose={() => setResizeOpen(false)}
+        maxChunks={settings.maxChunks}
+        maxConcurrency={settings.maxConcurrency}
+        onApply={(c) => act('Change chunk size', () => sendCommand(run, 'resize', c), c.chunkSeconds ? 'Chunk size changed for the chunks that had not started.' : 'Changed.')}
+      />
+      <ChunkQueriesDrawer isOpen={queriesOpen} onClose={() => setQueriesOpen(false)} config={run.config} runId={run.id} chunks={leaves} tz={run.config.timeZone} />
+      <div className="content">
+        {run.status === 'running' && waitingToStart(run, Date.now()) && (
+          <div className="span-12">
+            <Alert appearance="info" title={`Starts ${fmtTime(Math.floor(run.startAt! / 1000), run.config.timeZone).slice(0, 16)}`}>
+              {`This run has a staggered or delayed start, so no search runs before then. Stop cancels it.`}
+            </Alert>
+          </div>
+        )}
+        {waitingFor && (
+          <div className="span-12">
+            <Alert appearance="info" title={`Part ${run.part?.n ?? ''} of ${run.part?.of ?? ''}: waiting for the previous part`.replace('Part  of : ', '')} action={{ label: 'Open previous part', onClick: () => navigate(`/runs/${waitingFor}`) }}>
+              This run starts when the part before it finishes, so the parts run one after another.
+            </Alert>
+          </div>
+        )}
+        {run.alerted && (run.alerted.sent || run.alerted.error) && (
+          <div className="span-12">
+            <Alert appearance={run.alerted.error ? 'warning' : 'info'} layout="inline">
+              {run.alerted.error ? `The finish alert could not be sent: ${run.alerted.error}` : `Finish alert sent ${fmtAgo(run.alerted.at)}.`}
+            </Alert>
+          </div>
+        )}
+        {paused && (
+          <div className="span-12">
+            <Alert appearance="warning" title="Paused" action={{ label: 'Resume', onClick: () => command('resume', 'Resume', 'Resuming. The next chunks start within a minute.') }}>
+              {inFlight
+                ? `No new chunks start. ${inFlight} running ${inFlight === 1 ? 'chunk is' : 'chunks are'} finishing.`
+                : `Paused${run.pausedAt ? ` since ${fmtStamp(run.pausedAt)}` : ''}. ${unfinished} ${unfinished === 1 ? 'chunk is' : 'chunks are'} waiting. Resume carries on where it stopped.`}
+            </Alert>
+          </div>
+        )}
+        {stale && (
+          <div className="span-12">
+            <Alert
+              appearance="warning"
+              title="The engine hasn't checked in recently"
+              action={run.engine === 'browser' && backend?.available ? { label: 'Run on Cribl', onClick: confirmMove } : undefined}
+            >
+              {run.engine === 'backend'
+                ? `Last activity ${fmtAgo(run.heartbeat?.at ?? run.updatedAt)}. The server-side engine normally advances runs every minute. Check that backend functions are enabled and the app's schedule is running; the run picks up where it left off when the engine is back.`
+                : `Last activity ${fmtAgo(run.heartbeat?.at ?? run.updatedAt)}. ${browserEngine.driving.has(run.id) ? 'This tab is driving it now.' : 'This tab will pick it up within a few seconds.'}`}
+            </Alert>
+          </div>
+        )}
+        {run.engine === 'browser' && active && !stale && (
+          <div className="span-12">
+            <Alert appearance="info" layout="inline">
+              This run started before runs moved to Cribl, so it still executes in the browser and only advances while a tab has the app open. Choose Run on Cribl in the menu to move it.
+            </Alert>
+          </div>
+        )}
+        {run.handedOff && run.engine === 'browser' && active && (
+          <div className="span-12">
+            <Alert appearance="warning" title="Moved to the browser for your permissions">
+              {`The server-side engine acts only with the app's own grants, and Cribl refused a call: ${run.handedOff.reason} This older run continues in the browser while a tab has the app open. The app no longer moves runs to the browser; an admin approves the app's policies instead (they include the Search export and send permissions), then choose Run on Cribl.`}
+            </Alert>
+          </div>
+        )}
+        {run.cache?.error && <div className="span-12"><Alert appearance="danger" title="Lake cache">{run.cache.error}</Alert></div>}
+
+        {failures.length > 0 && (
+          <div className="span-12">
+            <Alert
+              appearance="danger"
+              title={`${fmtNum(failed)} ${failed === 1 ? 'chunk' : 'chunks'} failed`}
+              action={canRetry ? { label: 'Retry unfinished', onClick: confirmRetry } : active ? { label: 'Retry failed now', onClick: confirmRetryFailed } : undefined}
+            >
+              <ul className="tight-list">
+                {failures.slice(0, 4).map((g) => (
+                  <li key={g.reason}>{`${g.reason} (${g.chunks.length === 1 ? g.chunks[0] : `${fmtNum(g.chunks.length)} chunks`})`}</li>
+                ))}
+                {failures.length > 4 && <li>{`And ${failures.length - 4} other causes. See the Chunks table.`}</li>}
+              </ul>
+            </Alert>
+          </div>
+        )}
+
+        <div className="span-3">
+          <Metric
+            label="Progress"
+            help="Share of chunks finished. Split chunks are replaced by their two halves."
+            value={`${Math.round(stats.fraction * 100)}%`}
+            hint={`${fmtNum(done)} of ${fmtNum(leaves.length)} chunks${failed ? ` · ${fmtNum(failed)} failed` : ''}${stats.running ? ` · ${stats.running} running` : ''}${run.chunks.length !== leaves.length ? ` · ${run.chunks.length - leaves.length} split` : ''}`}
+          />
+        </div>
+        <div className="span-3">
+          <Metric
+            label={run.cache && !run.config.export ? 'Events in cache' : 'Events'}
+            help="Events the chunks returned, exported or sent, counted from each chunk's Cribl Search job."
+            value={fmtNum(events)}
+            hint={run.config.lake?.destinations?.length && run.cache?.deliveries
+              ? (() => { const p = deliveryProgress(run.config.lake!.destinations!, run.cache!.deliveries); const done = p.filter((x) => x.total && x.completed === x.total).length; return `Delivered to ${done} of ${p.length} destinations`; })()
+              : run.cache?.sendEvents !== undefined ? `${fmtNum(run.cache.sendEvents)} delivered` : stats.eventsPerMinute !== undefined ? `${fmtNum(stats.eventsPerMinute)} per minute` : undefined}
+          />
+        </div>
+        <div className="span-3">
+          <Metric
+            label={run.status === 'running' || paused ? 'Time left' : 'Duration'}
+            help="Estimated from the typical chunk duration and how many waves of chunks remain. Before any chunk finishes, it uses the estimate New run made. While paused, it is the time left once you resume."
+            value={run.status === 'running' || paused ? (stats.etaMs !== undefined ? `≈ ${fmtDuration(stats.etaMs)}${paused ? ' after Resume' : ''}` : 'Estimating…') : fmtDuration(stats.elapsedMs)}
+            hint={`${run.status === 'running' || paused ? `${fmtDuration(stats.elapsedMs)} so far${stats.totalMs !== undefined ? ` · ≈ ${fmtDuration(stats.totalMs)} in total` : ''} · ` : ''}started ${fmtStamp(run.startedAt ?? run.createdAt)}${stats.typicalChunkMs ? ` · ${fmtDuration(stats.typicalChunkMs)} per chunk` : ''}`}
+          />
+        </div>
+        <div className="span-3"><Metric help="When the server-side engine last checked this run. It checks every minute; if it stops, a banner says so." label="Engine heartbeat" value={fmtAgo(run.heartbeat?.at)} hint={run.engine === 'backend' ? 'Server-side, every minute' : 'In this browser'} /></div>
+        <div className="span-12 panel">
+          <RunTimeline run={run} selected={segment} onSelect={(sg) => { setSegment(sg); if (sg && tab !== 'chunks') navigate(`/runs/${run.id}`); }} />
+        </div>
+
+        {tab === 'chunks' && <ChunksTab run={run} segment={segment} onClearSegment={() => setSegment(undefined)} />}
+        {tab === 'validation' && <ValidationTab run={run} />}
+        {tab === 'activity' && <ActivityTab run={run} />}
+        {tab === 'results' && <RunResultsTab run={run} />}
+      </div>
+    </>
+  );
+}
+
+function rowsFor(run: Run): ChunkRow[] {
+  const tz = run.config.timeZone;
+  return [...leafChunks(run.chunks)]
+    .sort((a, b) => a.earliest - b.earliest)
+    .map((c: Chunk) => ({
+      id: c.id,
+      window: `${fmtTime(c.earliest, tz)} → ${fmtTime(c.latest, tz)}`,
+      status: c.status,
+      throttled: c.jobStatus === 'throttled',
+      attempts: Math.max(c.tries ?? 0, c.attempts), // every launch, including before a Retry
+      events: fmtNum(c.eventCount),
+      sent: c.sentCount === undefined && c.droppedCount === undefined ? EMPTY_CELL_PLACEHOLDER : `${fmtNum(c.sentCount)} / ${fmtNum(c.droppedCount ?? 0)}`,
+      duration: c.startedAt ? fmtDuration((c.completedAt ?? Date.now()) - c.startedAt) : EMPTY_CELL_PLACEHOLDER,
+      detail: c.error ?? (c.splitFrom ? `Split from ${c.splitFrom}` : ''),
+      jobId: c.jobId ?? c.lastJobId ?? '',
+      truncated: !!c.maybeTruncated,
+      minimum: !!c.countIsMinimum,
+      source: c.check?.source !== undefined ? fmtNum(c.check.source) : c.check?.jobId ? 'Counting…' : c.check?.error ? 'Count failed' : EMPTY_CELL_PLACEHOLDER,
+      sourceMismatch: !!run.countCheck?.mismatched?.includes(c.id),
+    }));
+}
+
+type ChunkFilter = 'all' | 'active' | 'failed' | 'waiting' | 'done' | 'limit' | 'retried' | 'mismatch';
+
+const FILTERS: { id: ChunkFilter; label: string; test: (r: ChunkRow) => boolean }[] = [
+  { id: 'all', label: 'All chunks', test: () => true },
+  { id: 'active', label: 'Running', test: (r) => r.status === 'running' || r.status === 'launching' },
+  { id: 'failed', label: 'Failed', test: (r) => r.status === 'failed' || r.status === 'canceled' },
+  { id: 'waiting', label: 'Waiting', test: (r) => r.status === 'pending' },
+  { id: 'done', label: 'Done', test: (r) => r.status === 'completed' },
+  { id: 'limit', label: 'Hit the row limit', test: (r) => r.truncated },
+  { id: 'retried', label: 'Retried', test: (r) => r.attempts > 1 },
+  { id: 'mismatch', label: 'Differs from source', test: (r) => r.sourceMismatch },
+];
+
+function ChunksTab({ run, segment, onClearSegment }: { run: Run; segment?: Segment; onClearSegment: () => void }) {
+  const all = useMemo(() => rowsFor(run), [run]);
+  const [filter, setFilter] = useState<ChunkFilter>('all');
+  const [text, setText] = useState('');
+  const counts = useMemo(() => Object.fromEntries(FILTERS.map((f) => [f.id, all.filter(f.test).length])) as Record<ChunkFilter, number>, [all]);
+  const rows = useMemo(() => {
+    const t = text.trim().toLowerCase();
+    const inSeg = segment ? new Set(segment.ids) : undefined;
+    const test = FILTERS.find((f) => f.id === filter)!.test;
+    return all.filter((r) => test(r) && (!inSeg || inSeg.has(r.id)) && (!t || `${r.id} ${r.window} ${r.detail} ${r.jobId}`.toLowerCase().includes(t)));
+  }, [all, filter, text, segment]);
+  const c = run.cache;
+  return (
+    <>
+      {c && (
+        <div className="span-12">
+          <Card>
+            <Card.Header>
+              <Card.Title>{run.config.export ? `Export to ${run.config.export.kind === 'lake' ? 'Lake' : 'Search'} dataset` : 'Lake cache'}</Card.Title>
+              <Card.Description>
+                {run.config.export
+                  ? `${run.config.export.datasetId}${run.config.export.kind === 'lake' ? ` · Lake ${run.config.export.lakeId ?? 'default'}` : ` · Lakehouse${run.config.export.create?.engineId ? ` engine ${run.config.export.create.engineId}` : ''}`}`
+                  : `${run.config.lake?.datasetId} · Lake ${run.config.lake?.lakeId}`}
+              </Card.Description>
+            </Card.Header>
+            <Card.Content>
+              <div className="stack-md">
+                <div className="row">
+                  <Text variant="body-sm-semibold">Create</Text><StepPill status={c.create} />
+                  <Text variant="body-sm-semibold">Count</Text><StepPill status={c.verify} />
+                  {!run.config.export && (
+                    <>
+                      <Text variant="body-sm-semibold">{run.config.lake?.destinations?.length ? 'Deliver' : 'Send'}</Text><StepPill status={c.send} />
+                      <Text variant="body-sm-semibold">Delete</Text><StepPill status={c.cleanup} />
+                    </>
+                  )}
+                </div>
+                {run.config.export?.create?.engineId && c.create === 'pending' && c.engineStatus && c.engineStatus !== 'ready' && (
+                  <Alert appearance="info" layout="inline">
+                    {`Waiting for lakehouse engine ${run.config.export.create.engineId} to be Ready (now ${c.engineStatus}). Chunks start once the engine and the dataset exist. The run gives up after an hour.`}
+                  </Alert>
+                )}
+                {c.verify === 'running' && (
+                  <Text variant="body-sm-normal" color="subtle">
+                    Counting {run.config.export ? 'the dataset' : 'the cache'} until two counts 30 seconds apart match ({fmtNum(c.verifyCount)} so far). New Lake data takes a little while to become searchable.
+                  </Text>
+                )}
+                {c.note && <Text variant="body-sm-normal">{c.note}</Text>}
+                {run.status === 'waiting_to_send' && !c.sendRequested && (
+                  <Alert appearance="info" layout="inline">{run.config.lake?.destinations?.length ? 'Nothing has been delivered. Choose Deliver when you\'re ready.' : 'Nothing has been sent. Choose Send to Stream when you\'re ready.'}</Alert>
+                )}
+                {!!run.config.lake?.destinations?.length && (
+                  <div className="stack-sm">
+                    <HelpHeading help="Each destination is fed from the cache in batches of chunks. Counts come from each batch's search statistics: events sent to Stream, or written to the dataset.">Destinations</HelpHeading>
+                    <Table aria-label="Destinations" columns={destColumns} items={destRows(run)} density="compact" visibleColumns={['destination', 'state', 'batches', 'events', 'dropped', 'detail']} />
+                  </div>
+                )}
+              </div>
+            </Card.Content>
+          </Card>
+        </div>
+      )}
+      <div className="span-12 stack-sm">
+        <FilterToolbar
+          selectedKeys={new Set()}
+          filterInputProps={{ label: 'Filter chunks', placeholder: 'Filter chunks', value: text, onChange: setText }}
+          renderActions={() => (
+            <div className="row-tight">
+              {FILTERS.filter((f) => f.id === 'all' || counts[f.id] > 0).map((f) => (
+                <BooleanPillter key={f.id} label={`${f.label} (${fmtNum(counts[f.id])})`} checked={filter === f.id} onPress={() => setFilter(f.id)} />
+              ))}
+              {segment && <BooleanPillter label={`Time segment (${segment.chunks})`} checked onPress={onClearSegment} />}
+            </div>
+          )}
+        />
+        <Table aria-label="Chunks" columns={chunkColumns} items={rows} density="compact"
+          visibleColumns={['id', 'window', 'status', 'attempts', 'events', 'sent', ...(run.config.verifyCounts ? ['source' as const] : []), 'duration', 'jobId', 'detail']} />
+        {!rows.length && <Text color="subtle">No chunks match these filters.</Text>}
+      </div>
+      <div className="span-12 panel stack-sm">
+        <HelpHeading help="The query as the run sent it to each chunk, with the delivery stage the app added.">Query</HelpHeading>
+        <div className="mono">{run.config.query}</div>
+        <Text variant="body-sm-normal" color="subtle">
+          {run.config.chunkLabel} chunks · {run.config.concurrency} at a time · {run.config.order === 'newest' ? 'newest first' : 'oldest first'} · {tzLabel(run.config.timeZone)} · row limit {fmtNum(run.config.rowLimit)}
+          {run.config.autoSplit ? ' · auto-split on' : ''} · {run.config.retries} retries · created by {run.createdBy ?? 'unknown'}
+        </Text>
+      </div>
+    </>
+  );
+}
+
+function ValidationTab({ run }: { run: Run }) {
+  const checks = useMemo(() => validateRun(run), [run]);
+  return (
+    <div className="span-12 panel stack-md">
+      <HelpHeading help="Compares events counted in Cribl Search with events sent or written, so you can see anything dropped.">Reconciliation</HelpHeading>
+      <Text variant="body-sm-normal" color="subtle">
+        Figures come from Cribl Search job metrics. They show nothing was lost between the query and the send, not what the destination received.
+      </Text>
+      {checks.map((c) => (
+        <div key={c.id} className="row-between">
+          <div className="stack-sm grow">
+            <Text variant="body-md-semibold">{c.label}</Text>
+            <Text variant="body-sm-normal" color="subtle">{c.detail}</Text>
+          </div>
+          <Pill variant="muted" appearance={CHECK_PILL[c.state][0]}>{CHECK_PILL[c.state][1]}</Pill>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ActivityTab({ run }: { run: Run }) {
+  const lines = [...run.log].reverse();
+  return (
+    <div className="span-12 panel stack-sm">
+      <div className="row-between">
+        <HelpHeading help="The run's log: launches, retries, splits, commands and errors.">Activity</HelpHeading>
+        <Text variant="body-sm-normal" color="subtle">Newest first · last {run.log.length} entries</Text>
+      </div>
+      {lines.map((l, i) => (
+        <div key={i} className="log-line">
+          <Text variant="body-sm-normal" color="subtle">{fmtStamp(l.at)}:{String(new Date(l.at).getSeconds()).padStart(2, '0')}</Text>
+          <Text variant="body-sm-semibold" color={l.level === 'error' ? 'attention' : l.level === 'warn' ? 'warning' : 'subtle'}>{l.level}</Text>
+          <Text variant="body-sm-normal">{l.chunkId ? `[${l.chunkId}] ` : ''}{l.message}</Text>
+        </div>
+      ))}
+      {!lines.length && <Text color="subtle">No activity yet.</Text>}
+      <div><Button size="sm" leadingIcon={Play} variant="tertiary" onClick={() => browserEngine.wake()}>Refresh</Button></div>
+    </div>
+  );
+}

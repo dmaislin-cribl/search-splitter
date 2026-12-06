@@ -1,0 +1,536 @@
+<!-- @cribl/apps:managed:begin -->
+# Cribl App Platform Developer Guide
+
+## Versioning
+
+`npm run package` increments your app version before creating the archive. By default, it increments the patch version, for example `1.0.0` to `1.0.1`.
+
+Use these flags to choose a different version bump:
+
+- `npm run package -- --minor` increments the minor version and resets patch to `0`.
+- `npm run package -- --major` increments the major version and resets minor and patch to `0`.
+- `npm run package -- --version X.Y.Z` sets the exact version.
+
+
+## Global Variables
+
+The following are set on `window` automatically when your app runs inside Cribl. They are read-only and always present — do **NOT** define, assign, or polyfill them in your app code, Vite config, or environment files.
+
+| Variable | Example | Description |
+|---|---|---|
+| `CRIBL_API_URL` | `https://localhost:9000/api/v1` | Base URL for all Cribl API calls |
+| `CRIBL_BASE_PATH` | `/app-ui/my-app` | The base path your app is mounted at |
+
+## How to Get User Info
+
+Your app can read basic identity and profile info for the currently signed-in Cribl user via `window.getCriblUser()`. It returns a Promise that resolves to:
+
+| Field | Type | Always present? |
+|---|---|---|
+| `id` | `string` | yes |
+| `username` | `string` | yes |
+| `email` | `string` | no |
+| `firstName` | `string` | no |
+| `lastName` | `string` | no |
+| `initials` | `string` | no |
+
+Example:
+
+```js
+const user = await window.getCriblUser();
+console.log(`Hello, ${user.firstName ?? user.username}!`);
+```
+
+The result is memoized — subsequent calls return the same resolved Promise. `getCriblUser` is read-only; do not redefine it.
+
+## How API Calls Work (Fetch Proxy)
+
+Your app runs inside a sandboxed iframe. The platform **automatically intercepts all `fetch()` calls** to `CRIBL_API_URL` and proxies them through the parent window. This is transparent to your code — just use `fetch()` normally.
+
+**What the proxy does for you:**
+- Injects authentication headers (your app never sees or handles auth tokens)
+- Rewrites URLs to scope requests to your app
+- Streams responses back to your app
+
+**What this means for your code:**
+- Use `fetch()` as normal — it just works
+- You do NOT need to handle authentication
+- You cannot override or replace `window.fetch` (it is locked)
+- Requests that don't target `CRIBL_API_URL` are passed through directly (no proxy)
+
+### URL Rewriting Rules
+
+The proxy applies these rewrites automatically:
+
+| What you call | What actually happens | Why |
+|---|---|---|
+| `fetch(CRIBL_API_URL + '/kvstore/my-key')` | Rewritten to `/api/v1/a/{yourAppId}/kvstore/my-key` | Scopes KV store access to your app |
+| `fetch(CRIBL_API_URL + '/proxy/some/path')` | Rewritten to `/api/v1/a/{yourAppId}/proxy/some/path` | Scopes proxy calls to your app |
+| `fetch('https://api.example.com/data')` | Rewritten to `/api/v1/a/{yourAppId}/proxy/api.example.com/data` | External calls are routed through the platform proxy |
+| `fetch(CRIBL_API_URL + '/search/jobs')` | Passed through as-is | Standard API calls are not rewritten |
+
+**Important:** Your app cannot access other apps' resources. Any request targeting a different app ID will be rejected.
+
+### Request Timeout
+
+Proxied requests time out after **30 seconds** if no response is received. Use `AbortController` if you need to cancel requests earlier.
+
+## Confirming Destructive Operations
+
+Cribl API calls act on real customer configuration and data. Some are **volatile** — they remove or irreversibly overwrite state — and have caused apps to delete things users did not expect. **Always confirm with the user before performing a volatile operation, and never trigger one automatically (e.g. on page load, render, or a background timer).**
+
+**Volatile operations that require confirmation:**
+- **`DELETE` requests** — always. This includes deleting KV store keys, config resources (inputs, outputs, pipelines, routes, lookups, etc.), and any collection or child resource.
+- **`PUT` / `POST` / `PATCH` requests that overwrite or replace** existing configuration or data (e.g. replacing a pipeline definition, bulk-updating routes).
+
+**How to confirm:**
+- Require an explicit, deliberate user action (a button click) to start the operation — do not act on implicit signals.
+- Before calling the API, show a confirmation prompt that names **exactly what will be affected** (the resource name/id and the action) and warns when the action cannot be undone.
+- After the operation, report the outcome (success or failure) back to the user.
+
+Read-only operations (`GET`) never need confirmation.
+
+## Platform APIs
+
+API endpoint definitions are available in `openapi.json` (if downloaded during project setup).
+
+### Key-Value Store
+
+**Do NOT use browser storage — `localStorage`, `sessionStorage`, `IndexedDB`, or cookies — for app data.** Your app runs in a sandboxed iframe where browser storage is unreliable (it can be partitioned, cleared, or blocked by the browser or platform) and is never shared across users, devices, or sessions. **Use the app-scoped KV store below for all persistence** — user preferences, app state, cached results, and any data that must survive a reload.
+
+Each app has a scoped KV store. Use `CRIBL_API_URL` as the base — the proxy handles scoping.
+
+| Operation | Method | URL | Body |
+|---|---|---|---|
+| Get | GET | `CRIBL_API_URL + '/kvstore/the/path/to/key'` | — |
+| Set | PUT | `CRIBL_API_URL + '/kvstore/the/path/to/key'` | value |
+| Delete | DELETE | `CRIBL_API_URL + '/kvstore/the/path/to/key'` | — |
+| List keys | POST | `CRIBL_API_URL + '/kvstore/keys'` | `{ prefix: 'my/key/prefix' }` |
+
+### Config Group Context
+
+Cribl REST API endpoints that don't begin with `/system/` are contextual and can be called in the context of a config group using the prefix `/m/:groupId`. Config groups can be listed using the `/master/groups` endpoint.
+
+Endpoints beginning with `/search/` should ALWAYS use `groupId` set to `default_search` — for example: `/m/default_search/search/jobs`. Never use any other group ID for search endpoints.
+
+When asked to build a feature, always inspect Cribl REST APIs and understand the context of the request before starting to build.
+
+### External API Calls
+
+To call external APIs, just use `fetch()` with the full URL. The platform will automatically route these through your app's proxy endpoint. The external domain must be declared in your app's `config/proxies.yml`.
+
+### proxies.yml — External Domain Configuration
+
+Your app must declare every external domain it needs to access in `config/proxies.yml`. This file lives in your project's `config/` directory and gets packaged with your app. Admins can see exactly which external endpoints your app communicates with at install time.
+
+**Schema:**
+
+```yaml
+# config/proxies.yml
+# Top-level keys are domain:port pairs (port optional, defaults to 443)
+
+api.openai.com:
+  timeout: 10000          # Optional: request timeout in ms (1000–120000, default 30000)
+
+  # Optional: verify the upstream TLS certificate chain. Defaults to `true`.
+  # Set to `false` only when targeting trusted internal endpoints that present
+  # self-signed or otherwise untrusted certificates.
+  rejectUnauthorized: true
+
+  paths:                   # Optional: control which URL paths are allowed
+    allowlist:             # Prefix match — request path must start with one of these
+      - /v1/chat/
+      - /v1/models
+    blocklist:             # Prefix match — these paths are always blocked (takes precedence over allowlist)
+      - /v1/admin/
+
+  headers:                 # Optional: control header forwarding and injection
+    inject:                # Headers to add to every outgoing request to this domain
+      x-api-key: "'static-key'"
+      Authorization: "'Bearer ' + kv.openaiApiKey"
+      x-custom: kv.myHeaderValue
+    allowlist:             # Only forward these headers from the original request (supports wildcards)
+      - content-type
+      - accept
+      - x-custom-*
+    blocklist:             # Never forward these headers (takes precedence, supports wildcards)
+      - x-internal-*
+```
+
+**Header injection expressions** support:
+- String literals: `"'my-static-value'"`
+- KV store lookups: `kv.mySecretKey` (resolves encrypted KV values at request time)
+- Concatenation: `"'Bearer ' + kv.apiToken"`
+
+**Security notes:**
+- Sensitive headers (`cookie`, `authorization`, `proxy-authorization`, `host`, `connection`, `transfer-encoding`) are always stripped from the original request before forwarding — use `headers.inject` to set auth headers instead
+- The platform validates target domains against SSRF protections (private/reserved IPs are blocked)
+- Requests are rate-limited per app (100 requests/minute)
+- All proxied requests use HTTPS
+- Upstream TLS certificates are verified by default (`rejectUnauthorized: true`). Disable only for trusted internal endpoints with self-signed certs.
+
+**Example — minimal config for a single API:**
+
+```yaml
+# config/proxies.yml
+api.example.com:
+  headers:
+    inject:
+      Authorization: "'Bearer ' + kv.apiKey"
+```
+
+**Example — multiple domains with path restrictions:**
+
+```yaml
+# config/proxies.yml
+api.openai.com:
+  timeout: 60000
+  paths:
+    allowlist:
+      - /v1/chat/completions
+      - /v1/embeddings
+  headers:
+    inject:
+      Authorization: "'Bearer ' + kv.openaiKey"
+
+hooks.slack.com:
+  paths:
+    allowlist:
+      - /services/
+  headers:
+    inject:
+      Content-Type: "'application/json'"
+```
+
+**How it connects to fetch:** When your app calls `fetch('https://api.openai.com/v1/chat/completions', ...)`, the platform rewrites this to `/api/v1/a/{yourAppId}/proxy/api.openai.com/v1/chat/completions`, looks up `api.openai.com` in your `proxies.yml`, validates the path, injects headers, and forwards the request.
+
+### policies.yml — Product API Access Configuration
+
+Your app can declare which Cribl product API paths it needs to access in `config/policies.yml`. This file lives in your project's `config/` directory and gets packaged with your app. Admins can see exactly which platform resources your app requires at install time.
+
+When an admin shares your app with a user, the declared policies are automatically granted to that user for the duration of any request made through your app. Treat `policies.yml` as the complete list of Cribl API paths your app can reach — do not rely on the signed-in user's own role permissions (see **Authorize with policiesOnly** below).
+
+**Schema:**
+
+```yaml
+# config/policies.yml
+policies:
+  - object: '/system/lookups'       # Cribl product API path
+    actions: ['GET']                 # HTTP methods: GET, POST, PUT, PATCH, DELETE, or ['*'] for all
+  - object: '/products/stream/groups'
+    actions: ['GET']
+```
+
+**Rules:**
+- Only declare paths your app genuinely needs — admins review these at install time
+- App-scoped paths (`/a/${appId}/kvstore/*`, `/a/${appId}/proxy/*`) are granted automatically via the AppUser role when an admin shares your app — do not redeclare them here
+
+**Worker (`/w/:wid`) vs group (`/m/:gid`) paths:** Some APIs are available at both `/w/:wid/...` and `/m/:gid/...`. Each prefix is a separate policy `object`.
+
+- **App calls `/m/:gid/...`:** Declare those paths only.
+- **App calls `/w/:wid/...`:** Declare those paths **and** the matching `/m/:gid/...` paths. Worker API requests are authorized against the group-equivalent path.
+
+**Example:**
+
+```yaml
+# config/policies.yml
+policies:
+  - object: '/system/lookups'
+    actions: ['GET']
+  - object: '/products/stream/groups'
+    actions: ['GET']
+  - object: '/products/stream/groups/*'
+    actions: ['GET'] # Required for matching child group paths
+  - object: '/m/:gid/system/projects/*'
+    actions: ['*'] # Wildcard: all methods for matching project paths
+```
+
+**Path matching:** Declaring `/products/stream/groups` covers that exact collection path only. If your app reads individual groups, include `/products/stream/groups/*` or `/products/stream/groups/:gid`; otherwise group results can be empty.
+
+**How it works:** When your app calls `fetch('/api/v1/system/lookups')`, the platform rewrites this to `/api/v1/a/{yourAppId}/system/lookups`, checks that `GET /system/lookups` is declared in your `policies.yml`, and grants access if the requesting user was shared the app by an admin.
+
+**Live preview:** editing `config/policies.yml`, `config/proxies.yml`, `config/schedules.yml`, or `package.json` while running `npm run dev` reloads the app automatically so your changes take effect without a manual refresh.
+
+### Authorize with policiesOnly
+
+New apps use the recommended **`policiesOnly`** authorization mode, which Cribl shows as **Strict mode** on the app's **Permissions** settings tab: the app can call only the Cribl product API paths declared in `config/policies.yml`, and the signed-in user's own role permissions are not available to the app.
+
+**What this means for you:** every Cribl product API path your app calls — frontend or backend — must have a matching entry in `config/policies.yml`. Write your app as if any undeclared path returns `403 Forbidden`, even when the signed-in user has that permission in their own role. A call that succeeds today only because of the user's own role is a bug that will surface as a `403`. Declare paths as you add API calls rather than discovering gaps later.
+
+**Older apps** may still use the signed-in user's own permissions in addition to `policies.yml`. An admin can turn **Strict mode** on or off for an installed app from that **Permissions** tab, so if users report that an app lost access, check whether an admin turned Strict mode on. Write every new app against `policies.yml` alone, under `policiesOnly`.
+
+## Backend Endpoints
+
+Your app can ship server-side HTTP handlers that run on the Cribl platform, alongside (or instead of) the frontend. Declare them in `config/backend.yml`:
+
+```yaml
+# config/backend.yml
+runtime: js
+endpoints:
+  - name: hello
+    script: backend/hello.ts
+    # timeout: 30   # optional execution timeout in seconds (1–900, default 30)
+    # memory: 256   # optional memory ceiling in MB (1–1024, default 256)
+```
+
+Each `script` is an ESM module exporting an async `onRequest(request, context)` that returns a `Response`:
+
+```ts
+// backend/hello.ts
+import { greeting } from './net.js';
+
+export async function onRequest(request: Request, context: { appId: string }): Promise<Response> {
+  const res = await fetch('/api/v1/system/info'); // Cribl API — must be granted in policies.yml
+  const info = await res.json();
+  return new Response(JSON.stringify({ message: greeting(context.appId), info }), {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+```
+
+Write endpoints as modern ESM — npm dependencies and relative imports (`./net.js`) are welcome. `npm run build` runs **`apps build`**, which bundles each endpoint into one self-contained CommonJS file under `backend-build/`. This is required: the platform fuses each endpoint at deploy time and does **not** resolve npm packages or relative files itself, so an unbundled `import` would fail at invocation. `node:*` builtins are left external and are available at runtime. Each bundle must stay under 5 MB.
+
+Endpoints are type-checked by `tsconfig.backend.json`, which `tsconfig.json` references — so `npm run build`'s `tsc -b` catches type errors in `backend/` before bundling. The bundle is always emitted as `.js` (a `backend/hello.ts` builds to `backend-build/backend/hello.js`) because it is generated CommonJS, not TypeScript; `apps package` rewrites the packed manifest's `script` to match. `backend-build/` is git-ignored build output — never edit it.
+
+`apps build` loads each finished bundle to verify it really exports `onRequest`, which means your endpoint's **module top-level code runs during the build**. Keep top-level scope to declarations and imports; do the work that needs config, network, or secrets inside `onRequest`, not at module scope.
+
+Inside a handler, `fetch()` reaches the Cribl API with relative paths (e.g. `/api/v1/system/info`) and any external domain declared in `proxies.yml`. Invoke a deployed endpoint at `/api/v1/a/{yourAppId}/endpoints/{name}`.
+
+**Permissions are not declared in `backend.yml`** — it is compute-shape only. Cribl API access lives in `config/policies.yml` and external egress in `config/proxies.yml`; both apply app-wide, to the frontend and every backend endpoint alike. Grant a backend endpoint's Cribl API calls the same way you grant the frontend's.
+
+**If your app is frontend-only, delete:**
+- `config/backend.yml`
+- `backend/*`
+- `tsconfig.backend.json`, and its entry in root `tsconfig.json`'s `references`
+- `config/schedules.yml` — schedules are only ever cron calls to a backend endpoint; with no backend the platform never reads this file
+
+Leave the `apps build` step in `package.json` — it's a no-op without a manifest, and removing it breaks a backend added later.
+
+### Scheduled Functions (schedules.yml)
+
+Backend endpoints can also run on a cron, via the platform Schedule API. Schedules require a
+backend — if your app is frontend-only, delete `config/schedules.yml` too. There is no `onSchedule`
+handler and no `schedule:` field on an endpoint in `config/backend.yml` — a schedule is just an
+automatic call to an endpoint you already declared there. The platform POSTs a JSON body to the
+endpoint's `onRequest` at fire time, the same handler it uses for HTTP requests.
+
+Three paths, do not mix them up:
+- **Authoring / scaffold:** `config/schedules.yml` — same pattern as `config/policies.yml` and `config/proxies.yml`.
+- **Pack `.tgz`:** `default/schedules.yml` (the packer copies `config/schedules.yml` here automatically).
+- **Installed on the Leader:** `default/<appId>/schedules.yml`. This is the Leader's installed view — never write this path in your project.
+
+Top-level keys in `config/schedules.yml` are schedule ids. Each record has `endpoint`, `cronSchedule`
+(five-field UTC cron), and an optional `bodyExpression` (a JS expression evaluated at fire time; its
+result is POSTed as the body). Do **not** nest an `id:` field inside a record — the top-level key is
+the id. Up to 10 schedules per app.
+
+```yaml
+# config/schedules.yml
+tick:
+  endpoint: tick
+  cronSchedule: '0 * * * *'
+  # bodyExpression: '{ scheduleId, scheduledFor }'
+```
+
+**Do NOT:**
+- Add an `onSchedule` handler — endpoints export only `onRequest`.
+- Add `schedule:` (or cron) to an endpoint in `config/backend.yml` — it stays compute-shape only.
+- Write `default/<appId>/schedules.yml` in your project — that path belongs to the installed app on the Leader.
+
+## React Router
+
+When using React Router, set the basename to `window.CRIBL_BASE_PATH`:
+
+```jsx
+<BrowserRouter basename={window.CRIBL_BASE_PATH}>
+```
+
+## Navigation
+
+The platform synchronizes navigation between your app and the parent Cribl UI. If you use `history.pushState()` or `history.replaceState()`, the parent URL bar will update to reflect your app's current route. Navigation changes from the parent are also forwarded to your app as `popstate` events.
+
+### Linking Out of Your App
+
+Your app runs in a sandboxed iframe, so to leave the app, set `target="_top"` (current tab) or `target="_blank"` (new tab) explicitly.
+
+**Recommended for internal navigation: use a client-side router** (React Router, Vue Router, TanStack Router, etc.) configured with `basename={window.CRIBL_BASE_PATH}`, and navigate with the router's `<Link>` (or equivalent). You get SPA-style transitions, automatic integration with the platform's URL sync, and no risk of the absolute-path pitfall in **Avoid** plain `<a>` tags.
+
+| Intent | Markup |
+|---|---|
+| Stay inside your app (recommended) | `<Link to="/page">` from your router, with `basename={window.CRIBL_BASE_PATH}` |
+| Leader UI, current tab | `<a href="/search/jobs/123" target="_top">` |
+| Leader UI, new tab | `<a href="/search/jobs/123" target="_blank">` |
+| External URL, current tab | `<a href="https://docs.cribl.io/..." target="_top">` |
+| External URL, new tab | `<a href="https://docs.cribl.io/..." target="_blank">` |
+
+**Live preview (`npm run dev`):** absolute paths resolve against your dev server, not the Leader UI, so `target="_top"` won't reach Cribl. Test those in installed mode.
+
+## Theming (Light and Dark Mode)
+
+The Cribl shell owns the theme — the user toggles light/dark in the Cribl account menu, and your app follows. **Do NOT build your own theme switcher, and do not persist a theme of your own.** Your app must work in both themes.
+
+Your app runs in a cross-origin sandboxed iframe and cannot read the host's DOM, so the platform pushes the theme to you:
+
+| Channel | What it is | When it arrives |
+|---|---|---|
+| `CRIBL_APP_LAYOUT` postMessage, `theme: 'light' \| 'dark'` | The source of truth. Theme your UI from this. | Shortly after your document loads, and again on every toggle |
+| `prefers-color-scheme` inside your iframe | The host makes this track the **Cribl** theme instead of the OS. A first-paint hint only. | At first paint, before your JS runs |
+
+### Apply the theme from `CRIBL_APP_LAYOUT`
+
+`@capra/theme` puts the light tokens on `:root` and the dark overrides under a `.dark` class, so re-theming the whole app is a single class toggle. Install this once at startup, before you render:
+
+```ts
+// src/host-theme.ts
+export type HostTheme = 'light' | 'dark';
+
+/** Applies the Cribl shell's theme to this document. Returns a teardown fn. */
+export function installThemeBridge(onTheme?: (theme: HostTheme) => void): () => void {
+  const onMessage = (event: MessageEvent) => {
+    if (event.source !== window.parent) return; // any frame can post to yours
+    const data = event.data as { type?: string; theme?: HostTheme } | null;
+    if (data?.type !== 'CRIBL_APP_LAYOUT') return;
+    if (data.theme !== 'light' && data.theme !== 'dark') return;
+    document.body.classList.toggle('dark', data.theme === 'dark');
+    onTheme?.(data.theme);
+  };
+
+  window.addEventListener('message', onMessage);
+  return () => window.removeEventListener('message', onMessage);
+}
+```
+
+Call `installThemeBridge()` from `src/main.tsx`, before `createRoot(...).render(...)`. Rules:
+
+- Use `classList.toggle('dark', ...)` — never assign `className`, that wipes any other class on the element.
+- Scope the class at `<body>` (or `<html>`): Capra portals overlays such as drawers and toasts outside your component tree, so a class on an inner wrapper leaves them light.
+- Need the theme in React (an illustration, a chart palette, a canvas color)? Pass `onTheme` and keep it in state — do not read the class back out of the DOM.
+- Libraries other than Capra (antd, MUI, a charting lib) do not see `.dark`. Hand them the theme yourself — e.g. antd's `ConfigProvider` dark algorithm.
+
+### First paint
+
+`CRIBL_APP_LAYOUT` cannot arrive before your first paint, so markup that renders before your JS — a loading skeleton in `index.html`, a splash background — has to guess. Key it off `@media (prefers-color-scheme: dark)`, which the host points at the Cribl theme by setting `color-scheme` on your iframe. Never theme components off it: it is a fallback only, it does not reflect a toggle, and Safari (WebKit) ignores the embedder's color scheme, so it can be wrong for a frame. Also add `:root { color-scheme: light dark; }` so browser-painted surfaces (scrollbars, native form controls) follow the shell.
+
+### Make both themes work
+
+- Every color comes from a design token, via the `token()` function in CSS — a hardcoded `#fff` or `#1a2532` is wrong in one of the two themes.
+- Do not hand-write `.dark` rules to patch a token that looks off; pick the semantically correct token instead.
+- Before calling a UI change done, toggle dark mode in the Cribl account menu with your app open and check both themes.
+
+## Cribl Marketplace listing
+
+- Root `README.md` is the customer-facing Marketplace overview. Write it in Markdown; raw HTML is ignored.
+- Use `AGENTS.md` for developer guidance that should not appear in the Marketplace.
+- `tags.product` accepts `stream`, `edge`, `search`, `lake`, and `insights`. It defaults to an empty array.
+
+## UI/UX
+
+Use the Capra design system for all UI code unless the user explicitly opts out.
+
+Before writing any UI or page code, fetch <https://capra.cribl.io/llms.txt> and follow the absolute links it lists — first to the Page Templates index, then to the specific template page for what you're building. Do not skip this fetch: Page Templates define how pages should be structured, and generic React/frontend patterns are not a substitute for them. If more than one template could apply, ask the user which one to use.
+
+**Best Practices**
+
+- In CSS, always use design tokens when available. Always use the custom `token()` function to reference design tokens. Never use a CSS variable directly. Tokens are what make light and dark mode work — see **Theming**.
+- React components, both from `@capra/core` and `@capra/icons`, should rarely have CSS classes applied. Adding margins or spacing should happen outside the component with wrappers.
+- Don't write CSS selectors that depend on Capra component internals, classes, or HTML structure.
+<!-- @cribl/apps:managed:end -->
+
+## Search Splitter — project notes
+
+Layout:
+
+```text
+shared/      Pure TypeScript used by the UI, the backend and the tests
+  types.ts     Run / Chunk / Settings shapes (Run.v = 2)
+  chunking.ts  window planning, launch order, auto-split
+  query.ts     KQL builders (every user value is JSON-quoted or identifier-validated)
+  api.ts       Cribl REST client; takes fetch + base URL so it runs in browser, backend and tests
+  store.ts     KV layout (per-run keys, active markers, command queue, leases)
+  engine.ts    stepRun / applyCommand — the run state machine, idempotent per step
+  driver.ts    one engine pass over a run: commands -> step -> save
+  validate.ts  coverage / truncation / dropped-event checks
+backend/
+  engine.ts    backend endpoint: cron tick (every minute) + UI kick + GET probe
+  env.ts       API base path, per-tick call budget, tick duration
+src/         React + Capra UI; src/lib/browserEngine.ts is the fallback engine
+tests/       vitest; tests/fakeCribl.ts is an in-memory Cribl (jobs, Lake, KV)
+```
+
+Rules that keep the two engines safe:
+- Only the engine that owns a run (`run.engine`) writes its document while it needs an engine (`needsEngine`). The UI queues
+  commands (`cmd/<runId>/<id>`) for active runs and writes idle runs directly (`src/lib/actions.ts`).
+- Every state transition in `shared/engine.ts` must tolerate being run twice (cron is at-least-once; the KV lease has no CAS).
+- A Direct to Stream chunk whose launch was interrupted is never relaunched automatically (it may already have sent).
+- Lake reads, the final send and every delivery batch always filter on the cache tags of the attempts that count (`cacheTagFilter`).
+- Strict mode stays OFF: `package.json` → `cribl.appAuthMode: "legacy"`. `scripts/check-auth-mode.mjs` enforces it in `npm run build` and `npm test`. (The generic scaffold guidance above about `policiesOnly` does not apply to this app.)
+- Every Cribl path the backend engine calls must still be in `config/policies.yml`: backend functions never impersonate the user. A server-side permission failure fails the chunk with the missing grant (`permissionFailure` in `shared/engine.ts`).
+- Backend callbacks are limited to about 30/min per installation; `CALL_BUDGET_PER_TICK` is 25.
+- Chunk suggestion lives in `shared/suggest.ts` (pure, tested in `tests/suggest.test.ts`).
+- Delivery `export` (`RunConfig.export`, kind `lake` | `search`) writes to a kept dataset. It reuses `run.cache` for the optional create and the tag count (`verifyExport` / `settleCount` in `shared/engine.ts`); send and cleanup are `skipped`. Like `direct`, an interrupted or timed-out export is never relaunched automatically (`writesAsItRuns`).
+- Field profiling and the summarize builder are pure (`shared/schema.ts`). Dataset Intelligence is `/ai/settings/dataset-intelligence/:datasetId` (POST starts, 409 when running; GET status/content, 404 when none; DELETE removes).
+- Lakehouse datasets have type `cribl_search` (legacy `cribl_local`); migration sources are `cribl_lake` and S3 types.
+- `export` and `send` check Search runtime permissions, GET on `/m/default_search/search/srr/<name>` (`exportToLake`, `exportToSearchEngine`, `sendToCustomWorkerGroup`, `sendToUrl`). They are in `config/policies.yml` so the backend engine is not refused; `runtimeGrant` in `shared/engine.ts` names the missing one in the handoff message.
+- Lakehouse targets: engines are `/m/default_search/search/local_search/engines` (`{id, tierSize, status}`; sizes `3xsmall`…`2xlarge` in `ENGINE_SIZES`). A Search dataset is POST `/m/default_search/search/datasets` `{id, provider: 'lakehouse', type: 'cribl_search', engine, retentionPeriod}`. `createExportDataset` requests a new engine once (`cache.engineRequestedAt`), polls it each pass until `ready` (fails on failed/terminated or after `ENGINE_READY_TIMEOUT_MS`), then creates the dataset; chunks wait.
+
+- Commands are applied at most once (`run.appliedCommands`), and a `stop` older than `run.activatedAt` (set when a command makes an idle run active) is ignored, so a stop queued just as a run finished can't cancel it after a retry. Applying a command to an idle run in the UI also drops anything still queued for it.
+- Export counts come from the `export` statistics events in the job's results (`parseExportStats`: sum of each worker's `eventsOut` deltas). Job `sendMetrics` describe `send` only and read 0 for export, so they are just a fallback.
+- Cribl Search can't be framed, so search jobs open in `src/components/JobViewer.tsx` (context `useOpenJob`). Its searches refuse `export`/`send`; "Rerun read-only" strips those stages (`readOnlyQuery` in `shared/jobs.ts`); `$vt_results` is `dataset="$vt_results" jobId="…"` and only works on completed jobs.
+- App searches outside runs go through `useBackgroundSearch` (`src/lib/backgroundSearch.ts`): the job is recorded at `jobs/<id>` (`RunStore.trackJob`) and is never canceled except by the user. Unmounting or timing out only stops waiting. `src/pages/JobsPage.tsx` lists those (resolved with `listJobs({ids})`) or the whole history (`GET …/search/jobs?output=short&sortExp=timeCreated&sortDir=desc&limit&offset`). Cribl's own "Send job to background" makes no API call; its UI just stops canceling on unmount.
+- Deleting datasets: rules are pure in `shared/datasets.ts` (`deletability`). Lakehouse = DELETE `/m/default_search/search/datasets/:id`; Cribl Lake = DELETE `/products/lake/lakes/:lake/datasets/:id`. The UI requires typing the name (or DELETE). Never delete a dataset without that confirmation.
+- Example searches for a run's destination are pure in `shared/examples.ts` (`runExamples`).
+
+- Ownership: the server-side engine's jobs are owned by the app (`user === appId`, `displayUsername` "unknown"); `toJobInfo().appOwned`. Core History's My History filters `user === <you>`, so those show only under All History. Browser-engine and in-app searches are owned by the user.
+- Links into the Cribl UI go through `src/lib/criblLinks.ts` (absolute, from the origin of CRIBL_API_URL). A job's page is `/search/<jobId>`; History is `/search/history?scope=all-history&filter=…`. `useAppHref` in `src/App.tsx` passes absolute URLs through Capra's RouterProvider. Cribl pages send `X-Frame-Options: DENY`, so never iframe them.
+- tee: `ExportTarget.tee` / `LakeCacheConfig.tee` (default on in the UI, missing = off for old runs). Tee'd export chunks count with `resultCount`, not export stats. A Lakehouse export with tee=true can be capped at max results per search (Cribl's Export.ts).
+- Lake datasets are created with `searchConfig.searchVersion` (`ExportCreate.searchVersion`, `LakeCacheConfig.searchVersion`; UI default v2). Cribl answers 403 to v2 without an Enterprise license and Search v2. `lakeNameConflict` (shared/datasets.ts) refuses names being deleted or differing only in case; the engine checks it before every Lake create.
+
+- Runs execute server-side only. New run has no engine choice and won't start without the backend; Settings has no engine field (`Settings.engine` is ignored). Permission refusals fail the chunk/step (`permissionFailure` → `failAttempt`, not retried); nothing sets `run.engine = 'browser'` any more. `src/lib/browserEngine.ts` only finishes older browser runs, which can be moved with Run on Cribl.
+
+- App ID is `search-splitter` (was `search-chunker-2`; a new ID installs as a separate app with its own KV). `CACHE_DATASET_PREFIX` stays `SearchChunker2_Cache_` so old caches are still recognised. `npm run package` with no `--version` bumps the patch in package.json itself.
+
+- New run: Recommended chunks (`autoSize`) is on for new runs and off for Run again. While on, a 1.5 s debounced effect re-measures on query/range change (`recommend()`, superseded estimates are canceled via `sizeGen`): a full `sizeQuery` count up to `FULL_COUNT_MAX_SECONDS` (1 day), else `SAMPLE_COUNT` (6) × `SAMPLE_SECONDS` (600) windows, 3 at a time, combined by `estimateFromSamples` (rate, peak, search cost). `suggestChunking` takes the largest NICE_SIZE meeting rows (only when `rowLimitApplies`), time (`TARGET_SEARCH_SECONDS` / (cost × `DEFAULT_WRITE_FACTOR`)), timeout and maxChunks; `chunkOptions` gives ±2 sizes with verdicts for the options table. Editing chunk size or unit turns auto off; chunks at a time does not. The write factor 2 is an assumption, not measured.
+- Row limit semantics (`shared/limits.ts`, verified in Cribl source/e2e, not on a live org): `max_results_per_search` caps what a job keeps; `export to lake` writes every event (tee or not) → `countIsMinimum`, never `maybeTruncated`; Lakehouse `export to search` with tee adds `LIMIT` → truncated; `send` is treated as capped (unconfirmed). Auto-split is Search only. New run turns tee off by itself when chunks exceed half the limit (until the user touches tee).
+- Pause/resume: commands `pause` (running → `paused`, `pausedAt`) and `resume`. A paused run still polls in-flight chunks but launches nothing; `needsEngine` keeps it active only while chunks are running/launching.
+- Several datasets: `withDatasets(query, ids)` / `datasetsInQuery` in shared/query.ts write `(dataset="a" or dataset="b")` (syntax confirmed in Cribl Search source). New run's Datasets picker is a multiple SelectField; FieldsDrawer uses the first dataset.
+- Query tips: `queryTips` in shared/optimize.ts (pure; `splitPipes` respects quotes/brackets). Rules come from docs.cribl.io/search/optimize-searches/ plus internal Search guidance (`has` vs `contains`). A tip's `fix` is offered only when the rewrite is mechanical; set `changesMatches` when it can alter what matches.
+- Ask Billy (src/components/BillyDrawer.tsx, shared/billy.ts): `/ai/q/kql` {messages, datasets:[{id}], fieldDescriptions, currentKqlQuery} -> {kql}; chat `POST /ai/q/agents/cribl_copilot` {messages, sessionId, turnId, stream:false, tools:[]} -> {role, content}, falling back to `search_agent` on 404/400. Header `x-context` = base64 {uiMode:'search', app:{id}}. Confirmed in Cribl source (AiProxy, agents registry, tests), not on a live org. The briefing is folded into the first user message; settings come back in a ```json block (`parseRecommendation`) and are applied only on click. Granted in policies.yml.
+- Table filter/sort: `useTableView` / `filterAndSort` in src/lib/tableView.ts with `TableFilterBar` (Capra FilterToolbar needs controlled selection, which these tables don't have). Capra Table sorts nothing itself: pass `allowsSorting` on columns plus `sortDescriptor`/`onSortChange`. A `renderActionColumn` must return an element for every row (null breaks the table: "Cell count must match column count").
+- Schedules (`shared/schedules.ts`, `shared/scheduler.ts`, page `/schedules`): KV `schedules/doc/<id>` plus marker `schedules/next/<id>/<epoch s>`. `fireDueSchedules` runs at the top of every backend tick (before the idle return), takes lease `schedule-<id>`, re-reads the doc, saves the run with deterministic id `scheduledRunId(id, at)` unless it exists, then advances `nextAt` (repeat) or turns off (once). Repeat window = [at − period − lag, at − lag), so runs are back to back; missed periods catch up one per tick. A start that fails `validateSchedule` turns the schedule off with `lastError`. No editing: "Open in New run" + save a new one.
+
+- Help: `src/pages/DocsPage.tsx` (route `/docs`, menu "Help") is the in-app manual with a Capra TableOfContents; it scrolls to `location.hash` itself because the router doesn't. The start page is `src/pages/WelcomePage.tsx` (route `/welcome`, menu "Welcome"): copy in `src/lib/welcome.ts` (plain data, tested in `tests/help.test.ts`), diagram in `src/components/ArchitectureDiagram.tsx` (SVG coloured only through `.arch-*` token classes in App.css, so both themes work). `useWelcomeOnStart()` in App redirects `/` to `/welcome` when `showWelcomeOnStart(prefs, path)` (shared/store.ts) says so: first start (`welcomeSeen` unset) or `welcomeAtStart`, saved per user at KV `prefs/<user id>` (`RunStore.userPrefs`, `currentUserKey()` in `src/lib/env.ts`). Deep links are never redirected. The tour is `src/components/Tour.tsx` (`TourProvider`, `useTour().open`, menu "Tour"); it no longer opens by itself. Keep `TOUR_STEPS`, the welcome copy and the diagram in step with the UI.
+- New run time range: defaults and quick ranges end on `floorToHour(now, tz)` (`src/lib/format.ts`), so both ends sit on the hour in the chosen zone. Fields drawer: rows that grow the list go through `grow`, which calls `withTimeFirst` (shared/schema.ts) so the first chosen fields bring `_time` first; don't add rows with `setMaps` directly.
+- `src/components/HelpTip.tsx` is the circled "?" tip (react-aria TooltipTrigger with a 100 ms delay, styled like Capra's Tooltip with tokens in App.css `.help-tip*`), because Capra's Tooltip has a fixed 500 ms delay. Use `HelpHeading` for section headings, `WithHelp` beside card titles, and `Metric`'s `help` prop. Tips are text only.
+
+Commands: `npm test`, `npm run typecheck`, `npm run build`, `npm run package -- --version X.Y.Z`.
+- Estimate box (`EstimateSummary` in NewRunPage): describes the *selected* size via `evaluateChunkSize` / `describeChunkSize` (shared/suggest.ts, also used by `chunkOptions`), not only the recommendation. `fmtEstimate` says "1 second"; sizes read "10-minute chunks" (`sizeAdjective`).
+- Dataset suffix: `ExportCreate.suffix` (UI default on) + `baseId`. `withDatasetSuffix` in shared/runs.ts is applied inside `createRun`, so New run, Run again and schedules all stamp `_YYYYmmddHH` (UTC, creation hour) from `baseId ?? datasetId`, never twice. Only new datasets (`export.create`) are stamped.
+- Event tags (shared/tags.ts, src/components/EventTagsPanel.tsx): `RunConfig.tags {field, templates, values}`; `createRun` resolves tokens ({YYmmddHH}, {YYYYmmddHH}, {YYYYmmdd}, {run}, UTC) into `values`; chunks add `| extend <field>=pack_array(...)` after extra fields. `pack_array` confirmed in Cribl source, not on a live org.
+- Results limit (shared/usageGroups.ts, src/components/ResultsLimitPanel.tsx): GET `/m/default_search/search/usage-groups`; PATCH `/…/usage-groups/:id` takes the whole group (`withResultsLimit` sends everything back, minus `usersCount`). Effective = app's group (`groupFor([appId])`, else `default`) capped by `system`; a group with no rule falls back to system's (assumption). `RunConfig.maxResults` prefixes chunks with `set max_results_per_search=N; ` (Search Admin only can raise). Row limit follows the effective limit until touched. Confirmed in Cribl source/docs, not on a live org; which group the app identity lands in is unverified.
+- Fields panel (FieldsDrawer, shared/schema.ts): rows are `FieldMap {out, from: {dataset: source}}`. `withFieldMaps` writes `| extend out=case(dataset=="a", src, …, dynamic(null)) | project …` (plain project for same-name-everywhere; `extend new=old` for one dataset or after summarize/project, `losesDatasetField`). `fieldMapsFromQuery` reads it back (also the older iff form; a user's own extend is left alone). `suggestMappings` pairs fields by `fieldMeaning` (src/source, dst/dest, ip/addr, user/username…). `case`, `iff`, `dynamic(null)` seen in Cribl source, not run on a live org; relies on events carrying `dataset`.
+- Re-planning only touches unstarted chunks (`isUnstarted`: pending, 0 attempts, no job ids). `resize` (paused runs only for the size; concurrency any time) and adaptive sizing (`adaptChunks`, needs `config.adaptive`) both rely on that, so they are safe for every delivery. The timeout split in `pollChunks` is Search only (writing deliveries may already have delivered part of the chunk).
+- `run.throttle.limit` caps launches below `config.concurrency` after a 429/503 and rises by one every `THROTTLE_RECOVER_MS`; it is deleted when it reaches the setting.
+- Split parts: `run.after` = previous part's id. `driveRun` doesn't step a part until the previous one is no longer active (any outcome); a stop command still applies. `startPartRuns` saves later parts first.
+- Finish alerts run inside `stepRun` the step a run becomes terminal (`raiseAlert`, once, `run.alerted`). New runs alert through notification targets (see Alerts to Cribl notification targets below). The old Stream alert, `alertQuery` = `print ... | send`, is still sent for older runs with `alert.send`; New run no longer offers it.
+- Usage Group changes write `audit/<id>` (`shared/audit.ts`). Undo restores only `rules.maxResultsPerSearch`, and only when the current limit still equals the change's `after` (`undoCheck`).
+- `.show objects(...)` is run alongside the estimate (`shared/objects.ts`); it lists objects and sizes without reading data. Lakehouse datasets return `success == false` and are dropped. Unverified on a live org.
+- Version restarted at 1.0.0 (December 2026). Older 2.2.x history references in docs were reworded to "older builds".
+- `RunConfig.targetEvents`: chunks sized by events per search (`sizeForEvents` from the estimate's rate in New run; `observedRate` of finished chunks in ResizeModal). Recorded on resize; `adaptChunks` also halves unstarted chunks expected over 1.5× it. There is no built-in event cap: users add `| limit` to the query themselves.
+- AI tools (`shared/agent/`): one catalog `AGENT_TOOLS` in tools.ts, used by Ask Billy (`src/components/AssistantDrawer.tsx`, browser context from `toolContext()` in src/lib/actions.ts) and the `agent` backend endpoint (`backend/agent.ts`, GET catalog in MCP shape, POST `{tool, args, confirm}`).
+  - Write tools return `needs_confirmation` until `confirm: true`. No delete or Usage Group tools, on purpose.
+  - Run specs go through `configFromSpec` (spec.ts), whose defaults must match New run's.
+  - Starts and commands go through `shared/commands.ts` (`saveNewRun`, `issueCommand`), shared with src/lib/actions.ts.
+  - Billy's protocol is a trailing ```tool JSON block (`parseToolCall`, protocol.ts). Read tools chain up to `MAX_TOOL_STEPS`; tool results go back as user messages.
+  - The skill source is `skills/search-splitter/SKILL.md`. DocsPage imports it `?raw`, and `public/search-splitter-skill.md` must stay identical (tested). Keep it generic: no org IDs or names.
+  - Unverified on a live org: calling the endpoint with an external API token, and how reliably Billy follows the tool-block protocol.
+- Engine sizing (`shared/engineSizing.ts`): `ENGINE_GB_PER_DAY` must match `ENGINE_SIZE_INFO`. `recommendEngineSize` takes the run's bytes over its expected duration (else its range) plus ongoing GB a day, with 25% headroom. It is shown by `EngineSizingGuide` in LakehouseTarget and `CreateEngineModal` (Explore page → New engine), and offered as the `engine_sizing_guide` / `create_engine` tools.
+- Robustness (1.0.0 audit): `Chunk.tries` counts launches over a chunk's life (never reset by Retry), and Lake/export tags use it, so a tag is never reused. `retrySafe(run)`: an ambiguous failure (poll 404, repeated status errors, a 5xx/network error creating the job, a failed job) is retried automatically only for search, lake and tagged exports; a failed direct job is retried only if its send metrics show nothing delivered. A cancel that Cribl answers "Search queue limit reached" is throttling (`isQueueFull`, attempt given back). `cancelJob` returns false on failure; failed cancels go to `run.pendingCancels` and are retried every step (`needsEngine` stays true). Retry-After is honoured. Create steps retry 429/5xx/network for `CREATE_RETRY_MS`. Commands are removed only after the run is saved (`peekCommands`/`ackCommands`). `saveRun` writes the active marker first and deletes it last; `saveSchedule` writes the new marker first. A second Send while one is under way is ignored. Lake verify won't settle below what each chunk's export reported writing (`writtenCount`) and never auto-sends an empty cache. The backend tick rotates which run it drives first. The agent endpoint has a hard 20-call budget.
+- Staggering (`shared/stagger.ts`): `Run.startAt` (no launch before it; `waitingToStart`), `linkRuns` for parts (sequential = `after`, staggered = `startAt` steps, parallel), `applyStart` for one run, `Schedule.jitterMinutes` (stable FNV offset per schedule and start; the window doesn't move). `startAdvice` compares active + new searches with the Usage Group's numeric `maxConcurrentAdhocSearchesPerUser`/`maxConcurrentSearches` (percent values are skipped) or Settings' max concurrency.
+- Verify counts (`RunConfig.verifyCounts`, `shared/countCheck.ts`, `checkCounts` in engine.ts): every place a run would finish goes through `finalize()`, which first sets `run.countCheck` and counts `<query> | summarize n=count()` per completed chunk window, the run's concurrency at a time (3 tries each), then compares with `deliveredCount` and applies `countCheck.then`. Lake checks before Send; a mismatch blocks auto-send.
+- Alerts to Cribl notification targets (`RunAlert.notify`, `shared/notify.ts`, `notifyTargets` in engine.ts): Cribl has no send-to-target API, and Search notifications fire only from scheduled saved searches (SavedQueries.ts, NotificationTargetTypes.ts in Cribl source). A finished run writes `print ..., notify="|<key>|" | export to lake search_splitter_alerts`; the engine creates, once per target, saved search `search_splitter_alert_<key>` (every 5 min over [-10m, -5m), so windows don't overlap) via POST `/m/default_search/search/saved`, plus its notification via POST `/…/saved/:id/notifications` (condition search, resultsCount > 0; email targets carry `targetConfigs[].conf.emailRecipient`). Email recipients are part of the key. The app never edits or deletes those saved searches. `alert.send` (Stream) is kept for old runs only. Unverified on a live org.
+- Layout (src/App.css): the document scrolls, not `.main`. `.shell` has `min-block-size: 100vh` and the menu sits in a sticky `.shell-nav` wrapper (100vh). Don't pin html/body/#root to `height: 100%` again: that clipped everything below the iframe's height.
+- New notification targets (`shared/notifyTargets.ts`, `src/components/CreateTargetModal.tsx`, tool `create_notification_target`): POST `/notification-targets` with only the fields for the type (RestNotificationTargetSchema). Review step lists `describeTargetForm` (URLs redacted to the host, keys never shown). SNS `topicArn`/`messageGroupId` are JS expressions in Cribl, so non-ARN values are quoted. Webhook auth and SNS credential field names are Cribl's common names, not read from source. No edit or delete, on purpose.
+- Saved-search names must match `^[a-zA-Z0-9 _-]+$` (max 256), confirmed by a live HTTP 400: `alertSavedSearchName` never puts recipients or punctuation in the name.
+- **Several destinations (Lake cache).** `RunConfig.lake.destinations` (shared/deliver.ts) replaces `RunConfig.send` for new Lake cache runs; older runs keep one send (`runDestinations` maps them). After verify, `deliverAll` in shared/engine.ts plans `cache.deliveries` (batches of ≤24 chunks / ~5M events × each destination), creates any new Lake dataset or Lakehouse dataset before its first batch (a new engine is requested at run start by `requestDestinationEngines`, then `lakehouseEngineReady` waits for Ready, up to an hour from the request; `cache.destEngines` keeps its status), and runs at most `concurrency` delivery searches. Never auto-retry a delivery batch: it may have delivered part of its events. The `send` command (Deliver again) resets only failed batches; tagged dataset destinations get a new `sc_try` per attempt (`deliveryTag`), old ones kept in `oldTags`. The cache is deleted only when every batch completed. `deliveryTarget` joins destination keys with `TARGET_SEP` so overlap checks match any shared destination.
+- **LakehouseTarget handlers call several setters in a row** (switching mode clears the dataset and engine too). When mapping them onto one object (DestinationsPanel), each setter must build on the previous one's result, or the last call wins.

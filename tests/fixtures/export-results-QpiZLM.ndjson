@@ -1,0 +1,3 @@
+{"isFinished":true,"limit":50,"offset":0,"persistedEventCount":2,"totalEventCount":2,"job":{"id":"1796422861056.QpiZLM","query":"dataset=\"aws_s3_flowlogs_v2\" | project _time, action, dstaddr, srcaddr | extend sc_run=\"mx9jc5vsmtxz0\", sc_try=\"mx9jc5vsmtxz0-c33-1\" | export to lake test1","earliest":1796354880,"latest":1796355480,"timeCreated":1796422861056,"timeStarted":1796422861289,"timeCompleted":1796422866720,"status":"completed","pendingComputeNodeStatuses":{"countCold":0,"countWarm":0}}}
+{"_time":1796422866.616,"searchJobId":"1796422861056.QpiZLM","eventsOut":19060,"bytesOut":2750456,"totalEventsOut":19060,"totalBytesOut":2750456,"status":"Exporting complete"}
+{"_time":1796422863.18,"searchJobId":"1796422861056.QpiZLM","status":"Begin exporting"}

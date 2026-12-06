@@ -1,0 +1,482 @@
+// Shared domain types. Imported by the UI (src/), the backend endpoints (backend/) and the tests,
+// so the browser and the server-side engine always agree on the shape of a run.
+
+/** Where a run's engine executes. */
+export type EngineKind = 'backend' | 'browser';
+
+/** How events leave Cribl Search. */
+/**
+ * search: results stay in Search history. direct: each chunk sends to Stream. lake: each chunk is
+ * staged in a temporary Lake dataset, then sent once. export: each chunk writes to a Lake or Search
+ * dataset that you keep.
+ */
+export type DeliveryMode = 'search' | 'direct' | 'lake' | 'export';
+
+export type TimeZoneMode = 'local' | 'utc';
+
+export type ChunkOrder = 'oldest' | 'newest';
+
+export type ChunkStatus =
+  | 'pending' // waiting to be launched (possibly after a backoff)
+  | 'launching' // intent recorded, job not yet confirmed
+  | 'running' // job created, polling
+  | 'completed'
+  | 'failed'
+  | 'canceled'
+  | 'split'; // replaced by two smaller chunks after hitting the row limit
+
+export type RunStatus =
+  | 'running'
+  | 'paused' // no new chunks start; running chunks finish; Resume carries on
+  | 'waiting_to_send' // Lake cache filled and verified; nothing sent until the user confirms
+  | 'completed'
+  | 'completed_with_errors'
+  | 'failed'
+  | 'canceled';
+
+export type StepStatus = 'pending' | 'running' | 'completed' | 'failed' | 'skipped';
+
+export interface Chunk {
+  id: string;
+  /** Epoch seconds, inclusive. */
+  earliest: number;
+  /** Epoch seconds, exclusive. */
+  latest: number;
+  status: ChunkStatus;
+  /** Attempts in the current round; Retry resets it so the chunk gets its full retries again. */
+  attempts: number;
+  /** Launches over the chunk's whole life, never reset. Used for Lake attempt tags (so no tag is
+   * ever reused) and to tell whether a chunk ran more than once. */
+  tries?: number;
+  /** Epoch ms. The chunk is not launched again before this time (retry / throttle backoff). */
+  notBefore?: number;
+  jobId?: string;
+  /** Job of the last attempt that failed or was handed off, kept so it can still be opened. */
+  lastJobId?: string;
+  jobStatus?: string;
+  /** Lake mode: tag written into sc_try for the attempt that produced this chunk's cached events. */
+  cacheTag?: string;
+  eventCount?: number;
+  sentCount?: number;
+  /** Lake cache: what the chunk's export reported writing. The cache count must reach it before
+   * verify accepts the totals (Lake data becomes searchable gradually). */
+  writtenCount?: number;
+  droppedCount?: number;
+  maybeTruncated?: boolean;
+  /** The count came from results the job kept, which stop at the row limit, so the real number is at
+   * least this (export to lake with tee=true). The events themselves were all written. */
+  countIsMinimum?: boolean;
+  /** Verify counts: what the query matches in this chunk's window, from a count search. */
+  check?: ChunkCheck;
+  /** Chunk id this one was split from, when auto-split created it. */
+  splitFrom?: string;
+  error?: string;
+  startedAt?: number;
+  completedAt?: number;
+  launchedAt?: number;
+}
+
+export interface ChunkCheck {
+  jobId?: string;
+  /** Events the query matches in the window. */
+  source?: number;
+  tries?: number;
+  error?: string;
+}
+
+export interface CountCheck {
+  state: StepStatus;
+  /** The status the run takes once the check is done. */
+  then: RunStatus;
+  startedAt: number;
+  finishedAt?: number;
+  checked?: number;
+  matched?: number;
+  /** Chunks whose delivered count differs from the source. */
+  mismatched?: string[];
+  /** Events in the source but not delivered, and delivered but not in the source (summed per chunk). */
+  missing?: number;
+  extra?: number;
+  /** Chunks whose delivered count is unknown or only a minimum. */
+  unknown?: number;
+}
+
+export interface SendTarget {
+  /** Worker Group id, `default`, or `__url__` for a custom HTTP Source URL. */
+  group: string;
+  url?: string;
+  tee: boolean;
+}
+
+export interface LakeCacheConfig {
+  lakeId: string;
+  datasetId: string;
+  retentionDays: number;
+  exportClause: string;
+  /** Each chunk's export keeps its events in its search job (tee=true). Missing on older runs = off. */
+  tee?: boolean;
+  /** Search version of the cache dataset the app creates. Missing on older runs = Cribl's default (v1). */
+  searchVersion?: LakeSearchVersion;
+  deleteAfterSend: boolean;
+  /** Send automatically after the cache is verified, instead of waiting for confirmation. */
+  autoSend: boolean;
+  /** Where the verified cache is delivered: one or more Stream groups or URLs, Lake datasets and
+   * Lakehouse (Search) datasets, each in batches of chunks (shared/deliver.ts). Missing on older
+   * runs = one send to `RunConfig.send`. */
+  destinations?: CacheDestination[];
+}
+
+export type CacheDestKind = 'stream' | 'lake' | 'search';
+
+/** One place a Lake cache run delivers to. */
+export interface CacheDestination {
+  /** d1, d2, ... unique within the run. */
+  id: string;
+  kind: CacheDestKind;
+  /** stream: the Worker Group or custom URL (tee is ignored: delivery batches keep only statistics). */
+  send?: SendTarget;
+  /** lake and search: the dataset. `create` makes a Lake dataset (or a Search dataset on an existing
+   * lakehouse engine) first if it is missing. `tag` adds sc_run and sc_try for exact counts. */
+  export?: ExportTarget;
+}
+
+/** One search that delivers a batch of cached chunks to one destination. */
+export interface DeliveryBatch {
+  /** CacheDestination.id */
+  dest: string;
+  /** Batch number, from 1, the same for every destination. */
+  n: number;
+  /** Cache tags (Chunk.cacheTag) of the chunks in the batch. */
+  tags: string[];
+  /** Epoch seconds covering the batch's chunks. */
+  earliest: number;
+  latest: number;
+  status: StepStatus;
+  /** Launches, never reset; part of the destination tag so no tag is reused. */
+  tries: number;
+  jobId?: string;
+  jobStatus?: string;
+  /** sc_try written at a tagged Lake or Search destination by the current attempt. */
+  tryTag?: string;
+  /** Tags of earlier attempts that failed part-way and may have written some events. */
+  oldTags?: string[];
+  /** What the batch's search reported: sent to Stream, or written to the dataset. */
+  events?: number;
+  dropped?: number;
+  error?: string;
+  startedAt?: number;
+  completedAt?: number;
+}
+
+export type ExportKind = 'lake' | 'search';
+/** How Cribl Search reads a Lake dataset: v2 (the newer engine) or v1. Set when the dataset is created. */
+export type LakeSearchVersion = 'v1' | 'v2';
+
+export interface ExportTarget {
+  /** `export to lake <id>` or `export to search <id>`. */
+  kind: ExportKind;
+  datasetId: string;
+  /** Lake that holds the dataset (Lake exports only). */
+  lakeId?: string;
+  /** Create the dataset first if it doesn't exist. */
+  create?: ExportCreate;
+  /** Add sc_run and sc_try to every event, so the app can count each chunk exactly and find
+   * events left by retried attempts. */
+  tag: boolean;
+  /** Keep each chunk's events in its search job (`tee=true`) instead of export statistics.
+   * Missing on older runs = off. */
+  tee?: boolean;
+}
+
+/** Lakehouse engine sizes customers can pick in the UI (larger ones go through Cribl Sales). */
+export const ENGINE_SIZES = ['3xsmall', '2xsmall', 'xsmall', 'small', 'medium', 'large', 'xlarge', '2xlarge'] as const;
+export type EngineSize = (typeof ENGINE_SIZES)[number];
+export const ENGINE_SIZE_INFO: Record<EngineSize, { label: string; perDay: string }> = {
+  '3xsmall': { label: 'Nano', perDay: '75 GB' },
+  '2xsmall': { label: 'Micro', perDay: '150 GB' },
+  xsmall: { label: 'X-Small', perDay: '300 GB' },
+  small: { label: 'Small', perDay: '600 GB' },
+  medium: { label: 'Medium', perDay: '1,200 GB' },
+  large: { label: 'Large', perDay: '2,400 GB' },
+  xlarge: { label: 'X-Large', perDay: '4,800 GB' },
+  '2xlarge': { label: '2X-Large', perDay: '9,600 GB' },
+};
+
+export interface ExportCreate {
+  retentionDays: number;
+  /** Lake exports: Search version of the new dataset. Missing on older runs = Cribl's default (v1). */
+  searchVersion?: LakeSearchVersion;
+  /** Search exports: the lakehouse engine that hosts the new dataset. */
+  engineId?: string;
+  /** Search exports: create `engineId` first, at this size, and wait until it is Ready. */
+  newEngine?: { tierSize: EngineSize };
+  /** Add `_YYYYmmddHH` (UTC, the hour the run is created) to the new dataset's name. The run's
+   * `datasetId` is the stamped name; `baseId` keeps the name as typed, so Run again and schedules
+   * stamp it afresh instead of adding a second suffix. */
+  suffix?: boolean;
+  baseId?: string;
+}
+
+export interface ExtraField {
+  name: string;
+  value: string;
+}
+
+export interface RunConfig {
+  name: string;
+  query: string;
+  /** Epoch seconds. */
+  earliest: number;
+  /** Epoch seconds. */
+  latest: number;
+  chunkSeconds: number;
+  chunkLabel: string;
+  order: ChunkOrder;
+  concurrency: number;
+  delivery: DeliveryMode;
+  send?: SendTarget;
+  lake?: LakeCacheConfig;
+  export?: ExportTarget;
+  rowLimit: number;
+  autoSplit: boolean;
+  /** Smallest chunk auto-split may create, in seconds. */
+  minChunkSeconds: number;
+  retries: number;
+  jobTimeoutMinutes: number;
+  timeZone: TimeZoneMode;
+  extraFields: ExtraField[];
+  /** Tags written to every event as an array field (`| extend <field>=pack_array(...)`). */
+  tags?: EventTags;
+  /** Results limit for every chunk's search (`set max_results_per_search=N;`), 1 to 10,000,000.
+   * Raising it above the usage group's limit needs the Search Admin permission. */
+  maxResults?: number;
+  /** Chunks were sized for about this many events each (New run, or Change chunk size). Adaptive
+   * sizing then also halves unstarted chunks expected to hold well over it. */
+  targetEvents?: number;
+  /** Split chunks that have not started yet when finished chunks show they are too big, and split a
+   * Search-only chunk that times out. Missing on older runs = off. */
+  adaptive?: boolean;
+  /** Alert when the run finishes. */
+  alert?: RunAlert;
+  /** After the run's own counts settle, count what the query matches in each chunk's window and
+   * compare it with what the chunk delivered (shared/countCheck.ts). One extra count search per chunk. */
+  verifyCounts?: boolean;
+}
+
+export interface RunAlert {
+  /** When to alert: only on failure (failed or completed with errors), or on every finish. */
+  on: 'failure' | 'always';
+  /** Cribl notification targets (Webhook, Slack, PagerDuty, SNS, Email) to notify, through one
+   * scheduled saved search per target (shared/notify.ts). Missing or empty = in-app only. */
+  notify?: NotifyTarget[];
+  /** Older runs only: one alert event sent to Stream (`print ... | send`). New run no longer offers it. */
+  send?: { group: string; url?: string };
+}
+
+/** One Cribl notification target a run's alert goes to. Email (smtp) targets need recipients. */
+export interface NotifyTarget {
+  id: string;
+  type?: string;
+  /** Email only: comma-separated recipients. */
+  to?: string;
+}
+
+/** Recorded when a run needed approval before it could start (shared/cost.ts). */
+export interface RunApproval {
+  by?: string;
+  at: number;
+  reasons: string[];
+}
+
+export interface EventTags {
+  /** Field that holds the tags, e.g. `ss_tags`. */
+  field: string;
+  /** Tags as typed, with tokens such as `{YYmmddHH}`; resolved into `values` when the run is created. */
+  templates: string[];
+  /** Resolved tags the chunks write. */
+  values: string[];
+}
+
+export interface CacheState {
+  create: StepStatus;
+  /** Create step retrying after 429/5xx/network errors: since when, how often, and when next. */
+  createErrorSince?: number;
+  createRetries?: number;
+  createRetryAt?: number;
+  /** Lakehouse exports that create an engine: when the app asked for it, and its last status. */
+  engineRequestedAt?: number;
+  engineStatus?: string;
+  verify: StepStatus;
+  send: StepStatus;
+  cleanup: StepStatus;
+  /** Last two verify totals and when they were read, to detect the count settling. */
+  verifyCount?: number;
+  verifyStableAt?: number;
+  verifyStartedAt?: number;
+  verifyNextAt?: number;
+  verifyJobId?: string;
+  sendJobId?: string;
+  sendJobStatus?: string;
+  sendEvents?: number;
+  sendDropped?: number;
+  /** Export runs: events in the dataset from attempts that were later retried or replaced. */
+  superseded?: number;
+  /** Tags of those attempts (at most 200), for the query that excludes them. */
+  supersededTags?: string[];
+  /** Send was requested by the user (or autoSend) and should run on the next step. */
+  sendRequested?: boolean;
+  /** Runs with destinations: every delivery search, batch by batch and destination by destination. */
+  deliveries?: DeliveryBatch[];
+  /** Destinations whose dataset was created (or found) before their first batch. */
+  destReady?: string[];
+  /** Lakehouse destinations that create their dataset: the engine the run asked for (at the start, so
+   * it can provision while the chunks run) and its last status. */
+  destEngines?: Record<string, { requestedAt?: number; waitSince?: number; status?: string; error?: string }>;
+  error?: string;
+  note?: string;
+}
+
+export interface LogEntry {
+  at: number;
+  level: 'info' | 'warn' | 'error';
+  message: string;
+  chunkId?: string;
+}
+
+export interface Run {
+  id: string;
+  /** Schema version of this document, for future migrations. */
+  v: 2;
+  config: RunConfig;
+  engine: EngineKind;
+  status: RunStatus;
+  /** When the run was paused (status 'paused'). */
+  pausedAt?: number;
+  chunks: Chunk[];
+  cache?: CacheState;
+  createdAt: number;
+  createdBy?: string;
+  startedAt?: number;
+  finishedAt?: number;
+  /** Epoch ms the run last became active (created, retried, send requested). Older stop commands are ignored. */
+  activatedAt?: number;
+  /** IDs of the last commands applied, so a command read twice acts once. */
+  appliedCommands?: string[];
+  updatedAt: number;
+  /** Who last advanced the run, for the UI's "engine heartbeat". */
+  heartbeat?: { by: EngineKind; at: number };
+  /** Start only after this run has finished (runs split back to back). */
+  after?: string;
+  /** Part n of m when the run is one of several split back to back. */
+  part?: { n: number; of: number };
+  approval?: RunApproval;
+  /** What New run estimated when the run was created, for the run page before chunk timings exist. */
+  estimate?: { totalSeconds?: number; events?: number; bytes?: number; searchSeconds?: number };
+  /** Launch limit lowered after Cribl throttled new searches; raised again as launches succeed. */
+  throttle?: { limit: number; at: number };
+  /** Epoch ms. A staggered or delayed start: no chunk launches before this. */
+  startAt?: number;
+  /** Verify counts against the source (RunConfig.verifyCounts). */
+  countCheck?: CountCheck;
+  /** Jobs the engine asked Cribl to cancel without success yet; retried on later steps. */
+  pendingCancels?: string[];
+  /** When the finish alert was handled, and how. */
+  alerted?: { at: number; sent?: boolean; error?: string; notified?: string[] };
+  /** Set when the server-side engine hit a permission error and moved the run to the browser. */
+  handedOff?: { at: number; reason: string };
+  log: LogEntry[];
+}
+
+/** Lightweight row kept in the runs index so the list page loads without reading every run. */
+export interface RunSummary {
+  id: string;
+  name: string;
+  status: RunStatus;
+  engine: EngineKind;
+  delivery: DeliveryMode;
+  earliest: number;
+  latest: number;
+  timeZone: TimeZoneMode;
+  chunkLabel: string;
+  total: number;
+  done: number;
+  failed: number;
+  events?: number;
+  createdAt: number;
+  updatedAt: number;
+  datasetId?: string;
+  /** shared/store.ts deliveryTarget. */
+  target?: string;
+  /** The query, first 2,000 characters (duplicate checks). */
+  query?: string;
+  finishedAt?: number;
+  alertOn?: RunAlert['on'];
+  after?: string;
+  part?: { n: number; of: number };
+  /** Searches at a time (the throttled limit when Cribl is throttling). */
+  concurrency?: number;
+  startAt?: number;
+}
+
+/** `retryFailed` only resets chunks that already failed, so it is safe while a run is going. */
+export type CommandType = 'stop' | 'retry' | 'retryFailed' | 'send' | 'deleteCache' | 'pause' | 'resume' | 'resize';
+
+export interface Command {
+  id: string;
+  runId: string;
+  type: CommandType;
+  at: number;
+  by?: string;
+  /** resize: new size for chunks that have not started (paused runs only), and/or chunks at a time. */
+  chunkSeconds?: number;
+  chunkLabel?: string;
+  concurrency?: number;
+  /** resize: the size was chosen as about this many events per chunk. */
+  targetEvents?: number;
+}
+
+export interface Settings {
+  engine: 'auto' | 'backend' | 'browser';
+  defaultConcurrency: number;
+  maxConcurrency: number;
+  retries: number;
+  /** Seconds between status checks in the browser engine. */
+  pollIntervalSeconds: number;
+  /** Seconds between engine passes inside one backend tick (keeps API calls under the per-app budget). */
+  backendPollSeconds: number;
+  jobTimeoutMinutes: number;
+  defaultRowLimit: number;
+  defaultTimeZone: TimeZoneMode;
+  lakeId: string;
+  cacheRetentionDays: number;
+  exportClause: string;
+  sendGroup: string;
+  maxChunks: number;
+  keepRuns: number;
+  /** Ask for approval before starting a run estimated to read more than this many bytes. 0 = never. */
+  approvalBytes: number;
+  /** ... or to search for longer than this many hours in total. 0 = never. */
+  approvalSearchHours: number;
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  engine: 'auto',
+  defaultConcurrency: 2,
+  maxConcurrency: 8,
+  retries: 2,
+  pollIntervalSeconds: 3,
+  backendPollSeconds: 10,
+  jobTimeoutMinutes: 60,
+  defaultRowLimit: 50_000,
+  defaultTimeZone: 'local',
+  lakeId: 'default',
+  cacheRetentionDays: 7,
+  exportClause: 'export to lake {dataset}',
+  sendGroup: 'default',
+  maxChunks: 1000,
+  keepRuns: 100,
+  approvalBytes: 1e12,
+  approvalSearchHours: 24,
+};
+
+export const CACHE_DATASET_PREFIX = 'SearchChunker2_Cache_';

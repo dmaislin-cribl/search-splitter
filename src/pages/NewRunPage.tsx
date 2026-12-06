@@ -1,0 +1,1341 @@
+import {
+  Alert,
+  BooleanPillter,
+  Breadcrumb,
+  Breadcrumbs,
+  Button,
+  Card,
+  Checkbox,
+  Collapse,
+  IconButton,
+  Modal,
+  NumberField,
+  PageHeader,
+  Radio,
+  RadioGroup,
+  RadioTile,
+  SelectField,
+  Step,
+  Stepper,
+  Text,
+  TextArea,
+  TextField,
+  Toast,
+  ToggleButtonGroup,
+  type Key,
+} from '@capra/core';
+import { ClockOutlined, Copilot, Database, Lakehouse, Lightbulb, Play, Plus, Search, Stream, Table as TableIcon, Trash, Upload } from '@capra/icons';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { isTerminalJobStatus, type LakeDataset, type LakehouseEngine, type SearchDataset, type WorkerGroup } from '../../shared/api';
+import { chunkLabel, countChunks, planChunks, toSeconds, type ChunkUnit } from '../../shared/chunking';
+import { CUSTOM_URL_GROUP, checkQuery, countQuery, previewQuery, sizeQuery, trimTrailingPipe, validateExportTarget, validateSendTarget, withDatasets, datasetsInQuery } from '../../shared/query';
+import { DEFAULT_WRITE_FACTOR, FULL_COUNT_MAX_SECONDS, chunkOptions, chunkPresets, estimateFromSamples, fmtBytes, sizeForEvents, fmtEstimate, sampleWindows, sizeAdjective, stepChunkSize, suggestChunking, type Estimate, type PresetId, type Sample, type SuggestInput } from '../../shared/suggest';
+import { rowLimitApplies } from '../../shared/limits';
+import { lakeNameConflict } from '../../shared/datasets';
+import { cacheDatasetId, newRunId, validateConfig, withDatasetSuffix } from '../../shared/runs';
+import { CACHE_DATASET_PREFIX, ENGINE_SIZE_INFO, type CacheDestination, type ChunkOrder, type EngineSize, type DeliveryMode, type EngineKind, type ExportKind, type ExtraField, type LakeSearchVersion, type NotifyTarget, type RunConfig, type TimeZoneMode } from '../../shared/types';
+import EngineBanner from '../components/EngineBanner';
+import LakehouseTarget, { NEW_ENGINE } from '../components/LakehouseTarget';
+import FieldsDrawer from '../components/FieldsDrawer';
+import ScheduleModal from '../components/ScheduleModal';
+import ResultsLimitPanel from '../components/ResultsLimitPanel';
+import EventTagsPanel from '../components/EventTagsPanel';
+import RunAlertPanel, { alertFrom, type AlertWhen } from '../components/RunAlertPanel';
+import { describeTarget } from '../../shared/notify';
+import ChunkQueriesDrawer from '../components/ChunkQueriesDrawer';
+import DestinationsPanel from '../components/newrun/DestinationsPanel';
+import { describeDestination, validateDestinations } from '../../shared/deliver';
+import { OverlapWarning, SecretFindings } from '../components/newrun/Safeguards';
+import { scanConfig } from '../../shared/secrets';
+import { approvalReasons, costPreview, fmtHours, fmtTB } from '../../shared/cost';
+import { findOverlaps, splitIntoParts } from '../../shared/runs';
+import { deliveryTarget } from '../../shared/store';
+import { describeObjects, objectsQuery, parseObjects, type ObjectsSummary } from '../../shared/objects';
+import type { RunSummary } from '../../shared/types';
+import type { Schedule } from '../../shared/schedules';
+import { DEFAULT_TAG_FIELD, suggestTags } from '../../shared/tags';
+import { effectiveResultsLimit, groupFor, type UsageGroup } from '../../shared/usageGroups';
+import BillyDrawer from '../components/BillyDrawer';
+import { cachedFieldNames } from '../components/FieldsDrawer';
+import { queryTips } from '../../shared/optimize';
+import { chunkToSeconds, type AdvisorContext, type Recommendation } from '../../shared/billy';
+import { projectedFields } from '../../shared/schema';
+import { kindOf } from './ExplorePage';
+import { startPartRuns, startRun } from '../lib/actions';
+import { api, store } from '../lib/clients';
+import { currentUser } from '../lib/env';
+import { floorToHour, fmtDuration, fmtNum, fromInputValue, toInputValue, tzLabel } from '../lib/format';
+import { useAppState } from '../lib/hooks';
+import { TEMPLATES, choiceFor, type NewRunState } from '../lib/templates';
+import HelpTip, { HelpHeading, WithHelp } from '../components/HelpTip';
+import StartOptions, { DEFAULT_START, runStartOf, startLine, type StartChoice } from '../components/newrun/StartOptions';
+import { PlanRow, EstimateSummary, ChunkOptionsTable, destinationText, LakeVersionField, QueryTips, DELIVERY_LABEL, type DeliveryChoice } from '../components/newrun/parts';
+
+const nowSec = () => Math.floor(Date.now() / 1000);
+
+/** Expresses a saved chunk size in the largest unit that divides it evenly. */
+function splitChunkSize(seconds: number): { amount: number; unit: ChunkUnit } {
+  if (seconds % 86_400 === 0) return { amount: seconds / 86_400, unit: 'days' };
+  if (seconds % 3600 === 0) return { amount: seconds / 3600, unit: 'hours' };
+  return { amount: Math.max(1, Math.round(seconds / 60)), unit: 'minutes' };
+}
+
+const UNITS = [
+  { id: 'minutes', label: 'Minutes' },
+  { id: 'hours', label: 'Hours' },
+  { id: 'days', label: 'Days' },
+];
+
+const QUICK = [
+  { label: 'Last 24 hours', sec: 86_400 },
+  { label: 'Last 7 days', sec: 7 * 86_400 },
+  { label: 'Last 30 days', sec: 30 * 86_400 },
+];
+
+export type { NewRunState } from '../lib/templates';
+
+/** The Delivery radio: four modes, with export split by destination. */
+
+interface TestResult {
+  state: 'running' | 'done' | 'error';
+  message?: string;
+  rows?: Record<string, unknown>[];
+  total?: number;
+  ms?: number;
+}
+
+export default function NewRunPage() {
+  const navigate = useNavigate();
+  const initial = (useLocation().state ?? {}) as NewRunState;
+  const from = initial.from;
+  const template = TEMPLATES.find((t) => t.id === initial.template);
+  const { settings, backend } = useAppState();
+  const fromChunk = from ? splitChunkSize(from.chunkSeconds) : undefined;
+  const initialTz = from?.timeZone ?? settings.defaultTimeZone;
+
+  const [name, setName] = useState(initial.name ?? from?.name ?? '');
+  const [query, setQuery] = useState(initial.query ?? from?.query ?? template?.query ?? '');
+  const [tz, setTz] = useState<TimeZoneMode>(initialTz);
+  // New runs default to the last 24 whole hours: start and end sit on the hour, and both stay editable.
+  const [startText, setStartText] = useState(() => toInputValue(from?.earliest ?? floorToHour(nowSec(), initialTz) - 86_400, initialTz));
+  const [endText, setEndText] = useState(() => toInputValue(from?.latest ?? floorToHour(nowSec(), initialTz), initialTz));
+  const [chunkAmount, setChunkAmount] = useState(fromChunk?.amount ?? 1);
+  const [unit, setUnit] = useState<ChunkUnit>(fromChunk?.unit ?? 'hours');
+  const [order, setOrder] = useState<ChunkOrder>(from?.order ?? 'oldest');
+  const [concurrency, setConcurrency] = useState(from?.concurrency ?? settings.defaultConcurrency);
+  const [startChoice, setStartChoice] = useState<StartChoice>(DEFAULT_START);
+  const [choice, setChoice] = useState<DeliveryChoice>(
+    initial.exportTo ? `export-${initial.exportTo.kind}` : from ? choiceFor(from) : template?.delivery ?? 'direct',
+  );
+  const delivery: DeliveryMode = choice.startsWith('export-') ? 'export' : (choice as DeliveryMode);
+  const exportKind: ExportKind = choice === 'export-search' ? 'search' : 'lake';
+  const [exportDataset, setExportDataset] = useState(initial.exportTo?.datasetId ?? from?.export?.create?.baseId ?? from?.export?.datasetId ?? '');
+  // New export datasets get _YYYYmmddHH (UTC) by default; Run again keeps the old run's choice.
+  const [exportSuffix, setExportSuffix] = useState(from?.export?.create ? !!from.export.create.suffix : true);
+  const [exportCreate, setExportCreate] = useState(false);
+  const [exportRetention, setExportRetention] = useState(from?.export?.create?.retentionDays ?? 30);
+  const [exportTag, setExportTag] = useState(from?.export?.tag ?? true);
+  // tee=true by default so each chunk's events show in its search job; older runs without it were off.
+  const [exportTee, setExportTee] = useState(from?.export ? from.export.tee ?? false : true);
+  // New Lake datasets are Search v2 unless the user picks v1.
+  const [lakeVersion, setLakeVersion] = useState<LakeSearchVersion>(from?.export?.create?.searchVersion ?? from?.lake?.searchVersion ?? 'v2');
+  // Lakehouse exports: an existing dataset, or a new one on an existing or new engine.
+  const fromCreate = from?.export?.kind === 'search' ? from.export.create : undefined;
+  const [lhMode, setLhMode] = useState<'existing' | 'new'>(fromCreate ? 'new' : 'existing');
+  const [engineChoice, setEngineChoice] = useState<string>(fromCreate?.engineId ?? '');
+  const [newEngineId, setNewEngineId] = useState(fromCreate?.newEngine ? fromCreate.engineId ?? '' : '');
+  const [newEngineSize, setNewEngineSize] = useState<EngineSize>(fromCreate?.newEngine?.tierSize ?? '3xsmall');
+  const [engines, setEngines] = useState<LakehouseEngine[]>();
+  const [enginesError, setEnginesError] = useState<string>();
+  const [lakeDatasets, setLakeDatasets] = useState<LakeDataset[]>();
+  const [searchDatasets, setSearchDatasets] = useState<SearchDataset[]>();
+  const [datasetsError, setDatasetsError] = useState<string>();
+  const [groups, setGroups] = useState<WorkerGroup[]>();
+  const [groupsError, setGroupsError] = useState<string>();
+  const [group, setGroup] = useState<string>(from?.send?.group ?? settings.sendGroup);
+  const [url, setUrl] = useState(from?.send?.url ?? '');
+  const [tee, setTee] = useState(from?.send?.tee ?? true);
+  const [deleteAfter, setDeleteAfter] = useState(from?.lake?.deleteAfterSend ?? true);
+  const [autoSend, setAutoSend] = useState(from?.lake?.autoSend ?? false);
+  // Lake cache: where the verified cache goes. Older runs had one Stream target.
+  const [destinations, setDestinations] = useState<CacheDestination[]>(
+    from?.lake?.destinations ?? [{ id: 'd1', kind: 'stream', send: { group: from?.send?.group ?? settings.sendGroup, url: from?.send?.url, tee: false } }],
+  );
+  const [rowLimit, setRowLimit] = useState(from?.rowLimit ?? settings.defaultRowLimit);
+  const [autoSplit, setAutoSplit] = useState(from?.autoSplit ?? true);
+  const [retries, setRetries] = useState(from?.retries ?? settings.retries);
+  const [timeoutMin, setTimeoutMin] = useState(from?.jobTimeoutMinutes ?? settings.jobTimeoutMinutes);
+  const [verifyCounts, setVerifyCounts] = useState(!!from?.verifyCounts);
+  const [fields, setFields] = useState<ExtraField[]>(from?.extraFields ?? []);
+  // Event tags (off unless Run again had them) and the run's own results limit.
+  const [tagsOn, setTagsOn] = useState(!!from?.tags?.templates.length);
+  const [tagField, setTagField] = useState(from?.tags?.field ?? DEFAULT_TAG_FIELD);
+  const [tagTemplates, setTagTemplates] = useState<string[]>(from?.tags?.templates ?? ['ss_{YYmmddHH}']);
+  const [maxResults, setMaxResults] = useState<number | undefined>(from?.maxResults);
+  const [sizeBy, setSizeBy] = useState<'time' | 'events'>(from?.targetEvents ? 'events' : 'time');
+  const [targetEvents, setTargetEvents] = useState(from?.targetEvents ?? 100_000);
+  const [adaptive, setAdaptive] = useState(from ? !!from.adaptive : true);
+  const [alertWhen, setAlertWhen] = useState<AlertWhen>(from?.alert?.on ?? 'off');
+  const [alertNotify, setAlertNotify] = useState<NotifyTarget[]>(from?.alert?.notify ?? []);
+  const [ackSecrets, setAckSecrets] = useState(false);
+  const [ackOverlap, setAckOverlap] = useState(false);
+  const [summaries, setSummaries] = useState<RunSummary[]>();
+  const [queriesOpen, setQueriesOpen] = useState(false);
+  const [storage, setStorage] = useState<{ key: string; s?: ObjectsSummary; error?: string }>();
+  const [editing, setEditing] = useState<Schedule>();
+  const [approve, setApprove] = useState<{ lines: string[]; typed: string }>();
+  const [usageGroups, setUsageGroups] = useState<UsageGroup[]>();
+  const [usageError, setUsageError] = useState<string>();
+  const [rowLimitTouched, setRowLimitTouched] = useState(!!from);
+  // Runs always execute on Cribl (server-side). The browser engine only finishes older runs.
+  const engine: EngineKind = 'backend';
+  const [submitted, setSubmitted] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [test, setTest] = useState<TestResult>();
+  /** What the count or the samples found; sizing is worked out from it below. */
+  const [estimate, setEstimate] = useState<{ est?: Estimate; note?: string; sampled: boolean; key: string }>();
+  const [suggesting, setSuggesting] = useState(false);
+  /** You set tee yourself, so recommendations leave it alone. */
+  const [teeTouched, setTeeTouched] = useState(!!from);
+  const [teeNote, setTeeNote] = useState<string>();
+  // Recommended chunks are on by default for a new run. Run again keeps the earlier run's sizing until
+  // you turn them back on. Changing the size, unit or chunks at a time yourself turns them off.
+  const [autoSize, setAutoSize] = useState(!from);
+  const [preset, setPreset] = useState<PresetId>('balanced');
+  const sizeGen = useRef(0);
+  const [fieldsOpen, setFieldsOpen] = useState(false);
+  const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [billyOpen, setBillyOpen] = useState(false);
+  const [allTips, setAllTips] = useState(false);
+  const fresh = !from && !initial.template && !initial.exportTo && !initial.query;
+
+
+  // Search datasets feed the Dataset picker (and the Lakehouse export targets).
+  const [sourceError, setSourceError] = useState<string>();
+  useEffect(() => {
+    api.searchDatasets().then(setSearchDatasets, (e: unknown) => setSourceError(e instanceof Error ? e.message : String(e)));
+  }, []);
+  const sourceItems = useMemo(
+    () =>
+      (searchDatasets ?? [])
+        .filter((d) => !d.id.startsWith(CACHE_DATASET_PREFIX))
+        .map((d) => ({ id: d.id, label: d.id, description: [kindOf(d), d.description].filter(Boolean).join(' · ') })),
+    [searchDatasets],
+  );
+
+  // Load export targets the first time an export option is chosen.
+  useEffect(() => {
+    if (delivery !== 'export' && delivery !== 'lake') return;
+    const fail = (e: unknown) => setDatasetsError(e instanceof Error ? e.message : String(e));
+    if (delivery === 'lake') {
+      if (!lakeDatasets && destinations.some((d) => d.kind === 'lake')) api.listDatasets(settings.lakeId).then(setLakeDatasets).catch(fail);
+      if (destinations.some((d) => d.kind === 'search')) {
+        if (!searchDatasets) api.searchDatasets().then(setSearchDatasets).catch(fail);
+        if (!engines && !enginesError) api.listEngines().then(setEngines, (e: unknown) => setEnginesError(e instanceof Error ? e.message : String(e)));
+      }
+      return;
+    }
+    if (exportKind === 'lake' && !lakeDatasets) api.listDatasets(settings.lakeId).then(setLakeDatasets).catch(fail);
+    if (exportKind === 'search' && !searchDatasets) api.searchDatasets().then(setSearchDatasets).catch(fail);
+    if (exportKind === 'search' && !engines && !enginesError)
+      api.listEngines().then(setEngines, (e: unknown) => setEnginesError(e instanceof Error ? e.message : String(e)));
+  }, [delivery, exportKind, lakeDatasets, searchDatasets, settings.lakeId, engines, enginesError, destinations]);
+
+  useEffect(() => {
+    store.summaries().then(setSummaries, () => setSummaries([]));
+    if (initial.scheduleId) store.getSchedule(initial.scheduleId).then(setEditing, () => undefined);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    api.workerGroups().then(setGroups).catch((e) => setGroupsError(e instanceof Error ? e.message : String(e)));
+    api.listUsageGroups().then(setUsageGroups, (e: unknown) => setUsageError(e instanceof Error ? e.message : String(e)));
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The row limit follows the results limit chunks really run under, until you set it yourself.
+  const usageLimit = usageGroups ? effectiveResultsLimit(usageGroups, groupFor(usageGroups, [window.CRIBL_APP_ID ?? 'search-splitter'])).effective : undefined;
+  useEffect(() => {
+    if (rowLimitTouched) return;
+    const n = maxResults ?? usageLimit;
+    if (n) setRowLimit(n);
+  }, [usageLimit, maxResults, rowLimitTouched]);
+
+  // Re-express the times when the zone changes so the instants stay the same.
+  const changeTz = (next: TimeZoneMode) => {
+    const s = fromInputValue(startText, tz);
+    const e = fromInputValue(endText, tz);
+    if (s !== undefined) setStartText(toInputValue(s, next));
+    if (e !== undefined) setEndText(toInputValue(e, next));
+    setTz(next);
+  };
+
+  const earliest = fromInputValue(startText, tz);
+  const latest = fromInputValue(endText, tz);
+  const chunkSeconds = toSeconds(chunkAmount || 0, unit);
+  const runIdPreview = useMemo(() => newRunId(), []);
+
+  const config: RunConfig = {
+    name: name.trim() || `Run ${new Date().toLocaleString()}`,
+    query,
+    earliest: earliest ?? 0,
+    latest: latest ?? 0,
+    chunkSeconds,
+    chunkLabel: chunkLabel(chunkAmount, unit),
+    order,
+    concurrency,
+    delivery,
+    send: delivery === 'direct' ? { group, url: group === CUSTOM_URL_GROUP ? url : undefined, tee } : undefined,
+    export:
+      delivery === 'export'
+        ? {
+            kind: exportKind,
+            datasetId: exportDataset.trim(),
+            lakeId: exportKind === 'lake' ? settings.lakeId : undefined,
+            create:
+              exportKind === 'lake'
+                ? exportCreate ? { retentionDays: exportRetention, searchVersion: lakeVersion, suffix: exportSuffix || undefined } : undefined
+                : lhMode === 'new'
+                  ? {
+                      retentionDays: exportRetention,
+                      engineId: (engineChoice === NEW_ENGINE ? newEngineId : engineChoice).trim(),
+                      newEngine: engineChoice === NEW_ENGINE ? { tierSize: newEngineSize } : undefined,
+                      suffix: exportSuffix || undefined,
+                    }
+                  : undefined,
+            tag: exportTag,
+            tee: exportTee,
+          }
+        : undefined,
+    lake:
+      delivery === 'lake'
+        ? {
+            lakeId: settings.lakeId,
+            datasetId: cacheDatasetId(runIdPreview),
+            retentionDays: settings.cacheRetentionDays,
+            exportClause: settings.exportClause,
+            tee,
+            searchVersion: lakeVersion,
+            deleteAfterSend: deleteAfter,
+            autoSend,
+            destinations: destinations.map((d) => (d.kind === 'stream' && d.send?.group !== CUSTOM_URL_GROUP ? { ...d, send: { group: d.send?.group ?? 'default', tee: false } } : d)),
+          }
+        : undefined,
+    rowLimit,
+    autoSplit: autoSplit && delivery === 'search',
+    minChunkSeconds: 60,
+    retries,
+    jobTimeoutMinutes: timeoutMin,
+    timeZone: tz,
+    extraFields: fields.filter((f) => f.name.trim()),
+    tags: tagsOn && tagTemplates.length ? { field: tagField.trim(), templates: tagTemplates, values: [] } : undefined,
+    maxResults,
+    targetEvents: sizeBy === 'events' ? targetEvents : undefined,
+    adaptive: adaptive || undefined,
+    alert: alertFrom(alertWhen, alertNotify),
+    verifyCounts: verifyCounts || undefined,
+  };
+
+  const issues = checkQuery(query, delivery);
+  const errors = validateConfig(config, settings);
+  if (earliest === undefined) errors.unshift('Enter a valid start date and time.');
+  if (latest === undefined) errors.unshift('Enter a valid end date and time.');
+  // The name the new dataset gets if the run starts now (with the suffix, the current UTC hour).
+  const newDatasetName = withDatasetSuffix(config, Date.now()).export?.datasetId ?? exportDataset.trim();
+  const creatingDataset = delivery === 'export' && (exportKind === 'lake' ? exportCreate : lhMode === 'new');
+  const nameConflict =
+    delivery === 'export' && exportKind === 'lake' && exportCreate && lakeDatasets && exportDataset.trim()
+      ? lakeNameConflict(newDatasetName, lakeDatasets)
+      : undefined;
+  if (nameConflict) errors.push(nameConflict);
+  const engineBlockers = !backend
+    ? ['Checking that the server-side engine is available…']
+    : !backend.available
+      ? [`Runs execute on Cribl, and the server-side engine is not available: ${backend.reason}`]
+      : [];
+  errors.push(...engineBlockers);
+  const findings = useMemo(() => scanConfig(config), [JSON.stringify(config.extraFields), JSON.stringify(config.tags?.templates), config.send?.url, config.alert?.send?.url]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (findings.length && !ackSecrets) errors.push('Check the possible secrets or personal data below, then tick the box.');
+  const target = deliveryTarget(config);
+  const overlaps = useMemo(
+    () => (summaries && earliest !== undefined && latest !== undefined ? findOverlaps(config, summaries, target) : []),
+    [summaries, target, earliest, latest, query, delivery], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  if (overlaps.length && !ackOverlap) errors.push('Earlier runs delivered this time range to the same destination. Confirm below to deliver it again.');
+  const n = earliest !== undefined && latest !== undefined ? countChunks(earliest, latest, chunkSeconds) : 0;
+  const parts = n > settings.maxChunks ? splitIntoParts(config, settings.maxChunks) : undefined;
+  const plan = useMemo(
+    () => (n > 0 && n <= settings.maxChunks ? planChunks(earliest!, latest!, chunkSeconds) : []),
+    [earliest, latest, chunkSeconds, n, settings.maxChunks],
+  );
+
+  // Section status for the progress stepper and the summary.
+  const queryOk = !!query.trim() && !issues.some((i) => i.level === 'error');
+  const timeOk = earliest !== undefined && latest !== undefined && latest > earliest && n > 0 && n <= settings.maxChunks;
+  const deliveryOk =
+    delivery === 'export'
+      ? !!config.export && !validateExportTarget(config.export)
+      : delivery === 'search'
+        ? true
+        : delivery === 'lake'
+          ? !validateDestinations(config.lake?.destinations ?? []).length
+          : !!config.send && !validateSendTarget(config.send);
+  const queryDatasets = useMemo(() => datasetsInQuery(query), [query]);
+  const queryDataset = queryDatasets[0];
+  const tagSuggestions = useMemo(
+    () => suggestTags({ datasets: queryDatasets, delivery, exportKind, sourceKinds: queryDatasets.map((d) => searchDatasets?.find((x) => x.id === d)?.type ?? '') }),
+    [queryDatasets, delivery, exportKind, searchDatasets],
+  );
+  const tips = useMemo(
+    () => queryTips({ query, delivery, tee: delivery === 'direct' ? tee : undefined, estimate: estimate?.est, rangeSeconds: earliest !== undefined && latest !== undefined ? latest - earliest : undefined }),
+    [query, delivery, tee, estimate?.est, earliest, latest],
+  );
+  const projected = useMemo(() => projectedFields(query), [query]);
+  const waves = Math.ceil(n / Math.max(1, concurrency));
+  const estimateMs = test?.state === 'done' && test.ms ? waves * test.ms : undefined;
+  const stepVariant = (ok: boolean, touched: boolean) => (ok ? 'complete' : touched || submitted ? 'current' : 'waiting');
+
+  function countBy(field: string) {
+    setQuery((q) => `${trimTrailingPipe(q)} | summarize count() by ${/^[A-Za-z_][A-Za-z0-9_]*$/.test(field) ? field : `["${field}"]`}`);
+    setFieldsOpen(false);
+  }
+
+  // Ctrl/Cmd+Enter starts the run from anywhere on the page.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        e.preventDefault();
+        document.getElementById('start-run')?.click();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const exportItems =
+    exportKind === 'lake'
+      ? (lakeDatasets ?? []).filter((d) => !d.id.startsWith(CACHE_DATASET_PREFIX) && !d.deletionStartedAt).map((d) => ({ id: d.id, label: d.id, description: d.description }))
+      : (searchDatasets ?? []).filter((d) => d.lakehouse).map((d) => ({ id: d.id, label: d.id, description: d.description }));
+  if (exportDataset && !exportItems.some((i) => i.id === exportDataset)) exportItems.unshift({ id: exportDataset, label: exportDataset, description: undefined });
+
+  const groupItems = [
+    { id: 'default', label: 'default' },
+    ...(groups ?? []).filter((g) => g.id !== 'default').map((g) => ({ id: g.id, label: g.name === g.id ? g.id : `${g.name} (${g.id})` })),
+    { id: CUSTOM_URL_GROUP, label: 'Custom URL (IP or DNS name of an HTTP Source)…' },
+  ];
+
+  async function runTest() {
+    if (!plan.length || !query.trim()) return;
+    const first = order === 'newest' ? plan[plan.length - 1] : plan[0];
+    setTest({ state: 'running' });
+    const t0 = Date.now();
+    try {
+      const q = previewQuery(query, 'first', 20);
+      const id = await api.createJob(q, first.earliest, first.latest);
+      await store.trackJob({ id, query: q, source: 'New run · Test on the first chunk', at: Date.now(), earliest: first.earliest, latest: first.latest }).catch(() => undefined);
+      for (;;) {
+        const s = await api.jobStatus(id);
+        if (isTerminalJobStatus(s)) {
+          if (s !== 'completed') throw new Error((await api.jobFailureReason(id)) ?? `The search ${s}.`);
+          break;
+        }
+        if (Date.now() - t0 > 120_000) {
+          throw new Error(`The test search is taking longer than 2 minutes. It keeps running in the background as job ${id}; open it from Search jobs.`);
+        }
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      const res = await api.results(id, 20);
+      setTest({ state: 'done', rows: res.rows, total: res.total, ms: Date.now() - t0 });
+    } catch (e) {
+      setTest({ state: 'error', message: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  /** Runs one count search over [e, l] and measures it. Falls back to a plain count if adding up
+   * _raw lengths fails (some sources have no _raw). Throws if the search fails or is superseded. */
+  async function measure(e: number, l: number, my: number): Promise<Sample> {
+    let q = sizeQuery(query);
+    for (let attempt = 0; ; attempt++) {
+      const t0 = Date.now();
+      const id = await api.createJob(q, e, l);
+      try {
+        for (;;) {
+          if (my !== sizeGen.current) throw new Error('superseded');
+          const st = await api.jobStatus(id);
+          if (isTerminalJobStatus(st)) {
+            if (st !== 'completed') throw new Error((await api.jobFailureReason(id)) ?? `The count search ${st}.`);
+            break;
+          }
+          if (Date.now() - t0 > 90_000) throw new Error('Counting took longer than 90 seconds.');
+          await new Promise((r) => setTimeout(r, 1000));
+        }
+        const res = await api.results(id, 1);
+        const info = (await api.listJobs({ ids: [id], limit: 1 }).catch(() => undefined))?.items[0];
+        const ran = info?.started && info.completed ? info.completed - info.started : Date.now() - t0;
+        const events = Number(res.rows[0]?.events ?? 0);
+        const bytes = Number(res.rows[0]?.bytes);
+        return { seconds: l - e, events: Number.isFinite(events) ? events : 0, bytes: Number.isFinite(bytes) && bytes > 0 ? bytes : undefined, searchSeconds: ran / 1000 };
+      } catch (err) {
+        await api.cancelJob(id).catch(() => undefined);
+        if (attempt === 0 && my === sizeGen.current && q !== countQuery(query) && !/longer than/.test(String(err))) {
+          q = countQuery(query);
+          continue;
+        }
+        throw err;
+      }
+    }
+  }
+
+  /**
+   * Estimates the data cheaply. Ranges up to a day are counted in full (one search). Longer ranges are
+   * sampled: six 10-minute windows spread across the range, three at a time, scaled up to the whole
+   * range. The samples also time the searches, which says how hard the data is to search.
+   * A newer estimate supersedes an older one; its searches are canceled and its answer ignored.
+   */
+  async function recommend() {
+    if (earliest === undefined || latest === undefined || latest <= earliest) return;
+    const my = ++sizeGen.current;
+    const key = `${query}|${earliest}|${latest}`;
+    if (!query.trim() || checkQuery(query, delivery).some((i) => i.level === 'error')) {
+      setSuggesting(false);
+      return setEstimate({ sampled: false, key });
+    }
+    setSuggesting(true);
+    const range = latest - earliest;
+    const sampled = range > FULL_COUNT_MAX_SECONDS;
+    // Storage objects (Lake, S3 and other object stores): a listing, no data read, so run it alongside.
+    const dsIds = datasetsInQuery(query).filter((d) => !d.includes('*'));
+    if (dsIds.length) {
+      setStorage({ key });
+      api
+        .runAndWait(objectsQuery(dsIds), earliest, latest, 100, 60_000)
+        .then((r) => my === sizeGen.current && setStorage({ key, s: parseObjects(r.rows, dsIds) }))
+        .catch((e: unknown) => my === sizeGen.current && setStorage({ key, error: e instanceof Error ? e.message : String(e) }));
+    } else setStorage(undefined);
+    try {
+      const windows = sampled ? sampleWindows(earliest, latest) : [{ earliest, latest }];
+      const samples: Sample[] = [];
+      const errors: string[] = [];
+      const queue = [...windows];
+      await Promise.all(
+        Array.from({ length: Math.min(3, queue.length) }, async () => {
+          for (let w = queue.shift(); w; w = queue.shift()) {
+            try {
+              samples.push(await measure(w.earliest, w.latest, my));
+            } catch (e) {
+              errors.push(e instanceof Error ? e.message : String(e));
+            }
+          }
+        }),
+      );
+      if (my !== sizeGen.current) return;
+      const enough = sampled ? samples.length >= 2 : samples.length === 1;
+      const est = enough ? estimateFromSamples(samples, range) : undefined;
+      setEstimate({
+        est,
+        sampled,
+        key,
+        note: est
+          ? errors.length ? `${errors.length} of ${windows.length} samples failed, so the estimate is less certain.` : undefined
+          : `Couldn't count events (${errors[0] ?? 'no result'}), so this is based on the time range only.`,
+      });
+    } finally {
+      if (my === sizeGen.current) setSuggesting(false);
+    }
+  }
+
+  // Keep the estimate current: re-estimate once you stop editing the query or range.
+  useEffect(() => {
+    if (!autoSize && sizeBy !== 'events') return;
+    if (estimate?.key === `${query}|${earliest}|${latest}`) return;
+    const t = setTimeout(() => void recommend(), 1500);
+    return () => clearTimeout(t);
+  }, [autoSize, sizeBy, query, earliest, latest]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Sizing from the estimate. The row limit only matters where Cribl can cut events off
+  // (shared/limits.ts); writing chunks are assumed to take twice as long as a count.
+  const writes = delivery !== 'search';
+  const sizingInput = useMemo<SuggestInput | undefined>(() => {
+    if (earliest === undefined || latest === undefined || latest <= earliest) return undefined;
+    const est = estimate?.est;
+    return {
+      earliest,
+      latest,
+      rowLimit,
+      maxChunks: settings.maxChunks,
+      maxConcurrency: settings.maxConcurrency,
+      estimatedEvents: est?.events,
+      rowBound: rowLimitApplies({ delivery, export: delivery === 'export' ? { kind: exportKind, datasetId: '', tag: false, tee: exportTee } : undefined }),
+      peakFactor: est?.peak,
+      searchCost: est?.cost,
+      writeFactor: writes ? DEFAULT_WRITE_FACTOR : 1,
+      timeoutSeconds: timeoutMin * 60,
+    };
+  }, [earliest, latest, rowLimit, settings.maxChunks, settings.maxConcurrency, estimate, delivery, exportKind, exportTee, writes, timeoutMin]);
+  const presets = useMemo(() => (sizingInput ? chunkPresets(sizingInput) : []), [sizingInput]);
+  const suggestion = useMemo(
+    () => presets.find((p) => p.id === preset)?.suggestion ?? presets.find((p) => p.id === 'balanced')?.suggestion ?? (sizingInput ? suggestChunking(sizingInput) : undefined),
+    [presets, preset, sizingInput],
+  );
+  const options = useMemo(() => (sizingInput && suggestion && estimate ? chunkOptions(sizingInput, concurrency, suggestion) : []), [sizingInput, suggestion, estimate, concurrency]);
+
+  // Sized by events per chunk: the chunk size follows the estimated event rate.
+  const bySize = useMemo(
+    () => (sizeBy === 'events' && estimate?.est && earliest !== undefined && latest !== undefined ? sizeForEvents(targetEvents, estimate.est.rate, latest - earliest, estimate.est.peak) : undefined),
+    [sizeBy, targetEvents, estimate, earliest, latest],
+  );
+  useEffect(() => {
+    if (!bySize) return;
+    setAutoSize(false);
+    setChunkAmount(bySize.amount);
+    setUnit(bySize.unit);
+  }, [bySize?.seconds]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Apply the recommendation while Recommended chunks is on.
+  useEffect(() => {
+    if (!autoSize || !suggestion || suggesting) return;
+    setChunkAmount(suggestion.amount);
+    setUnit(suggestion.unit);
+    setConcurrency(suggestion.concurrency);
+  }, [autoSize, suggestion?.seconds, suggestion?.concurrency, suggesting]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Big chunks and tee don't mix: the job keeps at most the row limit of results (so counts become
+  // minimums), and a Lakehouse export with tee is cut off there. Turn tee off unless you chose it.
+  const perChunkNow = estimate?.est ? Math.ceil(estimate.est.rate * chunkSeconds) : undefined;
+  useEffect(() => {
+    if (teeTouched || perChunkNow === undefined || rowLimit <= 0 || perChunkNow <= rowLimit * 0.5) return;
+    if (delivery === 'export' && exportTee) {
+      setExportTee(false);
+      setTeeNote(`Turned off tee: each chunk averages ${fmtNum(perChunkNow)} events, more than a search job keeps (${fmtNum(rowLimit)}). ${exportKind === 'search' ? 'A Lakehouse export with tee is cut off at that limit.' : 'With tee the counts would stop at that limit.'}`);
+    } else if (delivery === 'lake' && tee) {
+      setTee(false);
+      setTeeNote(`Turned off tee: each chunk averages ${fmtNum(perChunkNow)} events, more than a search job keeps (${fmtNum(rowLimit)}).`);
+    }
+  }, [perChunkNow, delivery, exportKind, rowLimit, teeTouched]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const advisorContext: AdvisorContext = {
+    query,
+    datasets: queryDatasets,
+    availableDatasets: sourceItems.map((i) => String(i.id)),
+    fields: cachedFieldNames(queryDataset),
+    earliestIso: earliest !== undefined ? new Date(earliest * 1000).toISOString() : undefined,
+    latestIso: latest !== undefined ? new Date(latest * 1000).toISOString() : undefined,
+    delivery: choice,
+    destination: destinationText(config),
+    chunk: config.chunkLabel,
+    chunks: n,
+    rowLimit,
+    estimate: estimate?.est,
+    tips,
+  };
+
+  /** Applies settings Billy recommended. Each change is one the user could make by hand. */
+  function applyRecommendation(rec: Recommendation) {
+    const changed: string[] = [];
+    if (rec.query) {
+      setQuery(rec.datasets?.length ? withDatasets(rec.query, rec.datasets) : rec.query);
+      changed.push('query');
+    } else if (rec.datasets?.length) {
+      setQuery((q) => withDatasets(q, rec.datasets!));
+      changed.push('datasets');
+    }
+    if (rec.delivery) {
+      setChoice(rec.delivery);
+      changed.push('delivery');
+    }
+    const sec = rec.chunk ? chunkToSeconds(rec.chunk) : undefined;
+    if (sec) {
+      if (sec % 86_400 === 0) useSize(sec / 86_400, 'days');
+      else if (sec % 3600 === 0) useSize(sec / 3600, 'hours');
+      else useSize(Math.max(1, Math.round(sec / 60)), 'minutes');
+      changed.push('chunk size');
+    }
+    if (rec.tee !== undefined) {
+      setTeeTouched(true);
+      setTeeNote(undefined);
+      if ((rec.delivery ?? choice).startsWith('export-')) setExportTee(rec.tee);
+      else setTee(rec.tee);
+      changed.push('tee');
+    }
+    if (changed.length) Toast.success(`Applied Billy's ${changed.join(', ')}. Check them, then use Test on the first chunk.`);
+  }
+
+  /** You chose a size yourself, so stop replacing it. */
+  function manualSize() {
+    if (sizeBy === 'events') setSizeBy('time');
+    if (!autoSize) return;
+    setAutoSize(false);
+  }
+
+  function useSize(amount: number, u: ChunkUnit) {
+    manualSize();
+    setChunkAmount(amount);
+    setUnit(u);
+  }
+
+  // What the run is expected to cost, and whether Settings require an approval for it.
+  const cost = costPreview(config, {
+    events: estimate?.est?.events,
+    bytes: estimate?.est?.bytes ?? (storage?.s?.bytes || undefined),
+    searchCost: estimate?.est?.cost,
+    writeFactor: writes ? DEFAULT_WRITE_FACTOR : 1,
+    chunks: n,
+    totalSeconds: suggestion && suggestion.seconds === chunkSeconds ? suggestion.totalSeconds : options.find((o) => o.seconds === chunkSeconds)?.totalSeconds,
+  });
+  const approval = approvalReasons(cost, settings);
+  const costLine = [
+    cost.events !== undefined ? `about ${fmtNum(cost.events)} events` : undefined,
+    cost.bytes !== undefined ? `${fmtTB(cost.bytes)} read` : undefined,
+    cost.searchSeconds !== undefined ? `${fmtHours(cost.searchSeconds)} of searching in total` : undefined,
+    cost.totalSeconds !== undefined ? `about ${fmtEstimate(cost.totalSeconds)} start to finish` : undefined,
+  ].filter(Boolean).join(', ');
+
+  async function doStart(approvedBy?: string) {
+    setStarting(true);
+    try {
+      const extras = {
+        estimate: { totalSeconds: cost.totalSeconds, events: cost.events, bytes: cost.bytes, searchSeconds: cost.searchSeconds },
+        approval: approval.length ? { by: approvedBy, at: Date.now(), reasons: approval } : undefined,
+        start: parts ? undefined : runStartOf(startChoice),
+        partsMode: startChoice.partsMode,
+        staggerMinutes: startChoice.staggerMinutes,
+      };
+      if (parts) {
+        const ids = await startPartRuns(parts, engine, extras);
+        Toast.success(`${parts.length} runs created. ${startLine(startChoice, parts.length, () => undefined)}`);
+        navigate(`/runs/${ids[0]}`);
+        return;
+      }
+      const id = await startRun(config, engine, runIdPreview, extras);
+      Toast.success(`Run "${config.name}" started on Cribl. You can close the app; it keeps going.`);
+      navigate(`/runs/${id}`);
+    } catch (e) {
+      Toast.error(`Could not start the run: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setStarting(false);
+    }
+  }
+
+  function onStart(splitParts = false) {
+    setSubmitted(true);
+    const blocking = splitParts ? errors.filter((e) => !/chunks\. The limit is/.test(e)) : errors;
+    if (blocking.length) return;
+    if (!splitParts && parts) return;
+    const lines = [
+      ...(splitParts && parts ? [`${parts.length} runs of up to ${fmtNum(settings.maxChunks)} chunks each, covering the whole range with no gaps or overlaps.`] : []),
+      ...[startLine(startChoice, splitParts ? parts?.length : undefined, (id) => summaries?.find((x) => x.id === id)?.name)].filter((l): l is string => !!l),
+      ...(costLine ? [`Expected: ${costLine}.`] : []),
+      `${fmtNum(n)} ${n === 1 ? 'search' : 'searches'} of ${config.chunkLabel}, ${concurrency} at a time, run by Cribl (you can close the browser).`,
+    ];
+    if (delivery === 'direct') lines.push(`Each chunk sends its events to Stream with: ${config.send && group === CUSTOM_URL_GROUP ? `send "${url}"` : `send${tee ? ' tee=true' : ''}${group !== 'default' ? ` group=${group}` : ''}`}.`);
+    if (delivery === 'lake') {
+      lines.push(`A temporary Lake dataset "${config.lake!.datasetId}" will be created (kept for up to ${settings.cacheRetentionDays} days if not deleted).`);
+      lines.push(`Then it delivers the cache to ${destinations.map(describeDestination).join(', ')}, in batches of chunks, ${concurrency} ${concurrency === 1 ? 'search' : 'searches'} at a time. The source is read only once.`);
+      for (const d of destinations) {
+        const c = d.export?.create;
+        if (!c?.newEngine) continue;
+        const info = ENGINE_SIZE_INFO[c.newEngine.tierSize];
+        lines.push(`The run first asks for the lakehouse engine "${c.engineId}" (${info.label}, up to ${info.perDay} a day) for ${describeDestination(d)}. Engines are billed by size until you delete them; the app never deletes one. It provisions while the chunks run, and delivery to that destination waits until it is Ready.`);
+      }
+      const created = destinations.filter((d) => d.export?.create);
+      if (created.length) lines.push(`${created.map((d) => `${describeDestination(d)}${d.kind === 'search' ? ` (on engine ${d.export!.create!.engineId})` : ''}`).join(', ')} ${created.length === 1 ? 'is' : 'are'} created before the first batch if missing.`);
+      lines.push(autoSend ? 'Delivery starts automatically once the cache is complete.' : 'Nothing is delivered until you choose Deliver.');
+    }
+    if (delivery === 'search') lines.push('Results stay in Cribl Search; nothing is sent.');
+    if (delivery === 'export') {
+      const c = config.export?.create;
+      if (c?.newEngine) {
+        const info = ENGINE_SIZE_INFO[c.newEngine.tierSize];
+        lines.push(`The run first creates the lakehouse engine "${c.engineId}" (${info.label}, up to ${info.perDay} a day). Engines are billed by size until you delete them, and provisioning can take several minutes; the run waits for it to be Ready.`);
+      }
+      const created = exportKind === 'lake' ? exportCreate : !!c;
+      lines.push(`Each chunk writes its events to the ${exportKind === 'lake' ? 'Lake' : 'Search'} dataset "${created ? newDatasetName : exportDataset}"${created ? `, which is created first${c?.engineId ? ` on engine ${c.engineId}` : ''} with ${exportRetention} days retention if it does not exist` : ''}. Written events are not removed if you stop the run.`);
+      if (exportTag) lines.push('Every event gets sc_run and sc_try fields, so the app can count each chunk exactly afterwards.');
+    }
+    if (verifyCounts) lines.push(`Afterwards it counts the source for each chunk (${fmtNum(n)} count searches) and compares with what was delivered.`);
+    if (delivery === 'export') {
+      lines.push(exportTee ? 'Each chunk keeps its events in its search job (tee=true), so you can open them in the job viewer or Cribl Search.' : 'Each chunk keeps only export statistics in its search job (tee=false).');
+    }
+    if (approval.length) {
+      setApprove({ lines, typed: '' });
+      return;
+    }
+    Modal.confirm({
+      title: splitParts ? `Start ${parts?.length} runs?` : 'Start this run?',
+      content: lines.join(' '),
+      confirmButtonText: splitParts ? 'Start runs' : 'Start run',
+      onConfirm: () => doStart(),
+    });
+  }
+
+  const showErr = (cond: boolean) => submitted && cond;
+
+  return (
+    <>
+      <PageHeader breadcrumbs={<Breadcrumbs><Breadcrumb href="/">Runs</Breadcrumb><Breadcrumb>New run</Breadcrumb></Breadcrumbs>} actions={<HelpTip placement="bottom" label="New run" text="Set the query, the time range and chunks, and where the events go. The stepper shows what still needs fixing. Ctrl+Enter (Cmd+Enter) starts the run." />} />
+      <div className="content">
+        <div className="span-12"><EngineBanner /></div>
+        <div className="span-12 panel stack-md">
+          <Stepper aria-label="Run setup">
+            <Step title="Query" subtitle={queryOk ? (queryDatasets.length > 1 ? `${queryDatasets.length} datasets` : (queryDataset ?? 'Ready')) : 'Enter a KQL query'} variant={stepVariant(queryOk, !!query)} />
+            <Step title="Time and chunks" subtitle={timeOk ? `${fmtNum(n)} chunks of ${config.chunkLabel}` : 'Set a range and size'} variant={stepVariant(timeOk, true)} />
+            <Step title="Delivery" subtitle={DELIVERY_LABEL[choice]} variant={stepVariant(deliveryOk, delivery !== 'direct')} />
+            <Step title="Start" subtitle={errors.length ? `${errors.length} to fix` : 'Ready'} variant={!errors.length ? 'current' : 'waiting'} />
+          </Stepper>
+          {fresh && (
+            <div className="row">
+              <WithHelp label="Start from a goal" help="Pick a common job to choose its delivery for you. You can change anything afterwards."><Text variant="body-sm-semibold" color="subtle">Start from a goal</Text></WithHelp>
+              {TEMPLATES.map((t) => (
+                <BooleanPillter
+                  key={t.id}
+                  label={t.title}
+                  checked={choice === t.delivery && (!t.query || query === t.query)}
+                  onPress={() => {
+                    setChoice(t.delivery);
+                    if (t.query && !query.trim()) setQuery(t.query);
+                  }}
+                />
+              ))}
+            </div>
+          )}
+          {from && <Alert appearance="info" layout="inline">{`Settings copied from "${from.name.replace(/ \(again\)$/, '')}". Change anything before starting.`}</Alert>}
+        </div>
+
+        <div className="span-8 stack-lg">
+          <div className="panel stack-md">
+            <HelpHeading help="The KQL query each chunk runs. Pick a dataset to set dataset=, open Fields to keep only some fields, and Test on the first chunk to check results before starting. Don't add export or send yourself; Delivery adds them.">Search</HelpHeading>
+            <TextField label="Run name" value={name} onChange={setName} placeholder="Backfill firewall logs" helperText="Shown in the Runs list and in the cache dataset description." />
+            <SelectField
+              label="Datasets"
+              selectionMode="multiple"
+              canSearch
+              showSelectAllButton={false}
+              placeholder={searchDatasets ? 'Choose one or more datasets' : sourceError ? 'Type it in the query instead' : 'Loading datasets…'}
+              items={sourceItems}
+              value={queryDatasets.filter((d) => sourceItems.some((i) => i.id === d))}
+              onChange={(keys: Set<Key>) => setQuery((q) => withDatasets(q, [...keys].map(String)))}
+              helperText={
+                sourceError
+                  ? `Could not list datasets: ${sourceError}`
+                  : queryDatasets.length > 1
+                    ? `Reads ${queryDatasets.length} datasets in one search with (dataset="…" or dataset="…"), so every chunk sends events from all of them to the same destination.`
+                    : 'Sets dataset="…" in the query. Pick more than one to send events from several datasets to one destination.'
+              }
+            />
+            <TextArea
+              label="KQL query"
+              required
+              autoSize={{ minRows: 4, maxRows: 14 }}
+              value={query}
+              onChange={setQuery}
+              placeholder={'dataset="my_dataset" | where status >= 500'}
+              appearance={showErr(!query.trim()) ? 'danger' : 'default'}
+              helperText="Don't add a time range (each chunk supplies its own) or a send operator (Delivery adds it)."
+            />
+            {issues.map((i) => (
+              <Alert key={i.message} layout="inline" appearance={i.level === 'error' ? 'danger' : 'warning'}>{i.message}</Alert>
+            ))}
+            {tips.length > 0 && (
+              <QueryTips tips={allTips ? tips : tips.slice(0, 3)} more={allTips ? 0 : Math.max(0, tips.length - 3)} onMore={() => setAllTips(true)} onFix={(q) => setQuery(q)} />
+            )}
+            <div className="row">
+              <Button leadingIcon={Search} onClick={runTest} disabled={!query.trim() || !plan.length} pending={test?.state === 'running'}>
+                Test on the first chunk
+              </Button>
+              <Button variant="secondary" leadingIcon={Copilot} onClick={() => setBillyOpen(true)}>Ask Billy</Button>
+              <Button variant="secondary" leadingIcon={TableIcon} onClick={() => setFieldsOpen(true)} disabled={!queryDataset}>
+                {queryDataset ? (projected ? `Fields: ${projected.length} kept` : queryDatasets.length > 1 ? `Fields in ${queryDatasets.length} datasets` : `Fields in ${queryDataset}`) : 'Fields'}
+              </Button>
+              <Text variant="body-sm-normal" color="subtle">Test runs the query with | limit 20 over one window. Nothing is sent.</Text>
+            </div>
+            <FieldsDrawer datasetIds={queryDatasets} query={query} isOpen={fieldsOpen} onClose={() => setFieldsOpen(false)} onCountBy={countBy}
+              onProject={(q) => setQuery(q)} />
+            <BillyDrawer
+              isOpen={billyOpen}
+              onClose={() => setBillyOpen(false)}
+              context={advisorContext}
+              delivery={delivery}
+              onApplyQuery={(q) => { setQuery(q); Toast.success('Query updated. Check it with Test on the first chunk.'); }}
+              onApply={applyRecommendation}
+            />
+            {test?.state === 'error' && <Alert appearance="danger" title="Test search failed">{test.message ?? 'Unknown error'}</Alert>}
+            {test?.state === 'done' && (
+              <div className="stack-sm">
+                <Text variant="body-sm-semibold">
+                  {test.rows?.length ? `${test.rows.length} sample events` : 'No events matched in the first chunk'} · {fmtDuration(test.ms)}
+                </Text>
+                {!!test.rows?.length && <div className="mono">{test.rows.slice(0, 3).map((r) => JSON.stringify(r)).join('\n')}</div>}
+              </div>
+            )}
+          </div>
+
+          <div className="panel stack-md">
+            <div className="row-between">
+              <HelpHeading help="The whole range the run covers, split into back-to-back chunks with no gaps or overlaps. Use Local or UTC, or a quick range.">Time range</HelpHeading>
+              <ToggleButtonGroup
+                aria-label="Time zone"
+                size="sm"
+                disallowEmptySelection
+                selectedKeys={new Set([tz])}
+                onSelectionChange={(k) => changeTz(([...k][0] as TimeZoneMode) ?? tz)}
+                items={[{ key: 'local', text: 'Local' }, { key: 'utc', text: 'UTC' }]}
+              />
+            </div>
+            <div className="field-pair">
+              <TextField label={`Start (${tzLabel(tz)})`} type="datetime-local" value={startText} onChange={setStartText}
+                appearance={showErr(earliest === undefined) ? 'danger' : 'default'} />
+              <TextField label={`End (${tzLabel(tz)})`} type="datetime-local" value={endText} onChange={setEndText}
+                appearance={showErr(latest === undefined || (earliest !== undefined && latest <= earliest)) ? 'danger' : 'default'}
+                helperText={earliest !== undefined && latest !== undefined && latest <= earliest ? 'The end must be after the start.' : undefined} />
+            </div>
+            <div className="row">
+              {QUICK.map((q) => (
+                <Button key={q.label} size="sm" variant="secondary" onClick={() => { const e = floorToHour(nowSec(), tz); setEndText(toInputValue(e, tz)); setStartText(toInputValue(e - q.sec, tz)); }}>
+                  {q.label}
+                </Button>
+              ))}
+            </div>
+            <div className="row">
+              <Checkbox checked={autoSize} onChange={(e) => { setAutoSize(e.target.checked); if (!e.target.checked) { sizeGen.current++; setSuggesting(false); } }}>
+                Recommended chunks
+              </Checkbox>
+              <HelpTip label="Recommended chunks" text="Counts matching events (or samples them over a long range) and picks a chunk size that keeps each chunk well under the row limit and under about 1,000,000 events, so a failure never redoes a huge search. Choose Safer, Balanced or Faster below. It updates when the query, range or row limit change. Set the size yourself to turn it off." />
+              {!autoSize && (
+                <Button size="sm" variant="secondary" leadingIcon={Lightbulb} onClick={() => setAutoSize(true)}
+                  disabled={earliest === undefined || latest === undefined || latest <= earliest}>
+                  Use recommended chunks
+                </Button>
+              )}
+              <Text variant="body-sm-normal" color="subtle">
+                {autoSize
+                  ? query.trim()
+                    ? 'Counts matching events over the whole range (one search) whenever the query or range changes, then sizes chunks to fit the row limit.'
+                    : 'Sizes chunks from the time range. Enter a query to size them from your data.'
+                  : 'You are setting the chunk size yourself.'}
+              </Text>
+            </div>
+            {suggesting && <Text variant="body-sm-normal" color="subtle">{earliest !== undefined && latest !== undefined && latest - earliest > FULL_COUNT_MAX_SECONDS ? 'Sampling six 10-minute windows across the range to estimate the data…' : 'Counting events over the range…'}</Text>}
+            {estimate && !suggesting && presets.length > 1 && (
+              <div className="stack-sm">
+                <WithHelp label="Recommended chunk sizes" help="Three recommendations from the same estimate. Safer uses small chunks, so a failed chunk redoes little. Faster uses fewer, larger chunks with less overhead, still inside the results limit. Balanced sits between. Choosing one turns on Recommended chunks.">
+                  <Text variant="body-sm-semibold">Recommended chunk sizes</Text>
+                </WithHelp>
+                <RadioGroup name="preset" layout="horizontal" value={autoSize ? preset : ''} onChange={(e) => { setPreset(e.target.value as PresetId); setSizeBy('time'); setAutoSize(true); }}>
+                  {presets.map((p) => (
+                    <RadioTile key={p.id} value={p.id} description={p.blurb}>
+                      {`${p.title}: ${sizeAdjective(p.suggestion)} chunks, ${fmtNum(p.suggestion.chunks)} ${p.suggestion.chunks === 1 ? 'search' : 'searches'}${p.suggestion.totalSeconds !== undefined ? `, about ${fmtEstimate(p.suggestion.totalSeconds)}` : ''}`}
+                    </RadioTile>
+                  ))}
+                </RadioGroup>
+              </div>
+            )}
+            {estimate && !suggesting && suggestion && (
+              <EstimateSummary
+                estimate={estimate}
+                suggestion={suggestion}
+                auto={autoSize}
+                rowLimit={rowLimit}
+                input={sizingInput!}
+                selected={{ amount: chunkAmount, unit, seconds: chunkSeconds }}
+                concurrency={concurrency}
+                onUseRecommended={() => setAutoSize(true)}
+                storage={storage?.s && storage.key === estimate.key && earliest !== undefined && latest !== undefined ? describeObjects(storage.s, latest - earliest, chunkSeconds, fmtBytes) : undefined}
+              />
+            )}
+            <div className="stack-sm">
+              <RadioGroup name="size-by" aria-label="Size chunks by" layout="horizontal" value={sizeBy} onChange={(e) => setSizeBy(e.target.value as 'time' | 'events')}>
+                <Radio value="time">Size chunks by time</Radio>
+                <Radio value="events">Size chunks by events per search</Radio>
+              </RadioGroup>
+              {sizeBy === 'events' && (
+                <div className="field-pair">
+                  <NumberField label="Events per search, about" min={1} value={targetEvents}
+                    onChange={(v) => setTargetEvents(Number.isFinite(v) ? Math.max(1, Math.round(v)) : 100_000)}
+                    helperText="The app picks the chunk length that holds about this many events, from the estimated event rate, so a larger number means fewer, bigger searches. Nothing is dropped." />
+                  <Text variant="body-sm-normal">
+                    {bySize
+                      ? `${sizeAdjective(bySize)} chunks hold about ${fmtNum(bySize.perChunk)} events on average${bySize.busiestPerChunk > bySize.perChunk * 1.2 ? ` (up to about ${fmtNum(bySize.busiestPerChunk)} in the busiest period)` : ''}: ${fmtNum(bySize.chunks)} ${bySize.chunks === 1 ? 'search' : 'searches'}.${bySize.chunks > settings.maxChunks ? ` That is over the ${fmtNum(settings.maxChunks)} allowed per run; use more events per search, or split the run.` : ''}${rowLimit > 0 && sizingInput?.rowBound && bySize.busiestPerChunk > rowLimit ? ` The busiest chunks would pass the ${fmtNum(rowLimit)} results limit and be cut off.` : ''}${adaptive ? ' Adaptive sizing halves chunks that turn out to hold well over this.' : ''}`
+                      : suggesting
+                        ? 'Waiting for the estimate…'
+                        : query.trim()
+                          ? 'Counts the events once you stop editing the query or range.'
+                          : 'Enter a query and a time range first.'}
+                  </Text>
+                </div>
+              )}
+            </div>
+            <div className="field-triple">
+              <NumberField label="Chunk size" min={1} value={chunkAmount} onChange={(v) => { const n = Number.isFinite(v) ? v : 1; if (n !== chunkAmount) manualSize(); setChunkAmount(n); }} />
+              <SelectField label="Unit" items={UNITS} value={unit} onChange={(k: Key | null) => { if (k && k !== unit) { manualSize(); setUnit(k as ChunkUnit); } }} />
+              <SelectField
+                label="Run order"
+                items={[{ id: 'oldest', label: 'Oldest first' }, { id: 'newest', label: 'Newest first' }]}
+                value={order}
+                onChange={(k: Key | null) => k && setOrder(k as ChunkOrder)}
+              />
+            </div>
+            <NumberField
+              label="Chunks at a time"
+              min={1}
+              max={settings.maxConcurrency}
+              value={concurrency}
+              onChange={(v) => { const n = Number.isFinite(v) ? v : 1; if (n !== concurrency) manualSize(); setConcurrency(n); }}
+              helperText={`Up to ${settings.maxConcurrency}. Lower this if Cribl Search throttles new searches.`}
+            />
+            <StartOptions
+              value={startChoice}
+              onChange={setStartChoice}
+              parts={parts?.length}
+              concurrency={concurrency}
+              summaries={summaries}
+              usageGroups={usageGroups}
+              memberIds={[window.CRIBL_APP_ID ?? 'search-splitter']}
+              settingsMax={settings.maxConcurrency}
+            />
+            <div className="row">
+              <Button size="sm" variant="secondary" disabled={chunkSeconds <= 60} onClick={() => { const x = stepChunkSize(chunkSeconds, -1); useSize(x.amount, x.unit); }}>Smaller chunks</Button>
+              <Button size="sm" variant="secondary" onClick={() => { const x = stepChunkSize(chunkSeconds, 1); useSize(x.amount, x.unit); }}>Larger chunks</Button>
+              <Text variant="body-sm-normal" color="subtle">{`${fmtNum(n)} ${n === 1 ? 'search' : 'searches'}${perChunkNow !== undefined ? `, about ${fmtNum(perChunkNow)} events each` : ''}${estimate?.est?.cost ? `, about ${fmtEstimate(chunkSeconds * estimate.est.cost * (writes ? DEFAULT_WRITE_FACTOR : 1))} per search` : ''}.`}</Text>
+            </div>
+            {options.length > 1 && (
+              <ChunkOptionsTable options={options} selected={chunkSeconds} onUse={(o) => useSize(o.amount, o.unit)} />
+            )}
+            <ResultsLimitPanel
+              groups={usageGroups}
+              error={usageError}
+              onGroups={setUsageGroups}
+              perChunk={perChunkNow}
+              peak={estimate?.est?.peak}
+              applies={sizingInput?.rowBound ?? true}
+              maxResults={maxResults}
+              setMaxResults={(v) => { setMaxResults(v); setRowLimitTouched(false); }}
+            />
+          </div>
+
+          <div className="panel stack-md">
+            <HelpHeading help="Where each chunk's events go: straight to Stream, a Lake cache you send from once, a Lake or Lakehouse dataset you keep, or nowhere (Search only).">Delivery</HelpHeading>
+            {teeNote && <Alert appearance="info" layout="inline">{teeNote}</Alert>}
+            <RadioGroup name="delivery" value={choice} onChange={(e) => setChoice(e.target.value as DeliveryChoice)} layout="vertical">
+              <RadioTile value="direct" icon={<Stream />} description="Each chunk sends its events to a Stream Worker Group as it finishes.">Direct to Stream</RadioTile>
+              <RadioTile value="lake" icon={<Database />} description="Collect every chunk in a temporary Lake dataset, check the totals, then deliver once to one or more destinations (Stream, Lake, Lakehouse). Cribl.Cloud only.">Cribl Lake cache</RadioTile>
+              <RadioTile value="export-lake" icon={<Upload />} description="Each chunk writes its events to a Cribl Lake dataset that you keep.">Export to a Lake dataset</RadioTile>
+              <RadioTile value="export-search" icon={<Lakehouse />} description="Each chunk writes its events to a Search dataset on a lakehouse engine. Use this to migrate Lake or S3 data into Lakehouse.">Export to a Search dataset (Lakehouse)</RadioTile>
+              <RadioTile value="search" icon={<Search />} description="Run the searches only. Results stay in Cribl Search history.">Search only</RadioTile>
+            </RadioGroup>
+
+            {delivery === 'export' && (
+              <div className="stack-md">
+                {exportKind === 'search' ? (
+                  <LakehouseTarget
+                    mode={lhMode} setMode={setLhMode}
+                    engines={engines} enginesError={enginesError}
+                    datasets={searchDatasets} datasetsError={datasetsError}
+                    engineChoice={engineChoice} setEngineChoice={setEngineChoice}
+                    newEngineId={newEngineId} setNewEngineId={setNewEngineId}
+                    newEngineSize={newEngineSize} setNewEngineSize={setNewEngineSize}
+                    dataset={exportDataset} setDataset={setExportDataset} createName={newDatasetName}
+                    retention={exportRetention} setRetention={setExportRetention}
+                    showErr={showErr}
+                    onReload={() => { setEngines(undefined); setEnginesError(undefined); setSearchDatasets(undefined); }}
+                    sizing={{ runBytes: cost.bytes, runSeconds: cost.totalSeconds, rangeSeconds: earliest !== undefined && latest !== undefined ? latest - earliest : undefined }}
+                  />
+                ) : (
+                  <>
+                {exportKind === 'lake' && (
+                    <Checkbox checked={exportCreate} onChange={(e) => setExportCreate(e.target.checked)}>Create a new Lake dataset</Checkbox>
+                  )}
+                  {exportKind === 'lake' && exportCreate ? (
+                    <div className="field-pair">
+                      <TextField label="New dataset ID" required value={exportDataset} onChange={setExportDataset} placeholder="firewall_backfill"
+                        appearance={nameConflict || showErr(!exportDataset.trim()) ? 'danger' : 'default'}
+                        helperText={nameConflict ?? `Created in Lake ${settings.lakeId}. If it already exists, the run exports into it.`} />
+                      <NumberField label="Retention (days)" min={1} max={3650} value={exportRetention} onChange={(v) => setExportRetention(Number.isFinite(v) ? v : 30)} />
+                      <LakeVersionField value={lakeVersion} onChange={setLakeVersion} />
+                    </div>
+                  ) : (
+                    <SelectField
+                      label={`Lake dataset (Lake ${settings.lakeId})`}
+                      required
+                      canSearch
+                      items={exportItems}
+                      value={exportDataset || null}
+                      onChange={(k: Key | null) => setExportDataset(k ? String(k) : '')}
+                      placeholder={exportItems.length ? 'Choose a dataset' : 'No datasets found'}
+                      appearance={datasetsError ? 'warning' : showErr(!exportDataset) ? 'danger' : 'default'}
+                      helperText={datasetsError ? `Could not list datasets (${datasetsError}).` : undefined}
+                    />
+                  )}
+                  </>
+                )}
+                {creatingDataset && (
+                  <div className="stack-xs">
+                    <Checkbox checked={exportSuffix} onChange={(e) => setExportSuffix(e.target.checked)}>
+                      Add the date and hour to the new dataset&apos;s name (_YYYYmmddHH, UTC)
+                    </Checkbox>
+                    <Text variant="body-sm-normal" color="subtle">
+                      {exportSuffix
+                        ? `${exportDataset.trim() ? `Created as ${newDatasetName} if the run starts now.` : 'For example firewall_backfill_2026120509.'} The hour is when the run starts, so each run, including each scheduled run, writes to its own dataset.`
+                        : 'The dataset is created with exactly the name above. A later run with the same name exports into the same dataset.'}
+                    </Text>
+                  </div>
+                )}
+                <Checkbox checked={exportTag} onChange={(e) => setExportTag(e.target.checked)}>
+                  Tag events with sc_run and sc_try (recommended)
+                </Checkbox>
+                <Text variant="body-sm-normal" color="subtle">
+                  {exportTag
+                    ? 'After the run, the app counts each chunk exactly in the dataset and reports events left behind by retried attempts, with a query that excludes them. The two fields stay in the dataset.'
+                    : 'Without tags, counts come from export statistics and duplicates from retried chunks cannot be found later.'}
+                </Text>
+                <Checkbox checked={exportTee} onChange={(e) => { setTeeTouched(true); setTeeNote(undefined); setExportTee(e.target.checked); }}>
+                  Keep the results in Cribl Search history (tee=true)
+                </Checkbox>
+                <Text variant="body-sm-normal" color="subtle">
+                  {exportTee
+                    ? 'Each chunk\'s search job keeps the events it wrote, so you can open them in the job viewer or Cribl Search. Large chunks take longer and use more Search capacity.'
+                    : 'Each chunk\'s search job keeps only the export statistics (two events per worker), not the events.'}
+                </Text>
+                {exportTee && exportKind === 'search' && (
+                  <Alert appearance="warning" layout="inline">
+                    Cribl Search can cap what a Lakehouse export writes at the "max results per search" limit when tee=true. For chunks bigger than that limit, turn tee off, or keep tagging on so the app counts what each chunk really wrote.
+                  </Alert>
+                )}
+                <Text variant="body-sm-normal" color="subtle">
+                  Exporting needs the Search Admin or Editor role. A retried chunk that failed part-way can write some events twice.
+                </Text>
+              </div>
+            )}
+
+            {(delivery === 'direct' || delivery === 'lake') && (
+              <div className="stack-md">
+                {delivery === 'direct' && (<>
+                <SelectField
+                  label="Send to Worker Group"
+                  items={groupItems}
+                  value={group}
+                  onChange={(k: Key | null) => k && setGroup(String(k))}
+                  canSearch
+                  helperText={groupsError ? `Could not list Worker Groups (${groupsError}). default is still available.` : undefined}
+                  appearance={groupsError ? 'warning' : 'default'}
+                />
+                {group === CUSTOM_URL_GROUP && (
+                  <TextField label="Ingest URL" required value={url} onChange={setUrl} placeholder="https://10.0.0.5:10200 or https://stream.example.com:10200"
+                    helperText="An IP or DNS name with port. Cribl Search POSTs NDJSON with no auth header, so point it at a Cribl HTTP Source or HTTP/Raw HTTP Source on Stream (default port 10200), not directly at Splunk HEC. To reach Splunk, have that Stream group route to a Splunk HEC Destination. The address must be reachable from Cribl Search. Custom URLs need the Search Admin role."
+                    appearance={showErr(!url.trim()) ? 'danger' : 'default'} />
+                )}
+                </>)}
+                <Checkbox checked={tee} onChange={(e) => { setTeeTouched(true); setTeeNote(undefined); setTee(e.target.checked); }}>Keep the results in Cribl Search history (tee=true)</Checkbox>
+                <Text variant="body-sm-normal" color="subtle">
+                  {delivery === 'lake'
+                    ? 'Each chunk\'s export to the cache keeps its events in its search job, so you can open them in the job viewer or Cribl Search. Delivery batches keep only statistics.'
+                    : 'Each chunk keeps its events with its search job. Large results take longer and use more Search capacity.'}
+                </Text>
+              </div>
+            )}
+            {delivery === 'lake' && (
+              <div className="stack-sm">
+                <HelpHeading help="Deliver the cache to one or more places at once: Stream groups or URLs, Lake datasets and Lakehouse datasets. Each is fed from the cache, so the source is searched only once.">Destinations</HelpHeading>
+                <DestinationsPanel
+                  value={destinations}
+                  onChange={setDestinations}
+                  groupItems={groupItems}
+                  lakeId={settings.lakeId}
+                  lakeDatasets={lakeDatasets}
+                  searchDatasets={searchDatasets}
+                  datasetsError={datasetsError}
+                  engines={engines}
+                  enginesError={enginesError}
+                  onReloadLakehouse={() => { setEngines(undefined); setEnginesError(undefined); setSearchDatasets(undefined); }}
+                  sizing={{ runBytes: cost.bytes, runSeconds: cost.totalSeconds, rangeSeconds: earliest !== undefined && latest !== undefined ? latest - earliest : undefined }}
+                  showErr={showErr}
+                />
+                <Checkbox checked={deleteAfter} onChange={(e) => setDeleteAfter(e.target.checked)}>Delete the cache dataset once every destination has its data</Checkbox>
+                <Checkbox checked={autoSend} onChange={(e) => setAutoSend(e.target.checked)}>Deliver automatically when the cache is complete (no confirmation)</Checkbox>
+                <LakeVersionField value={lakeVersion} onChange={setLakeVersion} />
+                <Text variant="body-sm-normal" color="subtle">Dataset: {config.lake?.datasetId} in Lake {settings.lakeId}, Search {lakeVersion}, retention {settings.cacheRetentionDays} days.</Text>
+              </div>
+            )}
+          </div>
+
+          <EventTagsPanel
+            on={tagsOn} setOn={setTagsOn}
+            field={tagField} setField={setTagField}
+            templates={tagTemplates} setTemplates={setTagTemplates}
+            suggestions={tagSuggestions}
+          />
+
+          <RunAlertPanel when={alertWhen} setWhen={setAlertWhen} notify={alertNotify} setNotify={setAlertNotify} legacySend={!!from?.alert?.send} />
+
+          <div className="panel">
+            <Collapse title="Limits, retries and extra fields" headingLevel={2}>
+              <div className="stack-md">
+                <div className="field-pair">
+                  <NumberField label="Row limit to watch for" min={0} value={rowLimit} onChange={(v) => { setRowLimitTouched(true); setRowLimit(Number.isFinite(v) ? v : 0); }}
+                    helperText="Search only and Direct to Stream chunks reaching this are flagged as possibly truncated. Exports write every event; only tee'd Lakehouse exports are capped." />
+                  <div className="stack-sm">
+                    <Checkbox checked={autoSplit && delivery === 'search'} disabled={delivery !== 'search'} onChange={(e) => setAutoSplit(e.target.checked)}>
+                      Split chunks that hit the limit and run the halves
+                    </Checkbox>
+                    <Text variant="body-sm-normal" color="subtle">
+                      {delivery === 'search'
+                        ? 'Down to one-minute chunks.'
+                        : delivery === 'direct'
+                          ? 'Not available when sending directly: the truncated chunk has already sent its events.'
+                          : 'Not needed: export writes every event. The row limit only caps the results a search job keeps.'}
+                    </Text>
+                  </div>
+                </div>
+                <div className="field-pair">
+                  <div className="stack-sm">
+                    <Checkbox checked={adaptive} onChange={(e) => setAdaptive(e.target.checked)}>Adaptive chunk sizing</Checkbox>
+                    <Text variant="body-sm-normal" color="subtle">
+                      Once a few chunks finish, chunks that have not started are halved when the finished ones show they would come close to the row limit or the chunk timeout. Only unstarted chunks change, so nothing is redone.{delivery === 'search' ? ' A Search only chunk that times out is split in two instead of retried whole.' : ''}
+                    </Text>
+                  </div>
+                </div>
+                <div className="field-pair">
+                  <NumberField label="Automatic retries per chunk" min={0} max={10} value={retries} onChange={(v) => setRetries(Number.isFinite(v) ? v : 0)} />
+                  <NumberField label="Cancel a chunk after (minutes)" min={1} max={1440} value={timeoutMin} onChange={(v) => setTimeoutMin(Number.isFinite(v) ? v : 60)} />
+                </div>
+                <div className="stack-xs">
+                  <Checkbox checked={verifyCounts} onChange={(e) => setVerifyCounts(e.target.checked)}>Verify counts against the source</Checkbox>
+                  <Text variant="body-sm-normal" color="subtle">
+                    {`After the chunks finish, the app counts what the query matches in each chunk's window and compares it with what the chunk ${
+                      delivery === 'direct' ? 'sent to Stream' : delivery === 'lake' ? 'saved in the cache' : delivery === 'export' ? (exportTag ? 'wrote to the dataset (exact, from the event tags)' : 'reported writing (turn on event tags for an exact count from the dataset)') : 'returned'
+                    }. Adds one count search per chunk (${fmtNum(n)}), run ${concurrency} at a time.${delivery === 'lake' ? ' It runs before delivery, and a mismatch stops automatic delivery.' : ''} Results are on the Validation tab and in the chunk table.`}
+                  </Text>
+                </div>
+                <Text variant="body-sm-semibold">Extra fields added to every event</Text>
+                {fields.map((f, i) => (
+                  <div className="row" key={i}>
+                    <div className="grow"><TextField label="Field" value={f.name} onChange={(v) => setFields(fields.map((x, j) => (j === i ? { ...x, name: v } : x)))} /></div>
+                    <div className="grow"><TextField label="Value" value={f.value} onChange={(v) => setFields(fields.map((x, j) => (j === i ? { ...x, value: v } : x)))} /></div>
+                    <IconButton icon={Trash} aria-label="Remove field" variant="tertiary" onClick={() => setFields(fields.filter((_, j) => j !== i))} />
+                  </div>
+                ))}
+                <div>
+                  <Button size="sm" leadingIcon={Plus} onClick={() => setFields([...fields, { name: 'chunker_run', value: config.name }])}>Add field</Button>
+                </div>
+              </div>
+            </Collapse>
+          </div>
+        </div>
+
+        <div className="span-4 stack-lg sticky">
+          <Card>
+            <Card.Header>
+              <WithHelp label="Chunk plan" help="Every window the run will search, in the order chunks start."><Card.Title>Chunk plan</Card.Title></WithHelp>
+              <Card.Description>{tzLabel(tz)}</Card.Description>
+            </Card.Header>
+            <Card.Content>
+              {n > 0 && n <= settings.maxChunks ? (
+                <div className="stack-md">
+                  <Text variant="metric-md">{fmtNum(n)} {n === 1 ? 'chunk' : 'chunks'}</Text>
+                  <div className="plan-list">
+                    {(plan.length <= 6 ? plan : [...plan.slice(0, 3), ...plan.slice(-3)]).map((c, i) => (
+                      <PlanRow key={c.id} index={plan.indexOf(c) + 1} from={c.earliest} to={c.latest} tz={tz} gap={plan.length > 6 && i === 3} />
+                    ))}
+                  </div>
+                  <Text variant="body-sm-normal" color="subtle">
+                    Each window starts where the previous one ends: no gaps, no overlaps.
+                  </Text>
+                </div>
+              ) : (
+                <Text color="subtle">{n > settings.maxChunks ? `${fmtNum(n)} chunks is over the limit of ${fmtNum(settings.maxChunks)}.` : 'Set a time range and chunk size.'}</Text>
+              )}
+            </Card.Content>
+          </Card>
+
+          <Card>
+            <Card.Header>
+              <WithHelp label="Summary" help="What the run will do when you choose Start, and anything that still needs fixing."><Card.Title>Summary</Card.Title></WithHelp>
+            </Card.Header>
+            <Card.Content>
+              <div className="stack-md">
+                <dl className="summary">
+                  <dt>Searches</dt>
+                  <dd>{timeOk ? `${fmtNum(n)} × ${config.chunkLabel}, ${concurrency} at a time` : '—'}</dd>
+                  <dt>Destination</dt>
+                  <dd>{destinationText(config)}</dd>
+                  <dt>Fields</dt>
+                  <dd>{projected ? `${fmtNum(projected.length)}: ${projected.slice(0, 4).join(', ')}${projected.length > 4 ? '…' : ''}` : 'All fields'}</dd>
+                  <dt>Runs on</dt>
+                  <dd>Cribl (server-side), with the app&apos;s approved permissions. You can close the app.</dd>
+                  <dt>Estimate</dt>
+                  <dd>
+                    {costLine
+                      ? `${costLine.charAt(0).toUpperCase()}${costLine.slice(1)}`
+                      : estimateMs !== undefined
+                        ? `At least ${fmtDuration(estimateMs)}, from the test search`
+                        : 'Run Test on the first chunk for an estimate'}
+                  </dd>
+                  {config.alert && (<><dt>Alert</dt><dd>{`${config.alert.on === 'always' ? 'When it finishes' : 'If it fails'}, ${config.alert.notify?.length ? `in the app and to ${config.alert.notify.map(describeTarget).join(', ')}` : 'in the app'}`}</dd></>)}
+                </dl>
+                {approval.length > 0 && (
+                  <Alert appearance="warning" layout="inline" title="Needs approval to start">
+                    <ul className="tight-list">{approval.map((a) => <li key={a}>{a}</li>)}</ul>
+                    <Text variant="body-sm-normal">Start asks you to confirm by typing the run name, and the run records who approved it. Change the thresholds in Settings.</Text>
+                  </Alert>
+                )}
+                <SecretFindings findings={findings} ack={ackSecrets} setAck={setAckSecrets} />
+                <OverlapWarning overlaps={overlaps} tz={tz} ack={ackOverlap} setAck={setAckOverlap} />
+                {parts && (
+                  <Alert appearance="info" layout="inline" title={`Too many chunks for one run: split it into ${parts.length} runs`}
+                    action={{ label: `Start ${parts.length} runs`, onClick: () => onStart(true) }}>
+                    {`${fmtNum(n)} chunks is over the ${fmtNum(settings.maxChunks)} allowed per run. The app can create ${parts.length} runs of about ${fmtNum(Math.ceil(n / parts.length))} chunks each, with no gaps or overlaps, started as chosen in "How the runs start". Or use a larger chunk size.`}
+                  </Alert>
+                )}
+                {errors.length > 0 && (
+                  <Alert appearance={submitted ? 'danger' : 'info'} layout="inline" title={submitted ? 'Fix these before starting' : 'Still needed'}>
+                    <ul className="tight-list">{errors.map((e) => <li key={e}>{e}</li>)}</ul>
+                  </Alert>
+                )}
+                <div className="row-end">
+                  <Button variant="secondary" onClick={() => navigate('/')}>Cancel</Button>
+                  <Button variant="secondary" leadingIcon={ClockOutlined} onClick={() => setScheduleOpen(true)} disabled={!query.trim()}>{editing ? 'Update schedule…' : 'Schedule…'}</Button>
+                  <Button id="start-run" variant="primary" leadingIcon={Play} onClick={() => onStart()} pending={starting}>Start run</Button>
+                </div>
+                {timeOk && (
+                  <div><Button size="sm" variant="tertiary" onClick={() => setQueriesOpen(true)}>{`Show the query each chunk runs (${fmtNum(n)})`}</Button></div>
+                )}
+                <ChunkQueriesDrawer isOpen={queriesOpen} onClose={() => setQueriesOpen(false)} config={config} runId={runIdPreview} chunks={plan} tz={tz} />
+                <Modal
+                  isOpen={!!approve}
+                  size="md"
+                  title="Approve this run"
+                  onIsOpenChange={(o) => !o && setApprove(undefined)}
+                  onClose={() => setApprove(undefined)}
+                  footer={
+                    <Modal.FooterActions>
+                      <Button variant="secondary" onClick={() => setApprove(undefined)}>Cancel</Button>
+                      <Button variant="primary" disabled={approve?.typed.trim() !== config.name} pending={starting}
+                        onClick={() => void currentUser().then((by) => { setApprove(undefined); return doStart(by); })}>Approve and start</Button>
+                    </Modal.FooterActions>
+                  }
+                >
+                  <div className="stack-md">
+                    <Alert appearance="warning" layout="inline" title="This run is over the approval thresholds">
+                      <ul className="tight-list">{approval.map((a) => <li key={a}>{a}</li>)}</ul>
+                    </Alert>
+                    <Text variant="body-sm-normal">{approve?.lines.join(' ')}</Text>
+                    <TextField label={`Type the run name to approve: ${config.name}`} value={approve?.typed ?? ''} onChange={(v) => setApprove((a) => (a ? { ...a, typed: v } : a))} />
+                    <Text variant="body-sm-normal" color="subtle">Your name, the time and these reasons are saved with the run and shown in its report.</Text>
+                  </div>
+                </Modal>
+                <ScheduleModal
+                  isOpen={scheduleOpen}
+                  onClose={() => setScheduleOpen(false)}
+                  config={config}
+                  settings={settings}
+                  blockers={engineBlockers}
+                  existing={editing}
+                  onSaved={() => { setScheduleOpen(false); navigate('/schedules'); }}
+                />
+                <Text variant="body-sm-normal" color="subtle">Press Ctrl+Enter (⌘+Enter on Mac) to start.</Text>
+              </div>
+            </Card.Content>
+          </Card>
+        </div>
+      </div>
+    </>
+  );
+}

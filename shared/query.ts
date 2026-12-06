@@ -1,0 +1,295 @@
+// KQL builders. Every user-supplied value that ends up inside a query string goes through `kqlString`
+// (a JSON-quoted literal) or is validated against a strict identifier pattern first.
+
+import { ENGINE_SIZES, type EventTags, type ExportTarget, type ExtraField, type Run, type RunConfig, type SendTarget } from './types.js';
+import { tagsStage, validateTags } from './tags.js';
+
+/** Lakehouse engine IDs. */
+export const ENGINE_ID = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+
+export const CUSTOM_URL_GROUP = '__url__';
+
+const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const GROUP_ID = /^[A-Za-z0-9_.-]+$/;
+/** Lake and Search dataset ids: letters, digits, underscores and hyphens, starting with a letter or digit. */
+export const DATASET_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,511}$/;
+/** Field names the app writes itself in Lake mode. */
+export const RESERVED_FIELDS = ['_time', 'sc_run', 'sc_try'];
+
+export const kqlString = (value: string): string => JSON.stringify(value);
+
+/** Strips a trailing pipe so another stage can be appended safely. */
+export function trimTrailingPipe(query: string): string {
+  return query.trim().replace(/\|\s*$/, '').trim();
+}
+
+/** Strips a leading pipe from a clause such as `| send`. */
+export function trimLeadingPipe(clause: string): string {
+  return clause.trim().replace(/^\|\s*/, '').trim();
+}
+
+/** True when the query's last stage is a `send` operator. */
+export function endsWithSend(query: string): boolean {
+  return /\|\s*send\b[^|]*$/i.test(query);
+}
+
+export interface QueryIssue {
+  level: 'error' | 'warning';
+  message: string;
+}
+
+/** Static checks on the user's query before a run starts. */
+export function checkQuery(query: string, delivery: RunConfig['delivery']): QueryIssue[] {
+  const q = query.trim();
+  const issues: QueryIssue[] = [];
+  if (!q) {
+    issues.push({ level: 'error', message: 'Enter a KQL query.' });
+    return issues;
+  }
+  if (/\b(earliest|latest)\s*=/i.test(q)) {
+    issues.push({
+      level: 'warning',
+      message: 'The query sets earliest or latest. Each chunk supplies its own time range, so remove these.',
+    });
+  }
+  if (endsWithSend(q) && delivery !== 'search') {
+    issues.push({
+      level: 'error',
+      message: 'Remove the send operator from the query. The app adds it from the Delivery settings.',
+    });
+  }
+  if (endsWithSend(q) && delivery === 'search') {
+    issues.push({
+      level: 'warning',
+      message: 'This query sends data itself. Retried chunks can deliver events twice. Choose Direct to Stream or Lake cache instead.',
+    });
+  }
+  if (/\|\s*export\b/i.test(q) && delivery === 'export') {
+    issues.push({ level: 'error', message: 'Remove the export operator from the query. The app adds it from the Delivery settings.' });
+  }
+  if (/\|\s*(export|limit|take)\b/i.test(q) && delivery === 'lake') {
+    issues.push({ level: 'warning', message: 'The Lake cache adds its own export stage. Avoid export, limit or take in the query.' });
+  }
+  return issues;
+}
+
+export function validateExtraField(field: ExtraField): string | undefined {
+  if (!IDENTIFIER.test(field.name)) return `"${field.name}" is not a valid field name. Use letters, digits and underscores.`;
+  if (RESERVED_FIELDS.includes(field.name)) return `"${field.name}" is reserved by the app.`;
+  return undefined;
+}
+
+export function validateSendTarget(target: SendTarget): string | undefined {
+  if (target.group === CUSTOM_URL_GROUP) {
+    const url = (target.url ?? '').trim();
+    if (!url) return 'Enter the ingest URL of your Cribl HTTP Source.';
+    if (!/^https?:\/\/[^\s"]+$/i.test(url)) return 'Enter a full URL such as https://in.example.com:10200 (no spaces or quotes).';
+    return undefined;
+  }
+  if (target.group && target.group !== 'default' && !GROUP_ID.test(target.group)) return 'The Worker Group id contains invalid characters.';
+  return undefined;
+}
+
+export function validateExportTarget(t: ExportTarget): string | undefined {
+  if (!t.datasetId.trim()) return `Choose the ${t.kind === 'lake' ? 'Lake' : 'Search'} dataset to export to.`;
+  if (!DATASET_ID.test(t.datasetId)) return 'Dataset IDs can contain only letters, digits, underscores and hyphens.';
+  if (t.create?.suffix && t.datasetId.length > 501) return 'The dataset ID is too long to add the date and hour; shorten it to 501 characters or turn the suffix off.';
+  if (t.kind === 'lake' && t.lakeId && !DATASET_ID.test(t.lakeId)) return 'The Lake ID contains invalid characters.';
+  if (t.create && !(t.create.retentionDays >= 1)) return 'Retention must be at least one day.';
+  if (t.create && t.kind === 'search') {
+    if (!t.create.engineId?.trim()) return 'Choose the lakehouse engine for the new dataset, or create one.';
+    if (!ENGINE_ID.test(t.create.engineId)) return 'Engine IDs start with a letter and contain only letters, digits and underscores.';
+    if (t.create.engineId === 'main') return 'The engine ID main is reserved.';
+    if (t.create.newEngine && !(ENGINE_SIZES as readonly string[]).includes(t.create.newEngine.tierSize)) return 'Choose a size for the new engine.';
+    if (t.create.retentionDays > 3650) return 'Search datasets keep data for at most 10 years (3650 days).';
+  }
+  if (t.create?.newEngine && t.kind !== 'search') return 'Only Search dataset exports can create an engine.';
+  return undefined;
+}
+
+export function exportClause(t: ExportTarget): string {
+  const err = validateExportTarget(t);
+  if (err) throw new Error(err);
+  return `export to ${t.kind} ${t.datasetId}${t.tee ? ' tee=true' : ''}`;
+}
+
+export function sendClause(target: SendTarget): string {
+  const tee = target.tee ? ' tee=true' : '';
+  if (target.group === CUSTOM_URL_GROUP) return `send${tee} ${kqlString((target.url ?? '').trim())}`;
+  if (!target.group || target.group === 'default') return `send${tee}`;
+  if (!GROUP_ID.test(target.group)) throw new Error(`Invalid Worker Group id: ${target.group}`);
+  return `send${tee} group=${target.group}`;
+}
+
+function withExtraFields(query: string, fields: ExtraField[], tags?: EventTags): string {
+  let q = query;
+  if (fields.length) {
+    for (const f of fields) {
+      const err = validateExtraField(f);
+      if (err) throw new Error(err);
+    }
+    q = `${trimTrailingPipe(q)} | extend ${fields.map((f) => `${f.name}=${kqlString(f.value)}`).join(', ')}`;
+  }
+  const t = tagsStage(tags);
+  if (t) {
+    const err = validateTags(tags!);
+    if (err) throw new Error(err);
+    q = `${trimTrailingPipe(q)} | ${t}`;
+  }
+  return q;
+}
+
+/** `set max_results_per_search=N; ` for runs that set their own results limit. */
+export function resultsLimitPrefix(maxResults: number | undefined): string {
+  if (maxResults === undefined) return '';
+  if (!Number.isInteger(maxResults) || maxResults < 1 || maxResults > 10_000_000) throw new Error('The results limit must be a whole number from 1 to 10,000,000.');
+  return `set max_results_per_search=${maxResults}; `;
+}
+
+/** The query one chunk runs. */
+export function chunkQuery(config: RunConfig, runId: string, cacheTag?: string): string {
+  return resultsLimitPrefix(config.maxResults) + chunkStages(config, runId, cacheTag);
+}
+
+function chunkStages(config: RunConfig, runId: string, cacheTag?: string): string {
+  const base = withExtraFields(config.query, config.extraFields, config.tags);
+  switch (config.delivery) {
+    case 'search':
+      return base;
+    case 'direct':
+      if (!config.send) throw new Error('Direct to Stream needs a send target.');
+      return `${trimTrailingPipe(base)} | ${sendClause(config.send)}`;
+    case 'lake': {
+      if (!config.lake || !cacheTag) throw new Error('Lake cache runs need a dataset and a cache tag.');
+      let exportStage = trimLeadingPipe(config.lake.exportClause).replaceAll('{dataset}', config.lake.datasetId);
+      if (config.lake.tee && !/\btee\s*=/i.test(exportStage)) exportStage = `${trimTrailingPipe(exportStage)} tee=true`;
+      return `${trimTrailingPipe(base)} | extend sc_run=${kqlString(runId)}, sc_try=${kqlString(cacheTag)} | ${exportStage}`;
+    }
+    case 'export': {
+      if (!config.export) throw new Error('Export runs need a dataset.');
+      if (config.export.tag && !cacheTag) throw new Error('Tagged exports need an attempt tag.');
+      const tags = config.export.tag ? ` | extend sc_run=${kqlString(runId)}, sc_try=${kqlString(cacheTag!)}` : '';
+      return `${trimTrailingPipe(base)}${tags} | ${exportClause(config.export)}`;
+    }
+  }
+}
+
+/** One event describing how a run finished, sent to Stream: `print ... | send ...`. */
+export function alertQuery(run: Pick<Run, 'id' | 'status' | 'config' | 'chunks' | 'finishedAt'>, target: { group: string; url?: string }): string {
+  const leaves = run.chunks.filter((c) => c.status !== 'split');
+  const done = leaves.filter((c) => c.status === 'completed').length;
+  const failed = leaves.filter((c) => c.status === 'failed').length;
+  const fields = [
+    `sourcetype=${kqlString('search_splitter:alert')}`,
+    `run_id=${kqlString(run.id)}`,
+    `run_name=${kqlString(run.config.name)}`,
+    `status=${kqlString(run.status)}`,
+    `delivery=${kqlString(run.config.delivery)}`,
+    `chunks=${leaves.length}`,
+    `chunks_completed=${done}`,
+    `chunks_failed=${failed}`,
+    `message=${kqlString(`Search Splitter run "${run.config.name}" finished ${run.status.replaceAll('_', ' ')}: ${done} of ${leaves.length} chunks completed${failed ? `, ${failed} failed` : ''}.`)}`,
+  ];
+  return `print ${fields.join(', ')} | ${sendClause({ group: target.group, url: target.url, tee: false })}`;
+}
+
+/** True when a chunk writes events somewhere as it runs, so an interrupted or partly failed attempt
+ * may already have delivered some of them. */
+export function writesAsItRuns(delivery: RunConfig['delivery']): boolean {
+  return delivery === 'direct' || delivery === 'export';
+}
+
+/** Export runs: counts every attempt this run wrote, so the app can count each chunk exactly and
+ * report events left behind by retried attempts. */
+export function exportCountQuery(datasetId: string, runId: string): string {
+  return `cribl dataset=${kqlString(datasetId)} | where sc_run == ${kqlString(runId)} | summarize n=count() by sc_try`;
+}
+
+/** KQL that reads an export run's events without those written by retried attempts. Excluding the
+ * few superseded attempts keeps the query short; with very many, it lists the final ones instead. */
+export function exportCleanQuery(datasetId: string, runId: string, supersededTags: string[], finalTags: string[]): string {
+  const base = `dataset=${kqlString(datasetId)} | where sc_run == ${kqlString(runId)}`;
+  if (supersededTags.length && supersededTags.length <= finalTags.length) {
+    return `${base} | where sc_try !in (${supersededTags.map(kqlString).join(', ')})`;
+  }
+  return `${base}${cacheTagFilter(finalTags)}`;
+}
+
+/** Restricts cache reads to the attempts that produced each chunk's final data, so retried or split
+ * chunks are never counted or sent twice. */
+export function cacheTagFilter(tags: string[]): string {
+  if (!tags.length) return ' | where false';
+  return ` | where sc_try in (${tags.map(kqlString).join(', ')})`;
+}
+
+export function verifyQuery(datasetId: string, tags: string[]): string {
+  return `cribl dataset=${kqlString(datasetId)}${cacheTagFilter(tags)} | summarize n=count() by sc_try`;
+}
+
+export function finalSendQuery(datasetId: string, tags: string[], target: SendTarget, maxResults?: number): string {
+  // One search sends the whole cache, so it carries the run's results limit like every chunk does.
+  return `${resultsLimitPrefix(maxResults)}cribl dataset=${kqlString(datasetId)}${cacheTagFilter(tags)} | project-away sc_run, sc_try | ${sendClause(target)}`;
+}
+
+/** Preview: first or last N events of the query over one window. */
+export function previewQuery(query: string, which: 'first' | 'last', n: number): string {
+  return `${trimTrailingPipe(query)} | sort by _time ${which === 'first' ? 'asc' : 'desc'} | limit ${Math.max(1, Math.floor(n))}`;
+}
+
+export function newCacheTag(runId: string, chunkId: string, attempt: number): string {
+  return `${runId}-${chunkId}-${attempt}`;
+}
+
+/** Counts what the query matches, for the chunk suggestion. Runs once over the whole range. */
+export function countQuery(query: string): string {
+  return `${trimTrailingPipe(query)} | summarize events=count()`;
+}
+
+/** Counts events and adds up their _raw length, for sizing estimates. */
+export function sizeQuery(query: string): string {
+  return `${trimTrailingPipe(query)} | summarize events=count(), bytes=sum(strlen(_raw))`;
+}
+
+/** Tabular operators that must follow a pipe; anything else at the start is an implicit search filter. */
+const LEADING_OPERATOR = /^(where|summarize|extend|project|project-away|project-rename|limit|take|sort|order|top|count|distinct|parse|mv-expand|join|union|lookup|render|timestats|bin)\b/i;
+
+/**
+ * Points `query` at `datasetId`: replaces the first dataset="…" (or dataset=name) term, or adds one
+ * at the start. `where status >= 500` becomes `dataset="x" | where status >= 500`; an implicit filter
+ * such as `status >= 500` becomes `dataset="x" status >= 500`.
+ */
+const DS_VALUE = String.raw`("(?:[^"\\]|\\.)*"|[A-Za-z0-9_*-]+)`;
+/** `(dataset="a" or dataset="b" …)`, the form Cribl Search uses to read several datasets in one search. */
+const DS_GROUP = new RegExp(String.raw`\(\s*dataset\s*=\s*${DS_VALUE}(?:\s+or\s+dataset\s*=\s*${DS_VALUE})+\s*\)`, 'i');
+
+const unquote = (v: string) => (v.startsWith('"') ? (JSON.parse(v) as string) : v);
+
+/** Every dataset a query's leading dataset term names: one, or several in an `or` group. */
+export function datasetsInQuery(query: string): string[] {
+  const group = query.match(DS_GROUP)?.[0];
+  if (group) return [...group.matchAll(new RegExp(String.raw`dataset\s*=\s*${DS_VALUE}`, 'gi'))].map((m) => unquote(m[1]));
+  const one = query.match(new RegExp(String.raw`\bdataset\s*=\s*${DS_VALUE}`, 'i'));
+  return one ? [unquote(one[1])] : [];
+}
+
+/** Points `query` at the given datasets, replacing whatever dataset term it had: one id gives
+ * dataset="a", several give (dataset="a" or dataset="b"), none removes the term. */
+export function withDatasets(query: string, ids: string[]): string {
+  const unique = [...new Set(ids.filter(Boolean))];
+  const term = unique.length === 1 ? `dataset=${kqlString(unique[0])}` : unique.length ? `(${unique.map((id) => `dataset=${kqlString(id)}`).join(' or ')})` : '';
+  const single = new RegExp(String.raw`\bdataset\s*=\s*${DS_VALUE}`, 'i');
+  const existing = DS_GROUP.test(query) ? DS_GROUP : single.test(query) ? single : undefined;
+  if (existing) {
+    const out = query.replace(existing, () => term);
+    return term ? out : out.replace(/\s{2,}/g, ' ').trim();
+  }
+  const q = query.trim();
+  if (!term) return q;
+  if (!q) return term;
+  if (q.startsWith('|')) return `${term} ${q}`;
+  return LEADING_OPERATOR.test(q) ? `${term} | ${q}` : `${term} ${q}`;
+}
+
+export function withDataset(query: string, datasetId: string): string {
+  return withDatasets(query, [datasetId]);
+}

@@ -1,0 +1,46 @@
+[
+ {
+  "id": "1796425201011.5OBPXb",
+  "query": "dataset=\"aws_s3_flowlogs_v2\" | project _time, action, dstaddr, srcaddr | extend sc_run=\"mx9jc5vsmtxz0\", sc_try=\"mx9jc5vsmtxz0-c130-1\" | export to lake test1",
+  "earliest": 1796413080,
+  "latest": 1796413680,
+  "status": "completed",
+  "timeCreated": 1796425201011,
+  "timeStarted": 1796425201164,
+  "timeCompleted": 1796425202881,
+  "user": "search-chunker-2",
+  "displayUsername": "unknown",
+  "appId": "search-chunker-2",
+  "isPrivate": true,
+  "type": "standard"
+ },
+ {
+  "id": "1796425719507.mL3Syx",
+  "query": "dataset=\"aws_s3_flowlogs_v1\" | limit 500",
+  "earliest": 1796339319,
+  "latest": 1796425719,
+  "status": "completed",
+  "timeCreated": 1796425719507,
+  "timeStarted": 1796425719617,
+  "timeCompleted": 1796425729450,
+  "user": "auth0|user-redacted",
+  "displayUsername": "Example User",
+  "appId": "search-chunker-2",
+  "isPrivate": true,
+  "type": "standard"
+ },
+ {
+  "id": "1796426593088.KUmblx",
+  "query": "dataset=\"aws_s3_flowlogs_v2\" | project _time, action, dstaddr, srcaddr | summarize events=count()",
+  "earliest": 1796339280,
+  "latest": 1796425680,
+  "status": "completed",
+  "timeCreated": 1796426593088,
+  "timeStarted": 1796426593497,
+  "timeCompleted": 1796426595957,
+  "user": "auth0|user-redacted",
+  "displayUsername": "Example User",
+  "isPrivate": true,
+  "type": "standard"
+ }
+]

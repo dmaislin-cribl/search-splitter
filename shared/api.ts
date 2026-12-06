@@ -1,0 +1,713 @@
+import type { UsageGroup } from './usageGroups.js';
+// Cribl REST client. Takes the fetch implementation and base URL as inputs so the same code runs:
+//   - in the browser:  base = window.CRIBL_API_URL (the platform proxy adds auth)
+//   - in the backend:  base = '/api/v1' (the runtime's wrapped fetch adds the capability token)
+//   - in tests:        a fake fetch
+// Every path used here must be declared in config/policies.yml (policiesOnly / Strict mode).
+
+import type { LakeSearchVersion } from './types.js';
+import { cleanKql, kqlRequest, replyText, xContext, type ChatMessage } from './billy.js';
+export type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
+
+export class ApiError extends Error {
+  readonly status: number;
+  /** From a Retry-After header on 429/503, when Cribl sent one. */
+  readonly retryAfterMs?: number;
+  constructor(status: number, message: string, retryAfterMs?: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    if (retryAfterMs !== undefined) this.retryAfterMs = retryAfterMs;
+  }
+}
+
+export const SEARCH_GROUP = 'default_search';
+
+export function isTerminalJobStatus(s: string): boolean {
+  return s === 'completed' || s === 'failed' || s === 'canceled';
+}
+
+export interface SendMetrics {
+  sent?: number;
+  dropped?: number;
+}
+
+export interface WorkerGroup {
+  id: string;
+  name: string;
+}
+
+export interface LakeDataset {
+  id: string;
+  retentionDays?: number;
+  description?: string;
+  deletionStartedAt?: number;
+}
+
+export interface LakehouseEngine {
+  id: string;
+  tierSize?: string;
+  /** provisioning | ready | failed | delayed | blocked | resizing | terminated */
+  status?: string;
+  description?: string;
+  deleting: boolean;
+}
+
+function toEngine(e: Record<string, unknown>): LakehouseEngine {
+  return {
+    id: String(e.id),
+    tierSize: typeof e.tierSize === 'string' ? e.tierSize : undefined,
+    status: typeof e.status === 'string' ? e.status.toLowerCase() : undefined,
+    description: typeof e.description === 'string' ? e.description : undefined,
+    deleting: typeof e.deletionStartedAt === 'number' && e.deletionStartedAt > 0,
+  };
+}
+
+export interface SearchDataset {
+  id: string;
+  type?: string;
+  provider?: string;
+  description?: string;
+  /** Hosted on a lakehouse engine (type cribl_search, or the older cribl_local): an `export to search` target. */
+  lakehouse: boolean;
+  /** A Lake or S3 dataset: a source to migrate into Lakehouse. */
+  migratable: boolean;
+  /** Dataset Intelligence has been generated for it, when Cribl reports this. */
+  intelligenceEnabled?: boolean;
+  /** Lakehouse datasets: the engine that hosts it. */
+  engine?: string;
+}
+
+export type IntelligenceStatus = 'processing' | 'complete' | 'partial' | 'failed';
+
+export interface DatasetIntelligence {
+  status: IntelligenceStatus;
+  /** Markdown reference file written by the Dataset Intelligence agent. */
+  content?: string;
+  failureReason?: string;
+}
+
+const LAKEHOUSE_TYPES = /^(cribl_search|cribl_local)$/i;
+const MIGRATABLE_TYPES = /^(cribl_lake|s3|aws_s3|s3_.*|cribl_lake_.*)$/i;
+
+/** Counts API calls so a backend tick can stay under the per-installation callback budget. */
+export class CallBudget {
+  used = 0;
+  readonly limit: number;
+  /** Refuse calls past the limit instead of only counting them (the agent endpoint). */
+  readonly hard: boolean;
+  constructor(limit: number, opts: { hard?: boolean } = {}) {
+    this.limit = limit;
+    this.hard = !!opts.hard;
+  }
+  get remaining(): number {
+    return this.limit - this.used;
+  }
+  take(): void {
+    if (this.hard && this.used >= this.limit) {
+      throw new ApiError(429, `This request used its ${this.limit} Cribl API calls. Try again in a minute; the app shares its call limit with the run engine.`);
+    }
+    this.used++;
+  }
+}
+
+async function toError(res: Response): Promise<never> {
+  const text = await res.text().catch(() => '');
+  let message = text;
+  try {
+    const body = JSON.parse(text);
+    if (body?.message) message = body.message;
+    else if (typeof body?.error === "string") message = body.error;
+    const details = body?.details ?? body?.errors;
+    if (details) message = `${message ? `${message} ` : ''}${JSON.stringify(details).slice(0, 400)}`;
+  } catch {
+    /* not JSON */
+  }
+  throw new ApiError(res.status, `${message.trim() || 'No details returned'} (HTTP ${res.status})`, retryAfterMs(res.headers?.get?.('retry-after') ?? null));
+}
+
+/** Retry-After as seconds or an HTTP date, in ms from now. Undefined when absent or unreadable. */
+export function retryAfterMs(v: string | null, now = Date.now()): number | undefined {
+  if (!v) return undefined;
+  const secs = Number(v);
+  if (Number.isFinite(secs)) return Math.max(0, secs * 1000);
+  const at = Date.parse(v);
+  return Number.isFinite(at) ? Math.max(0, at - now) : undefined;
+}
+
+/** Parses Cribl's NDJSON results stream: a header line `{isFinished, job, totalEventCount}` then rows. */
+export function parseResults(text: string): { rows: Record<string, unknown>[]; total?: number } {
+  const rows: Record<string, unknown>[] = [];
+  let total: number | undefined;
+  for (const line of text.split('\n')) {
+    const t = line.trim();
+    if (!t) continue;
+    const obj = JSON.parse(t);
+    if (obj && typeof obj === 'object' && 'isFinished' in obj && 'job' in obj) {
+      const n = obj.totalEventCount ?? obj.persistedEventCount;
+      if (typeof n === 'number') total = n;
+    } else {
+      rows.push(obj);
+    }
+  }
+  return { rows, total };
+}
+
+export interface SearchJobInfo {
+  id: string;
+  query: string;
+  earliest?: number | string;
+  latest?: number | string;
+  status: string;
+  user?: string;
+  /** Cribl's display name for the owner ("unknown" for app identities). */
+  displayUser?: string;
+  /** App that started the job, if any. */
+  appId?: string;
+  /** Owned by the app itself (started by the server-side engine), not by a person. Cribl Search's
+   * History lists it under All History only; My History keeps jobs whose owner is you. */
+  appOwned: boolean;
+  created?: number;
+  started?: number;
+  completed?: number;
+  completionInfo?: string;
+  raw: Record<string, unknown>;
+}
+
+const ms = (v: unknown): number | undefined => (typeof v === 'number' && v > 0 ? v : undefined);
+
+export function toJobInfo(item: Record<string, unknown>): SearchJobInfo {
+  const info = item.completionInfo;
+  return {
+    id: String(item.id ?? ''),
+    query: String(item.query ?? ''),
+    earliest: item.earliest as number | string | undefined,
+    latest: item.latest as number | string | undefined,
+    status: String(item.status ?? 'unknown'),
+    user: typeof item.user === 'string' ? item.user : typeof item.userName === 'string' ? item.userName : undefined,
+    displayUser: typeof item.displayUsername === 'string' && item.displayUsername !== 'unknown' ? item.displayUsername : undefined,
+    appId: typeof item.appId === 'string' ? item.appId : undefined,
+    appOwned: typeof item.appId === 'string' && item.appId !== '' && item.user === item.appId,
+    created: ms(item.timeCreated),
+    started: ms(item.timeStarted),
+    completed: ms(item.timeCompleted),
+    completionInfo: info === undefined || info === null ? undefined : typeof info === 'string' ? info : JSON.stringify(info),
+    raw: item,
+  };
+}
+
+export class CriblApi {
+  private readonly fetchFn: FetchFn;
+  private readonly base: string;
+  readonly budget?: CallBudget;
+
+  constructor(fetchFn: FetchFn, base: string, budget?: CallBudget) {
+    this.fetchFn = fetchFn;
+    this.base = base.replace(/\/$/, '');
+    this.budget = budget;
+  }
+
+  private call(path: string, init?: RequestInit): Promise<Response> {
+    this.budget?.take();
+    return this.fetchFn(`${this.base}${path}`, init);
+  }
+
+  private jobs(suffix = ''): string {
+    return `/m/${SEARCH_GROUP}/search/jobs${suffix}`;
+  }
+
+  private job(id: string, suffix = ''): string {
+    return this.jobs(`/${encodeURIComponent(id)}${suffix}`);
+  }
+
+  // ---- Search jobs -------------------------------------------------------------------------------
+
+  async createJob(query: string, earliest: number | string, latest: number | string): Promise<string> {
+    const res = await this.call(this.jobs(), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query, earliest, latest }),
+    });
+    if (!res.ok) return toError(res);
+    const id = (await res.json())?.items?.[0]?.id;
+    if (!id) throw new Error('Cribl Search did not return a job id.');
+    return id;
+  }
+
+  async jobStatus(id: string): Promise<string> {
+    const res = await this.call(this.job(id, '/status'));
+    if (!res.ok) return toError(res);
+    const body = await res.json();
+    return body?.status ?? body?.items?.[0]?.status ?? 'unknown';
+  }
+
+  /** Human-readable failure reason for a finished job, if Cribl reports one. */
+  async jobFailureReason(id: string): Promise<string | undefined> {
+    try {
+      const res = await this.call(this.job(id));
+      if (!res.ok) return undefined;
+      const info = (await res.json())?.items?.[0]?.completionInfo;
+      if (!info) return undefined;
+      return typeof info === 'string' ? info : JSON.stringify(info).slice(0, 400);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Total events the job returned, from the results header. */
+  async resultCount(id: string): Promise<number | undefined> {
+    try {
+      const res = await this.call(this.job(id, '/results?limit=1'));
+      if (!res.ok) return undefined;
+      return parseResults(await res.text()).total;
+    } catch {
+      return undefined;
+    }
+  }
+
+  async results(id: string, limit: number): Promise<{ rows: Record<string, unknown>[]; total?: number }> {
+    const res = await this.call(this.job(id, `/results?limit=${limit}`));
+    if (!res.ok) return toError(res);
+    return parseResults(await res.text());
+  }
+
+  /** Events delivered / dropped by a job's send operator (Cribl.Cloud reports this in job metrics). */
+  async sendMetrics(id: string): Promise<SendMetrics | undefined> {
+    try {
+      const res = await this.call(this.job(id, '/metrics'));
+      if (!res.ok) return undefined;
+      const body = await res.json();
+      const m = body?.metrics ?? body?.items?.[0]?.metrics ?? body;
+      const sent = m?.sendMetrics?.eventsOut;
+      if (sent === undefined) return undefined;
+      return { sent, dropped: m?.sendMetrics?.droppedEvents };
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Events written / dropped by a job's export operator, from the statistics events it returns
+   * instead of results (tee=false). Job send metrics are used only if there are none.
+   */
+  async exportStats(id: string): Promise<SendMetrics | undefined> {
+    // The statistics events in the results are authoritative. Job metrics only describe `send`,
+    // and report 0 for an export, so they are a fallback for when no statistics are found.
+    try {
+      const res = await this.call(this.job(id, '/results?limit=10000'));
+      if (res.ok) {
+        const stats = parseExportStats(parseResults(await res.text()).rows);
+        if (stats) return stats;
+      }
+    } catch {
+      /* fall through */
+    }
+    const m = await this.sendMetrics(id);
+    return m && (m.sent ?? 0) > 0 ? m : undefined;
+  }
+
+  /** Runs a short search and waits for it (UI helpers only; the engine never blocks like this). */
+  async runAndWait(query: string, earliest: number, latest: number, limit: number, timeoutMs = 90_000, pollMs = 1000): Promise<{ rows: Record<string, unknown>[]; total?: number }> {
+    const id = await this.createJob(query, earliest, latest);
+    const t0 = Date.now();
+    try {
+      for (;;) {
+        const st = await this.jobStatus(id);
+        if (isTerminalJobStatus(st)) {
+          if (st !== 'completed') throw new Error((await this.jobFailureReason(id)) ?? `The search ${st}.`);
+          break;
+        }
+        if (Date.now() - t0 > timeoutMs) throw new Error(`The search took longer than ${Math.round(timeoutMs / 1000)} seconds.`);
+        await new Promise((r) => setTimeout(r, pollMs));
+      }
+      return await this.results(id, limit);
+    } catch (e) {
+      await this.cancelJob(id);
+      throw e;
+    }
+  }
+
+  /** A job's metadata: query, time range, status, timestamps. Fields vary by Cribl version. */
+  async getJob(id: string): Promise<SearchJobInfo> {
+    const res = await this.call(this.job(id));
+    if (!res.ok) return toError(res);
+    const item = (await res.json())?.items?.[0];
+    if (!item) throw new ApiError(404, `Search job ${id} was not found.`);
+    return toJobInfo(item);
+  }
+
+  /** One page of a job's results, with the total and whether the job is still producing them. */
+  async resultsPage(id: string, offset: number, limit: number): Promise<{ rows: Record<string, unknown>[]; total?: number; finished?: boolean }> {
+    const res = await this.call(this.job(id, `/results?offset=${offset}&limit=${limit}`));
+    if (!res.ok) return toError(res);
+    const text = await res.text();
+    const parsed = parseResults(text);
+    let finished: boolean | undefined;
+    const head = text.split('\n').find((l) => l.includes('"isFinished"'));
+    if (head) {
+      try {
+        finished = Boolean(JSON.parse(head).isFinished);
+      } catch {
+        /* ignore */
+      }
+    }
+    return { ...parsed, finished };
+  }
+
+  /** Search job history visible to the caller, newest first. */
+  async listJobs(opts: { limit?: number; offset?: number; ids?: string[] } = {}): Promise<{ items: SearchJobInfo[]; total?: number }> {
+    const q = new URLSearchParams({ output: 'short', sortExp: 'timeCreated', sortDir: 'desc', limit: String(opts.limit ?? 50), offset: String(opts.offset ?? 0) });
+    for (const id of opts.ids ?? []) q.append('id', id);
+    const res = await this.call(this.jobs(`?${q}`));
+    if (!res.ok) return toError(res);
+    const body = await res.json();
+    const items: Record<string, unknown>[] = Array.isArray(body) ? body : (body?.items ?? []);
+    const total = typeof body?.count === 'number' ? body.count : typeof body?.totalCount === 'number' ? body.totalCount : undefined;
+    return { items: items.map(toJobInfo), total };
+  }
+
+  /** Removes a job and its stored results from Cribl Search history. 404 counts as done. */
+  async deleteJob(id: string): Promise<void> {
+    const res = await this.call(this.job(id), { method: 'DELETE' });
+    if (!res.ok && res.status !== 404) await toError(res);
+  }
+
+  /** Asks Cribl to cancel a job. True when it accepted, or the job is already gone or finished. */
+  async cancelJob(id: string): Promise<boolean> {
+    try {
+      const res = await this.call(this.job(id, '/cancel'), { method: 'POST' });
+      if (res.ok || res.status === 404) return true;
+      // Already finished: nothing left to cancel.
+      if (res.status === 400 || res.status === 409) {
+        const status = await this.jobStatus(id).catch(() => undefined);
+        return !!status && isTerminalJobStatus(status);
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  // ---- Discovery ---------------------------------------------------------------------------------
+
+  async workerGroups(): Promise<WorkerGroup[]> {
+    const res = await this.call('/products/stream/groups');
+    if (!res.ok) return toError(res);
+    const items: Array<Record<string, unknown>> = (await res.json())?.items ?? [];
+    return items
+      // Hybrid (on-prem) groups can't be targeted by `send group=`; users pick a custom URL for those.
+      .filter((g) => g.id && !g.isFleet && !g.isSearch && !g.onPrem)
+      .map((g) => ({ id: String(g.id), name: String(g.name || g.id) }));
+  }
+
+  // ---- Notification targets and saved searches (run alerts, shared/notify.ts) --------------------
+
+  /** Every notification target (all types; pickableTargets filters them). Empty when none exist. */
+  async notificationTargets(): Promise<Array<{ id: string; type: string }>> {
+    const res = await this.call('/notification-targets');
+    if (res.status === 404) return [];
+    if (!res.ok) return toError(res);
+    const items: Array<Record<string, unknown>> = (await res.json())?.items ?? [];
+    return items.filter((t) => t.id).map((t) => ({ id: String(t.id), type: String(t.type ?? '') }));
+  }
+
+  /** Creates a notification target. Throws when Cribl refuses it; 409 means the ID is taken. */
+  async createNotificationTarget(body: Record<string, unknown>): Promise<void> {
+    const res = await this.call('/notification-targets', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (res.status === 409) throw new ApiError(409, `A notification target named ${String(body.id)} already exists.`);
+    if (!res.ok) return toError(res);
+  }
+
+  /** A saved search, or undefined when it doesn't exist. Includes its notifications under
+   * schedule.notifications.items. */
+  async getSavedSearch(id: string): Promise<{ id: string; schedule?: { notifications?: { items?: Array<{ id?: string }> } } } | undefined> {
+    const res = await this.call(`/m/${SEARCH_GROUP}/search/saved/${encodeURIComponent(id)}`);
+    if (res.status === 404) return undefined;
+    if (!res.ok) return toError(res);
+    const body = await res.json();
+    return (body?.items ?? [body])[0];
+  }
+
+  /** Creates a saved search. Returns false if it already existed. */
+  async createSavedSearch(body: { id: string } & Record<string, unknown>): Promise<boolean> {
+    const res = await this.call(`/m/${SEARCH_GROUP}/search/saved`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (res.status === 409) return false;
+    if (!res.ok) return toError(res);
+    return true;
+  }
+
+  /** Adds a notification to a saved search. Returns false if one with that id already existed. */
+  async createSavedSearchNotification(savedId: string, body: { id: string } & Record<string, unknown>): Promise<boolean> {
+    const res = await this.call(`/m/${SEARCH_GROUP}/search/saved/${encodeURIComponent(savedId)}/notifications`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (res.status === 409) return false;
+    if (!res.ok) return toError(res);
+    return true;
+  }
+
+  // ---- Lake datasets -----------------------------------------------------------------------------
+
+  private datasets(lakeId: string, suffix = ''): string {
+    return `/products/lake/lakes/${encodeURIComponent(lakeId)}/datasets${suffix}`;
+  }
+
+  /** Creates the dataset. Returns false if it already existed (safe to call again). */
+  /**
+   * Creates a Lake dataset. `searchVersion` sets `searchConfig.searchVersion`; leaving it out lets
+   * Cribl pick its default (v1). Cribl answers 403 to v2 when Search v2 is not licensed or enabled.
+   */
+  async createDataset(lakeId: string, id: string, retentionDays: number, description: string, searchVersion?: LakeSearchVersion): Promise<boolean> {
+    const res = await this.call(this.datasets(lakeId), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id, retentionPeriodInDays: retentionDays, description, ...(searchVersion ? { searchConfig: { searchVersion } } : {}) }),
+    });
+    if (res.status === 409) return false;
+    if (res.status === 403 && searchVersion === 'v2') {
+      const body = await res.text().catch(() => '');
+      if (/v2|licen/i.test(body)) {
+        throw new Error(`Cribl refused a Search v2 dataset (it needs an Enterprise license with Search v2 turned on). Start the run again with dataset type v1. ${body.slice(0, 200)}`.trim());
+      }
+      throw new Error(`HTTP 403 Forbidden: ${body.slice(0, 300)}`);
+    }
+    if (!res.ok) return toError(res);
+    return true;
+  }
+
+  async deleteDataset(lakeId: string, id: string): Promise<void> {
+    const res = await this.call(this.datasets(lakeId, `/${encodeURIComponent(id)}`), { method: 'DELETE' });
+    if (res.status === 404) return;
+    if (!res.ok) return toError(res);
+  }
+
+  async listDatasets(lakeId: string): Promise<LakeDataset[]> {
+    const res = await this.call(this.datasets(lakeId));
+    if (!res.ok) return toError(res);
+    const items: Array<Record<string, unknown>> = (await res.json())?.items ?? [];
+    return items
+      .filter((d) => d.id)
+      .map((d) => ({
+        id: String(d.id),
+        description: typeof d.description === 'string' ? d.description : undefined,
+        retentionDays: typeof d.retentionPeriodInDays === 'number' ? d.retentionPeriodInDays : undefined,
+        deletionStartedAt:
+          typeof d.deletionStartedAt === 'number' && d.deletionStartedAt > 0 ? d.deletionStartedAt : undefined,
+      }));
+  }
+  // ---- Lakehouse engines ------------------------------------------------------------------------
+
+  /** Every lakehouse engine, with its size and status (provisioning, ready, failed, …). */
+  /** Usage Groups visible to the caller (all of them for a Search Admin, else only their own). */
+  async listUsageGroups(): Promise<UsageGroup[]> {
+    const res = await this.call(`/m/${SEARCH_GROUP}/search/usage-groups`);
+    if (!res.ok) return toError(res);
+    const items: UsageGroup[] = (await res.json())?.items ?? [];
+    return items.filter((g) => g && typeof g.id === 'string').map((g) => ({ ...g, rules: g.rules ?? {} }));
+  }
+
+  /** Replaces a Usage Group (the endpoint takes the complete group). Needs Search Admin. */
+  async updateUsageGroup(g: UsageGroup): Promise<UsageGroup | undefined> {
+    const res = await this.call(`/m/${SEARCH_GROUP}/search/usage-groups/${encodeURIComponent(g.id)}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(g),
+    });
+    if (!res.ok) return toError(res);
+    return (await res.json().catch(() => undefined))?.items?.[0];
+  }
+
+  async listEngines(): Promise<LakehouseEngine[]> {
+    const res = await this.call(`/m/${SEARCH_GROUP}/search/local_search/engines`);
+    if (!res.ok) return toError(res);
+    const items: Array<Record<string, unknown>> = (await res.json())?.items ?? [];
+    return items.filter((e) => typeof e.id === 'string' && e.id).map(toEngine).sort((a, b) => a.id.localeCompare(b.id));
+  }
+
+  async getEngine(id: string): Promise<LakehouseEngine | undefined> {
+    const res = await this.call(`/m/${SEARCH_GROUP}/search/local_search/engines/${encodeURIComponent(id)}`);
+    if (res.status === 404) return undefined;
+    if (!res.ok) return toError(res);
+    const item = (await res.json())?.items?.[0];
+    return item ? toEngine(item) : undefined;
+  }
+
+  /** Starts provisioning an engine. Returns false if one with that ID already exists. Billed by size. */
+  async createEngine(id: string, tierSize: string, description: string): Promise<boolean> {
+    const res = await this.call(`/m/${SEARCH_GROUP}/search/local_search/engines`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id, tierSize, description }),
+    });
+    if (res.status === 409) return false;
+    if (!res.ok) {
+      // Cribl answers 400 rather than 409 for some duplicates.
+      const text = await res.clone().text().catch(() => '');
+      if (res.status === 400 && /already exists/i.test(text)) return false;
+      return toError(res);
+    }
+    return true;
+  }
+
+  /** Creates a Lakehouse (Search) dataset on `engine`. Returns false if it already exists. */
+  async createSearchDataset(id: string, engine: string, retentionDays: number, description: string): Promise<boolean> {
+    const res = await this.call(`/m/${SEARCH_GROUP}/search/datasets`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id, provider: 'lakehouse', type: 'cribl_search', engine, retentionPeriod: retentionDays, description }),
+    });
+    if (res.status === 409) return false;
+    if (!res.ok) {
+      const text = await res.clone().text().catch(() => '');
+      if (res.status === 400 && /already exists/i.test(text)) return false;
+      return toError(res);
+    }
+    return true;
+  }
+
+  // ---- Search datasets and Dataset Intelligence ----------------------------------------------------
+
+  /** Every Search dataset the caller can read, with Dataset Intelligence status where available. */
+  async searchDatasets(): Promise<SearchDataset[]> {
+    const res = await this.call(`/m/${SEARCH_GROUP}/search/datasets?datasetIntelligence=1`);
+    if (!res.ok) return toError(res);
+    const items: Array<Record<string, unknown>> = (await res.json())?.items ?? [];
+    return items
+      .filter((d) => typeof d.id === 'string' && d.id)
+      .map((d) => {
+        const type = typeof d.type === 'string' ? d.type : undefined;
+        return {
+          id: String(d.id),
+          type,
+          provider: typeof d.provider === 'string' ? d.provider : undefined,
+          description: typeof d.description === 'string' ? d.description : undefined,
+          lakehouse: !!type && LAKEHOUSE_TYPES.test(type),
+          migratable: !!type && MIGRATABLE_TYPES.test(type),
+          intelligenceEnabled: typeof d.intelligenceEnabled === 'boolean' ? d.intelligenceEnabled : undefined,
+          engine: typeof d.engine === 'string' ? d.engine : undefined,
+        };
+      })
+      .sort((a, b) => a.id.localeCompare(b.id));
+  }
+
+  /** Deletes a Search (Lakehouse) dataset with all of its data. Cannot be undone. */
+  async deleteSearchDataset(id: string): Promise<void> {
+    const res = await this.call(`/m/${SEARCH_GROUP}/search/datasets/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (res.status === 404) return;
+    if (!res.ok) return toError(res);
+  }
+
+  // ---- Billy (Cribl AI Copilot); see shared/billy.ts ---------------------------------------------
+
+  /** Plain English to KQL with Billy's KQL assistant. */
+  async billyKql(prompt: string, datasets: string[], currentQuery: string, fields: string[], appId: string, signal?: AbortSignal): Promise<string> {
+    const res = await this.call('/ai/q/kql', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json', 'x-context': xContext(appId) },
+      body: JSON.stringify(kqlRequest(prompt, datasets, currentQuery, fields)),
+      signal,
+    });
+    if (!res.ok) return toError(res);
+    return cleanKql(replyText(await res.text()));
+  }
+
+  /** One conversation turn with a Billy chat agent. Returns the assistant's text. */
+  async billyChat(agent: string, messages: ChatMessage[], sessionId: string, appId: string, signal?: AbortSignal): Promise<string> {
+    const res = await this.call(`/ai/q/agents/${encodeURIComponent(agent)}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, application/x-ndjson, text/event-stream', 'x-context': xContext(appId) },
+      body: JSON.stringify({ messages, sessionId, turnId: newUuid(), stream: false, tools: [] }),
+      signal,
+    });
+    if (!res.ok) return toError(res);
+    return replyText(await res.text());
+  }
+
+  private intelligence(datasetId: string): string {
+    return `/ai/settings/dataset-intelligence/${encodeURIComponent(datasetId)}`;
+  }
+
+  /** The Dataset Intelligence file, or undefined when none has been generated. */
+  async getIntelligence(datasetId: string): Promise<DatasetIntelligence | undefined> {
+    const res = await this.call(this.intelligence(datasetId));
+    if (res.status === 404) return undefined;
+    if (!res.ok) return toError(res);
+    const b = await res.json();
+    return { status: b?.status ?? 'processing', content: b?.content, failureReason: b?.failureReason };
+  }
+
+  /** Starts the Dataset Intelligence agent (about 2-3 minutes). Returns false when a run is already in progress. */
+  async enableIntelligence(datasetId: string): Promise<boolean> {
+    const res = await this.call(this.intelligence(datasetId), { method: 'POST' });
+    if (res.status === 409) return false;
+    if (!res.ok) return toError(res);
+    return true;
+  }
+
+  /** Removes the Dataset Intelligence file (turns it off). */
+  async disableIntelligence(datasetId: string): Promise<void> {
+    const res = await this.call(this.intelligence(datasetId), { method: 'DELETE' });
+    if (!res.ok && res.status !== 404) return toError(res);
+  }
+
+}
+
+/** Reads the export statistics event. Field names vary by version, so match the common spellings. */
+export function parseExportStats(rows: Record<string, unknown>[]): SendMetrics | undefined {
+  const num = (r: Record<string, unknown>, re: RegExp): number | undefined => {
+    for (const [k, v] of Object.entries(r)) {
+      if (re.test(k) && typeof v === 'number' && Number.isFinite(v)) return v;
+      if (re.test(k) && typeof v === 'string' && /^\d+$/.test(v)) return Number(v);
+    }
+    return undefined;
+  };
+  // Each worker process running the export emits its own statistics events: "Begin exporting",
+  // periodic "Exporting" previews, and a final "Exporting complete". eventsOut is the delta since
+  // that worker's previous event and totalEventsOut its running total, so the job's total is the
+  // sum of every delta (equal to the sum of each worker's last total).
+  let sum = 0;
+  let dropped: number | undefined;
+  let seen = false;
+  let deltas = false;
+  let totals = 0;
+  for (const r of rows) {
+    const delta = num(r, /^eventsOut$/);
+    const total = num(r, /^totalEventsOut$/);
+    if (delta === undefined && total === undefined) continue;
+    seen = true;
+    if (delta !== undefined) {
+      sum += delta;
+      deltas = true;
+    } else if (/complete|stopped/i.test(String(r.status ?? ''))) totals += total!;
+    const d = num(r, /^(events_?dropped|dropped(_?events)?|totalEventsDropped)$/i);
+    if (d !== undefined) dropped = Math.max(dropped ?? 0, d);
+  }
+  if (seen) return { sent: deltas ? sum : totals, dropped };
+  // Older or other shapes: a single statistics event.
+  for (const r of rows) {
+    const sent = num(r, /^(events_?sent|events_?out|sent|events_?written|written)$/i);
+    if (sent === undefined) continue;
+    return { sent, dropped: num(r, /^(events_?dropped|dropped(_?events)?)$/i) };
+  }
+  return undefined;
+}
+
+/** RFC 4122 v4 id; crypto.randomUUID where available. */
+export function newUuid(): string {
+  const c = (globalThis as { crypto?: Crypto }).crypto;
+  if (c?.randomUUID) return c.randomUUID();
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (ch) => {
+    const r = (Math.random() * 16) | 0;
+    return (ch === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+  });
+}

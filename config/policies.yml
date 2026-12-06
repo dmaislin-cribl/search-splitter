@@ -1,0 +1,129 @@
+# Cribl API grants. Strict mode is off (package.json cribl.appAuthMode: legacy), so in the app UI and
+# the browser engine these add to the signed-in user's own permissions. The server-side engine
+# (backend/engine.ts) never acts as a user and has only these grants.
+# Each job sub-path is declared with both a named placeholder and a wildcard, as either matching
+# style may be used by the Leader.
+policies:
+  # Search jobs: create one per chunk (POST), list (GET)
+  - object: '/m/default_search/search/jobs'
+    actions: ['GET', 'POST']
+  # Read a job (failure reason, the in-app job viewer). DELETE removes a job from Search history,
+  # only when the user deletes runs and ticks "Also delete their search jobs".
+  - object: '/m/default_search/search/jobs/:id'
+    actions: ['GET', 'DELETE']
+  - object: '/m/default_search/search/jobs/*'
+    actions: ['GET', 'DELETE']
+  # Poll status
+  - object: '/m/default_search/search/jobs/:id/status'
+    actions: ['GET']
+  - object: '/m/default_search/search/jobs/*/status'
+    actions: ['GET']
+  # Result header (event count) and Lake verify counts
+  - object: '/m/default_search/search/jobs/:id/results'
+    actions: ['GET']
+  - object: '/m/default_search/search/jobs/*/results'
+    actions: ['GET']
+  # Events delivered / dropped by send (Cribl.Cloud)
+  - object: '/m/default_search/search/jobs/:id/metrics'
+    actions: ['GET']
+  - object: '/m/default_search/search/jobs/*/metrics'
+    actions: ['GET']
+  # Cancel running chunks when a run is stopped or a chunk times out
+  - object: '/m/default_search/search/jobs/:id/cancel'
+    actions: ['POST']
+  - object: '/m/default_search/search/jobs/*/cancel'
+    actions: ['POST']
+
+
+  # Run alerts through Cribl notification targets (shared/notify.ts). List the targets for the Alerts
+  # picker; the engine creates one scheduled saved search per chosen target
+  # (search_splitter_alert_<target>) and its notification the first time a run alerts to that target.
+  # It never edits or deletes saved searches it didn't create, and never deletes its own.
+  # POST creates a new target, only when a user fills in New target… and confirms. The app never
+  # edits or deletes targets.
+  - object: '/notification-targets'
+    actions: ['GET', 'POST']
+  - object: '/m/default_search/search/saved'
+    actions: ['GET', 'POST']
+  - object: '/m/default_search/search/saved/:id'
+    actions: ['GET']
+  - object: '/m/default_search/search/saved/*'
+    actions: ['GET', 'POST']
+  - object: '/m/default_search/search/saved/:id/notifications'
+    actions: ['POST']
+  - object: '/m/default_search/search/saved/*/notifications'
+    actions: ['POST']
+
+  # Worker Groups for the "Send to" drop-down
+  - object: '/products/stream/groups'
+    actions: ['GET']
+
+  # Lake cache (optional; Cribl.Cloud). One temporary dataset per run, named SearchChunker2_Cache_<runId>.
+  # The app only ever creates or deletes datasets with that prefix, but path grants cannot express a
+  # prefix, so DELETE is granted on the datasets collection. `export to lake` needs GET + PATCH.
+  - object: '/products/lake/lakes/default/datasets'
+    actions: ['GET', 'POST']
+  - object: '/products/lake/lakes/default/datasets/*'
+    actions: ['GET', 'PATCH', 'DELETE']
+  - object: '/products/lake/lakes/*/datasets'
+    actions: ['GET', 'POST']
+  - object: '/products/lake/lakes/*/datasets/*'
+    actions: ['GET', 'PATCH', 'DELETE']
+
+  # Search datasets: list them (export targets, the Datasets page, Dataset Intelligence status via
+  # ?datasetIntelligence=1); create a Lakehouse dataset on an engine (POST); the verify and
+  # final-send searches read the cache; `export` writes to Lake and Search datasets; DELETE removes a
+  # Lakehouse dataset the user picked on the Datasets page, after they type its name to confirm.
+  - object: '/m/default_search/search/datasets'
+    actions: ['GET', 'POST']
+  - object: '/m/default_search/search/datasets/*'
+    actions: ['GET', 'PATCH', 'DELETE']
+
+  # Lakehouse engines (Export to a Search dataset): list them with size and status, and create one
+  # when the user chooses "New engine". The run waits for a new engine to be Ready, then creates the
+  # Search dataset on it (POST on the datasets collection above). Engines are billed by size; the app
+  # only creates one after the user confirms it on Start, and never deletes or resizes engines.
+  - object: '/m/default_search/search/local_search/engines'
+    actions: ['GET', 'POST']
+  - object: '/m/default_search/search/local_search/engines/:id'
+    actions: ['GET']
+  - object: '/m/default_search/search/local_search/engines/*'
+    actions: ['GET']
+
+  # Search runtime permissions. Cribl Search checks these as GET on /m/<group>/search/srr/<name>
+  # before running an operator. Without them, the server-side engine (which never acts as a user)
+  # is refused with "Not allowed to export data to lake dataset '…'" and hands the run to the browser.
+  #   exportToLake          `export to lake <id>`   (Export to a Lake dataset, Migrate from Lake/S3)
+  #   exportToSearchEngine  `export to search <id>` (Export to a Search dataset / Lakehouse)
+  #   sendToCustomWorkerGroup  `send group=<name>`  (Direct to Stream, a group other than default)
+  #   sendToUrl             `send "<url>"`          (Direct to Stream, custom URL)
+  # The alternative Cribl accepts is '*' on each target dataset, which would also allow deleting it.
+  - object: '/m/default_search/search/srr/exportToLake'
+    actions: ['GET']
+  - object: '/m/default_search/search/srr/exportToSearchEngine'
+    actions: ['GET']
+  - object: '/m/default_search/search/srr/sendToCustomWorkerGroup'
+    actions: ['GET']
+  - object: '/m/default_search/search/srr/sendToUrl'
+    actions: ['GET']
+
+  # Dataset Intelligence (Datasets page): read the reference file, generate it (POST, async), turn it off (DELETE).
+  # Needs Cribl AI enabled with consent accepted.
+  - object: '/ai/settings/dataset-intelligence/:datasetId'
+    actions: ['GET', 'POST', 'DELETE']
+  - object: '/ai/settings/dataset-intelligence/*'
+    actions: ['GET', 'POST', 'DELETE']
+  # Ask Billy (New run): plain English to KQL, and a conversation with the Cribl AI Copilot agent
+  # about the run. Needs Cribl AI enabled with consent accepted.
+  - object: '/ai/q/kql'
+    actions: ['POST']
+  - object: '/ai/q/agents/:agentId'
+    actions: ['POST']
+  # Usage Groups: read the Results limit that applies to chunks (GET), and raise it when the user
+  # confirms (PATCH replaces the whole group; Cribl requires Search Admin for that).
+  - object: '/m/default_search/search/usage-groups'
+    actions: ['GET']
+  - object: '/m/default_search/search/usage-groups/:id'
+    actions: ['GET', 'PATCH']
+  - object: '/m/default_search/search/usage-groups/*'
+    actions: ['GET', 'PATCH']

@@ -1,0 +1,158 @@
+import { Button, Modal, Progress, Text } from '@capra/core';
+import { createContext, useCallback, useContext, useState, type ReactNode } from 'react';
+import { useNavigate } from 'react-router-dom';
+
+interface TourStep {
+  title: string;
+  body: string[];
+  /** Page the step describes; "Show me" opens it after the tour closes. */
+  to?: string;
+}
+
+export const TOUR_STEPS: TourStep[] = [
+  {
+    title: 'Welcome to Search Splitter',
+    body: [
+      'Search Splitter runs one KQL query over a long time range as many smaller searches, called chunks. Each chunk stays under the row limit, so nothing is cut off, and chunks sit back to back with no gaps or overlaps.',
+      'This tour takes about a minute. You can open it again from Tour in the menu, Welcome explains what the app is for, and every page has Help and small ? tips.',
+    ],
+  },
+  {
+    title: 'Runs: everything in one place',
+    to: '/',
+    body: [
+      'The Runs page shows what is running, what needs attention, what is ready to send and how many events have moved.',
+      'Start from a goal (for example, backfill to Stream or migrate to Lakehouse) to open New run with the delivery already chosen. Select runs to delete them, or open one to follow it.',
+    ],
+  },
+  {
+    title: 'New run: the query',
+    to: '/runs/new',
+    body: [
+      'Write the KQL query, or pick one or more datasets and the app sets dataset="…" for you. Pick several to send all their events to the same destination in one run. Open Fields to choose which fields to keep with | project.',
+      'Query tips under the query suggest faster syntax with one-click fixes. Ask Billy to write a query from plain English, or to recommend the best way to replay or export the data. Test on the first chunk runs the query over one window so you can check the results.',
+    ],
+  },
+  {
+    title: 'Time range and Recommended chunks',
+    to: '/runs/new',
+    body: [
+      'Set the start and end (they start on the hour), or use a quick range. Recommended chunks is on by default: the app measures the data (sampling long ranges, so even a year costs a few small searches) and picks a chunk size where each search takes about 10 minutes and stays clear of the row limit and timeout.',
+      'A table shows smaller and larger sizes with the searches, events, time and outcome of each. Use Smaller chunks, Larger chunks or Use to pick another; Use recommended chunks goes back.',
+    ],
+  },
+  {
+    title: 'Delivery: where the events go',
+    to: '/runs/new',
+    body: [
+      'Direct to Stream sends each chunk to a Worker Group. Lake cache saves everything first and sends once you confirm. Export writes to a Lake or Lakehouse (Search) dataset you keep. Search only leaves the results in Cribl Search.',
+      'Exports and sends keep their results in Cribl Search history (tee=true) by default. New Lake datasets are type v2 unless you choose v1.',
+    ],
+  },
+  {
+    title: 'Runs execute on Cribl',
+    body: [
+      'A server-side engine runs every run on Cribl with the app\'s approved permissions. Close the browser and the run keeps going. You can run several at once; each keeps its own chunks at a time.',
+      'Because the app starts the searches, Cribl Search History lists them under All History with the user search-splitter.',
+    ],
+  },
+  {
+    title: 'Following a run',
+    body: [
+      'A run\'s timeline shows every chunk, so failures stand out. The Chunks tab has each chunk\'s status, events and search job. Results searches what the run wrote, Validation checks coverage and counts, and Activity has the log.',
+      'Pause lets running chunks finish and starts no more until you Resume. Stop cancels running searches. Retry unfinished runs the failed or stopped chunks again and keeps the finished ones. Run again copies the settings to a new run.',
+    ],
+  },
+  {
+    title: 'Schedules: runs that start themselves',
+    to: '/schedules',
+    body: [
+      'In New run, choose Schedule… to start the run later, or repeat it every few hours, days or weeks. Each repeat covers the period that just ended, so the destination gets every event once.',
+      'The Schedules page lists them all. Turn one off or on, open it in New run, or delete it; the runs it started stay.',
+    ],
+  },
+  {
+    title: 'Datasets, search jobs and caches',
+    to: '/explore',
+    body: [
+      'Datasets lists every Search dataset you can read: see its fields, build a summary, search it, set up Dataset Intelligence, migrate it to Lakehouse, or delete one you made.',
+      'Search jobs lists the searches you started in the app. Cache datasets lists the temporary Lake caches and lets you delete them.',
+    ],
+  },
+  {
+    title: 'Help is always close',
+    to: '/docs',
+    body: [
+      'Point at any ? to see what an area does. Help, in the menu, explains every feature, setting and permission, with answers to common questions.',
+      'Settings holds the defaults for new runs: chunks at a time, retries, the row limit, the time zone, the Worker Group and the Lake cache.',
+    ],
+  },
+];
+
+interface TourState {
+  open: () => void;
+}
+
+const TourCtx = createContext<TourState>({ open: () => undefined });
+
+export const useTour = () => useContext(TourCtx);
+
+/**
+ * The one-minute tour. It opens from Take the tour on the welcome page (which is what a user sees the
+ * first time they start the app) and from Tour in the menu.
+ */
+export function TourProvider({ children }: { children: ReactNode }) {
+  const navigate = useNavigate();
+  const [isOpen, setOpen] = useState(false);
+  const [step, setStep] = useState(0);
+
+  const open = useCallback(() => {
+    setStep(0);
+    setOpen(true);
+  }, []);
+
+  const close = useCallback(
+    (goTo?: string) => {
+      setOpen(false);
+      if (goTo) navigate(goTo);
+    },
+    [navigate],
+  );
+
+  const s = TOUR_STEPS[step];
+  const last = step === TOUR_STEPS.length - 1;
+
+  return (
+    <TourCtx.Provider value={{ open }}>
+      {children}
+      <Modal
+        isOpen={isOpen}
+        size="md"
+        title={s.title}
+        onIsOpenChange={(o) => !o && close()}
+        onClose={() => close()}
+        footer={
+          <Modal.FooterActions>
+              {step > 0 ? (
+                <Button variant="secondary" onClick={() => setStep(step - 1)}>Back</Button>
+              ) : (
+                <Button variant="tertiary" onClick={() => close()}>Skip tour</Button>
+              )}
+              {s.to && <Button variant="secondary" onClick={() => close(s.to)}>Show me</Button>}
+              {last ? (
+                <Button variant="primary" onClick={() => close()}>Finish</Button>
+              ) : (
+                <Button variant="primary" onClick={() => setStep(step + 1)}>Next</Button>
+              )}
+          </Modal.FooterActions>
+        }
+      >
+        <div className="stack-md">
+          <Progress aria-label="Tour progress" value={((step + 1) / TOUR_STEPS.length) * 100} />
+          <Text variant="body-sm-normal" color="subtle">{`Step ${step + 1} of ${TOUR_STEPS.length}`}</Text>
+          {s.body.map((p) => <Text key={p}>{p}</Text>)}
+        </div>
+      </Modal>
+    </TourCtx.Provider>
+  );
+}

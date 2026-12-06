@@ -1,0 +1,415 @@
+# Search Splitter
+
+Run one long Cribl Search query as many smaller time-chunked searches. Runs execute on Cribl, so they keep going after you close the browser.
+
+## Summary
+
+Search Splitter is a Cribl app for pulling back more data than a single search may return. It splits a time range into back-to-back windows and runs your KQL query once per window, several at a time. It tracks every chunk, retries failures, splits chunks that hit the row limit, and delivers results to Cribl Stream directly, through a Cribl Lake cache, or into a Lake or Lakehouse dataset you keep. A server-side engine drives each run, so closing the tab, switching tabs or logging out does not stop it.
+
+## Quick Start
+
+1. Import the package through **Apps > Add App > Import from file**, approve its permissions, and share it with its users.
+2. Open the app. The first time, **Welcome** explains what the app does and why, with a diagram of the flow. Choose **Take the one-minute tour** there for a page-by-page walkthrough.
+3. Choose **New run**, pick a dataset, write the query and set the time range (it starts as the last 24 whole hours, on the hour; change either end as you like). **Recommended chunks** sizes the chunks for you.
+4. Choose where the events go, then **Start run**. Follow the run on its page, or close the browser and come back later.
+
+## Help Inside The App
+
+* **Help** in the menu explains every page, feature, setting and permission, with answers to common questions and a contents list.
+* **Welcome** in the menu is the start page: what the app does, why it matters, an architecture diagram of the flow and the five steps of a run. It opens by itself the first time each user starts the app, and on every start after that only if they tick **Show this page when the app starts** (saved per user in the app's KV store, never in the browser). It never replaces a link straight into a run or page.
+* **Tour** in the menu opens the one-minute walkthrough of each page. It also opens from **Take the one-minute tour** on Welcome and from Help.
+* A small circled **?** next to each major area shows a short explanation as soon as you point at it or tab to it.
+
+## What This App Does
+
+Teams want to search a year or more of data, often petabytes spread across federated sources, and send the results wherever they choose. A single search that size runs for hours and can time out before it returns. Search Splitter splits it into many small searches (a year becomes 365 one-day searches), runs them on Cribl, and delivers every result to Cribl Stream, a Cribl Lake dataset or a Lakehouse dataset. Chunks are sized by time window or by expected results, run in parallel or on a schedule, retry on failure, and are counted; a Lake cache can check the totals against the source and then deliver to up to five destinations. A Cribl notification target is told when the run ends.
+
+* Primary purpose: Run a KQL search over a long time range as many smaller searches, so each stays under a data source's row limit, and deliver the results reliably.
+* Key capabilities:
+  * Background execution. Runs always execute on Cribl: a backend function advances them every minute with no browser open. New runs can't start until backend functions are available.
+  * True parallelism. Run 1 to 8 chunks at a time (configurable), with automatic back-off when Cribl Search throttles new searches.
+  * Recommended chunks (on by default). Once you set the query and time range, the app measures the data: one count search for ranges up to a day, or six 10-minute samples spread across longer ranges, so a year of petabytes costs six small searches. From the event rate, the busiest sample and how long Cribl took to search each second of data, it picks the largest chunk size where each search takes about 10 minutes, stays under half the chunk timeout and, when the row limit applies, holds at most half of it. The busiest chunk also stays under about 1,000,000 events, even with a 10,000,000 results limit, so a failure never redoes a huge search. Three recommendations are offered as tiles: **Safer** (smaller chunks), **Balanced** (the default) and **Faster** (fewer, larger chunks inside the limits); each says what a failed chunk would redo. With no query, it splits the range into about 24 chunks.
+  * Chunk size options. A table beside the recommendation shows smaller and larger sizes with the number of searches, events per chunk, time per search, time for the whole run and an outcome (Recommended, OK, Slower, Risky or Blocked). Step the size with **Smaller chunks** / **Larger chunks**, or choose **Use** on a row.
+  * Query tips. Under the query, the app flags slow or risky syntax and scan results, following Cribl's Optimize Log Searches guidance: unnamed or wildcard datasets, `where` filters that belong before the first pipe, `contains` where `has` would do, `lookup`/`sort` before filters, separate `extend`s, per-chunk `sort`/`limit`/averages, large events with no `project`, slow reads, bursty data, and `send` with tee. Safe rewrites have an **Apply** button.
+  * Ask Billy. A conversation with the Cribl AI Copilot in New run. Billy is briefed on the app's delivery options, the current settings, the size estimate and the query tips. Describe the goal ("replay last month of denies to our SIEM") and Billy recommends the delivery, chunk size and tee, shown as a card you apply in one click. `/query` writes KQL from plain English with Billy's KQL assistant, `/optimize` rewrites the query, `/explain` explains it, `/plan` recommends an approach. Needs Cribl AI turned on with its terms accepted.
+  * Several datasets in one run. Pick more than one dataset and every chunk reads them together with `(dataset="a" or dataset="b")`, so all their events go to the same destination in one run.
+  * Pause and resume. **Pause** lets running chunks finish and starts no new ones; **Resume** carries on from where it stopped. While paused, **Change chunk size** re-plans only the chunks that have not started (same time covered, nothing redone), and can change how many run at a time.
+  * Time estimates. New run's Summary shows the expected events, data read, total search time and time from start to finish. The run page shows the time left (also while paused) and the estimated total.
+  * Stored objects. For Lake and S3 datasets the estimate also runs `.show objects(...)`, a listing that reads no data, to report the stored objects and bytes in the range and about how much each chunk reads.
+  * Size chunks by events per search. Enter about how many events each search should handle; the app sets the chunk length from the event rate, which sets how many searches the run makes. Also available in **Change chunk size** on a paused run, using the rate the finished chunks saw.
+  * Adaptive chunk sizing (on by default). Halves chunks that have not started when finished chunks show they would come close to the row limit or the timeout, and splits a timed-out Search only chunk instead of retrying it whole.
+  * Throttle awareness. When Cribl Search refuses new searches, the run lowers how many chunks run at a time and raises it again as searches are accepted.
+  * Split a run that is too big. When the chunks are over the per-run maximum, **Start N runs** creates parts that cover exactly the range. Choose how they start: back to back, staggered N minutes apart, or all at once. Lake parts each get their own cache.
+  * Staggered and cascading starts. New run recommends how to start, from the searches already running and your Usage Group's concurrent-search limit. A single run can start now, in N minutes, or after another run finishes. Schedules can spread each start by a stable 0 to N minutes, so schedules due at the same time don't launch together.
+  * Verify counts against the source (option). After the chunks finish, the app counts what the query matches in each chunk's window and compares it with what the chunk delivered: exact per chunk for Lake caches and tagged exports, the send metrics for Direct to Stream. Mismatches show on the Validation tab and in the chunk table, and stop a Lake cache's automatic delivery.
+  * Approval for big runs. Runs over the thresholds in Settings (1 TB read or 24 hours of searching by default) must be approved by typing the run name; the run records who approved it.
+  * Duplicate guard. Before a Direct to Stream, Lake cache or export run delivers a time range an earlier run already delivered to the same destination, Start asks you to confirm.
+  * Secret and personal data checks on extra fields, tags and send URLs, before they are copied into every event.
+  * Alerts. Alert if a run fails, or whenever it finishes: a banner on the Runs page, and optionally a notification to any Cribl notification target (Webhook, Slack, PagerDuty, Amazon SNS, Email), the same targets Cribl Search alerts use. **New target…** creates a Slack, Webhook, PagerDuty, Amazon SNS or Email target from the app, after you review it. The app writes one alert event to the Lake dataset `search_splitter_alerts`, and a scheduled saved search per target (`search_splitter_alert_<target>`, created on first use) sends the notification within about 10 minutes.
+  * Run report and chunk queries. Download a Markdown report of any run, and see the exact query each chunk runs, before or after starting.
+  * Scheduled runs. From New run, choose **Schedule…** to start the run once at a set time, or repeat it every N hours, days or weeks over the period that just ended (with an optional wait for late data), so repeated runs leave no gaps or overlaps. Keep as many schedules as you need on the **Schedules** page; missed starts catch up one a minute. **Edit** changes a schedule's name, timing and alert in place; **Edit run settings** opens it in New run, where **Update schedule…** saves into the same schedule.
+  * Chunk plan preview before you start. Windows never overlap and never leave a gap.
+  * Test the query on the first chunk (with `| limit 20`, nothing sent) before starting.
+  * Automatic retries with growing delays. Throttling does not use up a retry.
+  * Auto-split. A Search only chunk that reaches the row limit is halved and re-run, down to one-minute windows. Lake exports and the Lake cache write every event whatever the row limit, so they aren't split.
+  * Delivery: Direct to Stream (`send`, optional `tee=true`), Cribl Lake cache (collect, verify, then deliver once to one or more destinations), Export to a Lake dataset, Export to a Search dataset (Lakehouse), or Search only.
+  * Several destinations at once. A Lake cache run can deliver to up to five places in any mix (Stream groups or URLs, Lake datasets, Lakehouse datasets, new or existing, including a new lakehouse engine) while reading the source only once. Each destination is fed from the cache in batches, with its own counts; a failed batch is rerun on its own with **Deliver again**.
+  * Migrate to Lakehouse. Copy a Cribl Lake or Amazon S3 dataset into a Lakehouse (Search) dataset as a chunked, retried and counted run.
+  * Datasets page. See every Search dataset, its field schema (inferred from a sample), build a `summarize` without writing KQL, and turn Dataset Intelligence on or off.
+  * Exactly-once Lake delivery. Only the latest successful attempt of each chunk is counted and sent, so retried or split chunks are never sent twice.
+  * Start from a goal. The Runs page and New run offer six starting points (Backfill to Stream, Collect, check, then deliver, Migrate to Lakehouse, Export to a Lake dataset, Summarize a long range, Search a long range) that preselect the delivery.
+  * Run again. Copy any run's settings into a new run in one click.
+  * Live run page: a timeline strip of every chunk across the time range (select a segment to filter the chunk table), percent done, events per minute, time left, and failures grouped by cause with a one-click retry, even while the run is still going (only the failed chunks are retried). The browser tab title shows progress, and a notice appears when the run finishes.
+  * Filters everywhere. Filter runs by name and status (Running, Needs attention, Ready to send), and chunks by status, retries or row limit. Datasets, Search jobs and Cache datasets have a filter box, kind or status pills, and sortable column headers.
+  * Fields panel. Open **Fields** to choose exactly what the destination receives. Each row is one field: type the name to send it as and pick which field of each dataset fills it, so `src_ip` from one dataset and `source_ip` from another can both arrive as `source_ip` (the panel suggests such pairs). The first field you add brings `_time` with it, listed first, so events keep their original time; remove it if you really don't want it. The footer shows how the query will end (`| extend … case(dataset==…) | project _time, …`) before you apply it. You can also add a `summarize count() by` a field in one click.
+  * Background searches and a Search jobs page. Every search you start in the app (a run's Results tab, a dataset's Search tab, the job viewer, the first-chunk test) runs as a Cribl Search background job: leaving the page or closing the app never cancels it. Choose **Run in background** to stop waiting; a search still running after 2 minutes moves to the background on its own. **Search jobs** lists those searches, or your whole Cribl Search history, with **Open**, **Cancel** and **Delete** for each job, each after a confirmation.
+  * Search job viewer. Select a chunk's search job to open it inside the app (Cribl Search can't be shown in the app's frame). See the job's query, time range, status and results as a table (choose the columns), as events, or as a field summary, page through them, and filter a page. **Rerun read-only** runs the query again without its `export` or `send` stage, so nothing is written twice. **Search these results** queries the job's stored results with `dataset="$vt_results" jobId="…"` without rerunning it.
+  * Results tab. Every run that wrote to a dataset has a **Results** tab with a search box and example searches made for that run: its dataset, its `sc_run` tag, the fields it kept with `| project`, and its chunk size. Examples cover the latest events, events over time, a check that every kept field arrived, top values and measures over time, events per chunk attempt, and excluding retried attempts.
+  * Delete datasets. Lakehouse datasets and Cribl Lake datasets you created can be deleted from **Datasets**, after you type the dataset name. `main`, the engine metrics datasets, built-in Lake datasets, federated datasets and datasets a run is writing to can't be deleted.
+  * Delete runs. Select runs on the Runs page and choose **Delete runs**, optionally also deleting their search jobs from Cribl Search history. Running runs can't be deleted.
+  * Pause, Resume, Stop, Retry unfinished, and Deliver (Send to Stream on older Lake cache runs) from any browser, at any time.
+  * Validation tab: coverage, completion, row-limit and dropped-event checks.
+  * Activity log for every run.
+  * A Cache datasets page that shows the status of every cache dataset, finds orphans, and deletes them.
+  * Built-in help: a Welcome page with an architecture diagram on first start, a Help page, a one-minute tour, and fast ? tips on every major area.
+* Intended users: Analysts and platform owners moving data out of Cribl Search, and anyone running a backfill.
+* Works with: Cribl Search, and Cribl Stream through `send`. The Lake cache needs Cribl Lake on Cribl.Cloud. Background execution needs Cribl 4.20 or later with App backend functions enabled.
+
+## When To Use This App
+
+* A data source caps results per search (for example 50,000 rows) and you need a longer time range.
+* You need to search and send to Cribl Stream, then on to another destination, without overwhelming either side.
+* You are backfilling a long period and don't want to keep a browser tab open for hours.
+
+## Before You Install
+
+* Required Cribl product: Cribl Search. For background execution, Cribl 4.20 or later with backend functions enabled on the Leader.
+* Required permissions: An admin approves the API grants listed under Permissions, and shares the app with its users.
+* Required external systems: None.
+
+## Installation
+
+Import the packaged `.tgz` through **Apps > Add App > Import from file**. Review the declared permissions, the backend endpoint and the schedule, then share the app with the users who should run it.
+
+## Configuration
+
+Open **Settings** in the app. Every setting is optional and has a safe default.
+
+| Setting | Required | Description | Default | Scope |
+|---|---|---|---|---|
+| Server status check interval | No | Seconds between status checks within each one-minute server tick | 10 | per-app |
+| Browser status check interval | No | Seconds between status checks for older runs still on the browser engine | 3 | per-app |
+| Chunks at a time | No | Default and maximum number of chunks that run together | 2 / 8 | per-app |
+| Automatic retries per chunk | No | Retries after a failed chunk | 2 | per-app |
+| Cancel a chunk after | No | Minutes before a stuck search is canceled | 60 | per-app |
+| Row limit to watch for | No | Flag (or split) chunks that return this many events or more. New runs use the Usage Group's results limit when Cribl reports one | 50,000 | per-app |
+| Maximum chunks per run | No | Upper bound on the chunk plan | 1,000 | per-app |
+| Time zone | No | Zone used for start and end times | Local | per-app |
+| Default Worker Group | No | Worker Group pre-selected for Stream delivery | `default` | per-app |
+| Lake ID | No | Lake that cache datasets are created in | `default` | per-app |
+| Dataset retention | No | Days a cache dataset is kept if it is never deleted | 7 | per-app |
+| Operator that saves results | No | Appended to each chunk in Lake cache mode. `{dataset}` is replaced with the dataset name | `export to lake {dataset}` | per-app |
+
+## How To Use
+
+1. Choose **New run**, or a goal under **Start** on the Runs page.
+2. Pick one or more **Datasets** from the list (it sets `dataset="…"` in the query), then finish the KQL query. Don't add a time range, because each chunk supplies its own, and don't add a `send` operator. Choose **Fields** to see what the dataset contains.
+3. Optionally choose **Test on the first chunk** to check the query returns what you expect.
+4. Set the start and end. **Recommended chunks** sizes the chunks for you; compare the other sizes in the options table and choose **Use** on one, or set the size yourself. The estimate box always describes the selected size: events per chunk against the row limit, time per search and for the whole run, and how it compares with the recommendation. The Chunk plan card shows every window.
+5. Choose the delivery: **Direct to Stream**, **Cribl Lake cache**, an export, or **Search only**. The Summary panel beside the form shows the searches, destination, engine and an estimate, plus anything still to fix.
+6. Choose **Start run** (or press Ctrl+Enter / Cmd+Enter) and confirm, or choose **Schedule…** to start it later or on repeat.
+7. Follow progress on the run page: the timeline shows every chunk, and **Time left** estimates when it finishes. You can close the browser at any time.
+8. To hold a run, choose **Pause**, then **Resume** when you're ready.
+9. To repeat a run, choose **Run again** on its page or in the Runs table menu, or schedule it.
+
+### Exporting to a Lake or Search dataset
+
+Choose **Export to a Lake dataset** or **Export to a Search dataset (Lakehouse)** under Delivery. Pick an existing dataset, or, for Lake, create a new one with its retention. Each chunk ends with `| export to lake <id>` or `| export to search <id>`, and its events stay in that dataset.
+
+With **Tag events** on (the default), every event gets `sc_run` and `sc_try`. After the last chunk, the app counts the dataset per attempt, so each chunk's count is exact. If a retried chunk had already written some events, the Validation tab reports how many and gives a query that excludes them. With tags off, counts come from Cribl's export statistics, and duplicates can't be identified.
+
+**Keep the results in Cribl Search history (tee=true)** is on by default for exports, the Lake cache and Direct to Stream. Each chunk's search job then holds the events it wrote, instead of the two-per-worker statistics events you get with tee off, so you can open them in the job viewer or in Cribl Search. Turn it off for very large chunks. With tee on, a Lakehouse export can be capped at the "max results per search" limit; keep tagging on so the app counts what each chunk really wrote.
+
+New Lake datasets are created as **Dataset type v2** unless you choose v1. v2 needs an Enterprise license with Search v2 turned on; if Cribl refuses it, the run stops and says so, and you can start it again with v1. The app also refuses a new Lake dataset name that matches one still being deleted, or an existing one in a different letter case (for example `TEST` while `test` is being deleted).
+
+Exporting needs the Search Admin or Editor role. A Search dataset must be on a lakehouse engine in Ready status.
+
+### Choosing or creating the Lakehouse target
+
+With **Export to a Search dataset (Lakehouse)**, or a **Lakehouse dataset** destination of a Lake cache run, choose:
+
+* **Existing dataset**: pick the engine to narrow the list (it shows each engine's size and status), then the dataset.
+* **New dataset**: pick an existing engine, or **New engine…** with an ID and a size (Nano, 75 GB a day, up to 2X-Large, 9,600 GB a day). Set the dataset ID and retention (1 day to 10 years).
+* **Sizing guide**: with **New engine…**, the guide lists every size and what it suits. It recommends one from the run's estimated data spread over its expected duration, plus any data that keeps arriving, with 25% headroom. **Datasets → New engine** creates an engine on its own, with the same guide.
+
+New Lake and Lakehouse datasets get the date and hour added to their name by default (`_YYYYmmddHH`, UTC, the hour the run starts), for example `fw_backfill_2026120514`, so each run and each scheduled run writes to its own dataset. Turn **Add the date and hour to the new dataset's name** off to use exactly the name you typed. Lake cache destinations always use the name as typed.
+
+An export run creates the engine when it starts, waits for it to be Ready (up to an hour), creates the dataset, and only then starts the chunks. A Lake cache run with a new Lakehouse destination asks for the engine at the start too, but its chunks don't wait: only delivery to that destination waits for Ready (see Staging results in Cribl Lake). The Start confirmation names the engine and its size, because engines are billed by size until you delete them. The app never deletes or resizes engines.
+
+### Ask Billy and AI clients
+
+* **Ask Billy** in the menu runs the whole app from a prompt. Billy can:
+  * list and explain runs;
+  * plan a run with an estimate and a recommended chunk size, then start it;
+  * pause, resume, resize, retry or stop a run, and deliver a Lake cache (or redeliver only its failed batches);
+  * size and create Lakehouse engines;
+  * manage schedules and settings.
+* Billy looks things up on its own. Every change appears as a card, and runs only when you choose **Confirm**.
+* Billy can't delete anything or change Usage Group limits.
+* **Claude, Cursor and other AI clients** use the same tools through the app's agent endpoint, `/api/v1/a/search-splitter/endpoints/agent`.
+  * Install the Search Splitter skill from **Help → AI assistant and automation**, using Copy or Download.
+  * It authenticates with a Cribl API token.
+  * It asks you before every change, and works alongside the Cribl MCP server.
+
+### Results limits and Usage Groups
+
+Each chunk is one Cribl Search search, and a search keeps at most its Usage Group's Results limit (50,000 by default, up to 10,000,000). New run reads the app's Usage Group and the system group and checks the busiest chunk against the limit. When chunks would be cut off, raise the limit for this run only (`set max_results_per_search`, Search Admin), raise the app's Usage Group, or raise the system limit. Each change to a group is confirmed first, names the group and its members, and changes only the Results limit. Every change is recorded in **Settings > Change log** (who, when, before and after) with **Undo**, which restores the old limit after checking nobody changed it since.
+
+### Event tags
+
+**Add tags to every event** writes an array field (default `ss_tags`) to every event, with the suggested `ss_{YYmmddHH}` (for example `ss_26120514`), recommended tags such as `src_<dataset>` and `replay`, and your own. Tokens are filled in when each run starts.
+
+### Migrating Lake or S3 data to Lakehouse
+
+1. Open **Datasets**, find the Lake or S3 dataset, and choose **Migrate to Lakehouse**.
+2. New run opens with the query `dataset="<source>"` and **Export to a Search dataset** selected. Choose the target Lakehouse dataset.
+3. Set the time range to the data you want to copy, let **Recommended chunks** size it, and start the run.
+
+Lake exports include `_raw`. Add `| project-away _raw` to the query if the target should not keep it.
+
+### Exploring a dataset
+
+Open **Datasets** and choose a dataset.
+
+* **Fields:** a schema inferred from up to 10,000 recent events: type, how often each field is present, distinct values, top values, and whether it suits a measure or a group-by.
+* **Summarize:** pick calculations (count, sum, average, minimum, maximum, distinct count), group-by fields and an optional time bucket. Preview the result on the sample window, or choose **Run over a long range** to open it as a new chunked run.
+* **Search:** run any search on the dataset, with example searches built from the sampled fields.
+* **Dataset Intelligence:** enable, regenerate or turn off Cribl AI's reference file for the dataset, and read it. Generation takes 2 to 3 minutes.
+* **Delete dataset:** shown for Lakehouse and Cribl Lake datasets you can delete. Type the dataset name to confirm. Deleting removes the dataset and all its events.
+
+### Staging results in Cribl Lake
+
+1. The app creates a temporary dataset named `SearchChunker2_Cache_<run id>`.
+2. Each chunk tags its events (`sc_run`, `sc_try`) and saves them to the dataset.
+3. The app counts the dataset until two counts 30 seconds apart match.
+4. The run shows **Ready to send**. Nothing is delivered until you choose **Deliver** (**Send to Stream** on runs made before destinations), unless you turned on automatic delivery.
+5. The cache is delivered to each destination in batches of up to 24 chunks or about 5 million events. Each batch is one search that reads only its chunks' latest attempts from the cache, removes the tag fields and sends or exports them, a few searches at a time (the run's chunks at a time). Lake and Lakehouse destinations with tagging on get their own `sc_run` and `sc_try`, one per batch attempt.
+6. New destination datasets are created just before their first batch: a Lake dataset (**Create a new Lake dataset**), or a Lakehouse dataset (**New dataset**) on an existing engine or on a new engine of the size you pick. A new engine is requested when the run starts, so it provisions while the chunks fill the cache; delivery to that destination waits until the engine is Ready (up to an hour), and the other destinations don't wait. Engines are billed by size until you delete them; the app never deletes or resizes one.
+7. The dataset is deleted once every destination has its data, if you left that option on.
+
+Delivery is never retried automatically, because a failed batch may have delivered some of its events. **Deliver again** reruns only the failed batches; finished batches, and destinations that are done, are not repeated. For a tagged dataset destination, the Destinations table on the run page gives a query that reads the run's events without the attempts that failed part-way. A Stream destination may receive those events twice.
+
+Why batches rather than one search per destination: `export` always runs on the Search coordinator, so a single search over the whole cache would push every event through one process. Bounded batches keep each search a known size and give each destination its own failure and retry unit.
+
+## Permissions
+
+Strict mode is off. The package sets `cribl.appAuthMode` to `legacy` (shown as Open on the app's Permissions tab), and the build fails if it is anything else. In the app UI, calls use the signed-in user's own permissions plus the grants in `config/policies.yml`.
+
+Backend functions never act as a user, so the server-side engine has only the `policies.yml` grants. Runs always execute server-side. When a search, send or dataset create is refused for a permission (for example "not allowed to export"), the chunk or step fails and its error names the missing grant; it is not retried. The app's policies include the Search runtime permissions that `export` and `send` check (`exportToLake`, `exportToSearchEngine`, `sendToCustomWorkerGroup`, `sendToUrl`), so once an admin approves them, export and send runs work. (Older builds moved the run to the browser engine on a refusal.)
+
+If an admin turns Strict mode on, the browser engine is limited to `policies.yml` too. The next upgrade sets it back to Open, because the package's value applies on upgrade.
+
+### Cribl API Endpoints Used
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| POST, GET | `/m/default_search/search/jobs` | Create one search job per chunk and for each app search; list your search history on Search jobs |
+| GET | `/m/default_search/search/jobs/:id/status` | Check whether a chunk has finished |
+| GET, DELETE | `/m/default_search/search/jobs/:id` | Read a failure reason and a job's details in the job viewer; delete a run's jobs from Search history when you choose to |
+| GET | `/m/default_search/search/jobs/:id/results` | Read event counts, Lake verify counts and export statistics (chunks and delivery batches) |
+| GET | `/m/default_search/search/jobs/:id/metrics` | Read events delivered and dropped by `send` (chunks, the final send, Stream delivery batches) |
+| POST | `/m/default_search/search/jobs/:id/cancel` | Cancel chunks on Stop or timeout, and a job you cancel on Search jobs or in the job viewer |
+| GET | `/m/default_search/search/usage-groups` | Read the results limit and the concurrent-search limit (start recommendations) |
+| PATCH | `/m/default_search/search/usage-groups/:id` | Raise a Usage Group's results limit, only after you confirm the group and its members (and Undo) |
+| GET, POST | `/notification-targets` | List Cribl notification targets for **Alerts > Notify**; create one when you choose **New target…** and confirm (never edited or deleted) |
+| GET, POST | `/m/default_search/search/saved`, `…/saved/:id` | Create one scheduled saved search per alert target (`search_splitter_alert_<target>`), once; check it exists |
+| POST | `/m/default_search/search/saved/:id/notifications` | Attach that target's notification to its saved search |
+| POST | `/ai/q/kql`, `/ai/q/agents/:agentId` | Ask Billy: write KQL from plain English, and chat with the Cribl AI Copilot |
+| GET | `/products/stream/groups` | List Worker Groups for delivery |
+| GET, POST | `/products/lake/lakes/:lakeId/datasets` | List Lake datasets; create one per Lake cache run, export and destination datasets you ask for, and the `search_splitter_alerts` dataset on the first alert to a target |
+| GET, PATCH, DELETE | `/products/lake/lakes/:lakeId/datasets/:id` | Write to and delete a run's cache dataset |
+| GET, POST | `/m/default_search/search/datasets` | List Search datasets, their kind, engine and Dataset Intelligence status; create a Lakehouse dataset on an engine (an export run or a Lake cache destination) |
+| GET, POST | `/m/default_search/search/local_search/engines` | List lakehouse engines with size and status; create one when you choose New engine (an export run or a Lake cache destination) |
+| GET | `/m/default_search/search/local_search/engines/:id` | Wait for an engine to be Ready before creating a dataset on it |
+| GET, PATCH, DELETE | `/m/default_search/search/datasets/*` | Read and write the cache and export datasets from Search; delete a Lakehouse dataset you confirm on the Datasets page |
+| GET | `/m/default_search/search/srr/exportToLake`, `…/exportToSearchEngine` | Let the server-side engine run `export to lake` and `export to search` |
+| GET | `/m/default_search/search/srr/sendToCustomWorkerGroup`, `…/sendToUrl` | Let the server-side engine `send` to a named Worker Group or a custom URL |
+| GET, POST, DELETE | `/ai/settings/dataset-intelligence/:datasetId` | Read, generate and remove a dataset's Dataset Intelligence file |
+
+Path grants cannot be limited to a name prefix, so DELETE is granted on Lake and Search datasets. The app deletes cache datasets (`SearchChunker2_Cache_…`) when you confirm, and any other dataset only when you choose **Delete dataset** and type its name. It never deletes a dataset on its own.
+
+### Backend endpoint and schedule
+
+| Item | Value | Purpose |
+|---|---|---|
+| Endpoint | `engine` (timeout 90 s, 256 MB) | Advances runs: checks chunk status, starts the next chunks, verifies and sends the Lake cache |
+| Endpoint | `agent` (timeout 120 s, 256 MB) | Tools for AI clients: `GET` lists them, `POST {tool, args, confirm}` runs one. Changes need `confirm: true`; nothing deletes |
+| Schedule | `engine-tick`, every minute (`* * * * *`, UTC) | Drives runs and starts due schedules with no browser open. When nothing is due or active, a tick makes two KV list calls and exits |
+
+Each tick makes at most 25 Cribl API calls, below the per-installation backend callback limit (30 a minute). Busy runs advance over several ticks.
+
+## External API Access
+
+None. The app makes no calls outside Cribl.
+
+## Data And Storage
+
+* The app's KV store holds settings, run documents (query, time windows, chunk status, activity log), run summaries and queued commands. Each run has its own keys.
+* Schedules are kept under `schedules/doc/<id>`, with a small `schedules/next/<id>/<time>` marker that the engine tick lists once a minute to find what is due.
+* Each user's own preferences (whether they turned off the tour, which run alerts they dismissed) are kept under `prefs/<Cribl user ID>`.
+* Usage Group changes made from the app are kept under `audit/<id>`, with the group before and after, for the change log and Undo.
+* The app never stores search results. With the Lake cache, results go into a temporary Lake dataset in your own environment.
+* Alerts to notification targets create, in your own environment: the Lake dataset `search_splitter_alerts` (one small event per alert, kept 30 days) and one scheduled saved search per target, `search_splitter_alert_<target>`, which runs every 5 minutes. The app never edits or deletes them; delete them in Cribl if you stop using alerts.
+* Deleting a run removes it from the app only.
+
+## Known Limitations
+
+* Retrying a Direct to Stream chunk that failed part-way can deliver some of its events twice. The Lake cache avoids this.
+* Cribl Search does not always report a result count, for example for send-only queries. Those chunks can't be flagged for the row limit.
+* The Lake cache works on Cribl.Cloud only.
+* Several destinations: delivery counts come from each batch's search statistics, not a recount of the destination. A new engine stays if the run is stopped. Not yet verified on a live org.
+* Alert notifications arrive 5 to 10 minutes after a run finishes, because Cribl sends notifications only from scheduled saved searches. Notification targets need a Cribl license that includes notifications. This path follows Cribl's API as written in its source and has not yet been checked on a live workspace.
+* Exported events are not removed when you stop or delete a run. The `sc_run` and `sc_try` tag fields stay in the target dataset.
+* Auto-split is off for exports, as for Direct to Stream, because a truncated chunk has already written its events.
+* The field schema comes from a sample, so fields that appear rarely may be missing.
+* Dataset Intelligence needs Cribl AI enabled with its terms accepted, works on log datasets only, and requires permission to manage the dataset. With Strict mode off, it uses your own permissions.
+* A summary run summarizes each chunk separately. Counts, sums, minimums and maximums can be combined across chunks; averages and distinct counts can't.
+* A search job runs in Cribl Search until it finishes, however long, whether or not a browser is open. The app cancels a chunk only after **Cancel a chunk after** (60 minutes by default, up to 24 hours).
+* Recommended chunks is an estimate. Over a day it is based on six 10-minute samples, so a range whose volume changes sharply between samples can produce chunks that take longer than expected; the options table and **Test on the first chunk** help check. The cost of writing is assumed to be about twice the cost of reading.
+* Whether `send` is capped by the row limit isn't documented, so Direct to Stream chunks are sized as if it is.
+* The secret and personal data check is pattern based. It can miss things and can flag harmless values.
+* The duplicate guard compares runs this app made, by destination and time range. It can't see data that reached the destination another way.
+* `.show objects` sizes are as stored (usually compressed) and are filtered by the objects' partition times, so they are approximate for short ranges. Lakehouse datasets don't support it.
+* Cost figures are estimates of what drives Search compute (data read, search time), not a price.
+* A scheduled run starts within about a minute of its time, as the platform runs app schedules on a best-effort basis. Schedules need backend functions.
+* Ask Billy uses Cribl's AI endpoints (`/ai/q/kql` and the `cribl_copilot` agent at `/ai/q/agents/cribl_copilot`, falling back to `search_agent`). These are the routes Cribl's own UI calls; they aren't a published public API, so a Cribl upgrade could change them. The conversation isn't saved, and Billy's answers can be wrong.
+* Query tips that move filters into the first line or swap `contains` for `has` can change which events match (letter case, partial words). Their buttons say so.
+* On Search jobs, the "All Search jobs" view is paged by Cribl, so filtering and sorting apply to the loaded page.
+* Several datasets in one run share one query, so filters apply to all of them. Fields can be kept per dataset, except after a `summarize` or `project` earlier in the query, where the picked fields apply to every dataset.
+* Server-side runs advance at least once a minute. The platform runs app schedules on a best-effort basis, so a busy Leader can delay a tick.
+* Without backend functions, new runs can't start. Runs that older builds started on the browser engine still advance only while a tab has the app open; move them with **Run on Cribl**.
+
+## Troubleshooting
+
+### A run shows "The engine hasn't checked in recently"
+The server-side engine hasn't advanced the run for several minutes. Check that backend functions are enabled and the app's schedule is listed under App Settings > Schedules. The run picks up where it left off when the engine is back.
+
+### Chunks fail with a permission error
+The server-side engine uses only the app's approved policies, not your role. The chunk's error names the missing grant. Ask an admin to approve the app's policies (App Settings > Permissions), then choose **Retry unfinished**. Runs started by older builds may say "Moved to the browser for your permissions"; once the policies are approved, choose **Run on Cribl** on the run page.
+
+### Chunks show Stopped on a server-side run
+Only a Stop command marks chunks Stopped. Check the run's Activity tab for "Stopped by …". Older builds could apply a Stop that was sent just as a run finished when the run was later retried. Now a stop sent before the run was last started is ignored and logged.
+
+### Export chunks show 0 events
+In older builds the count for export runs came from the job's send metrics, which are 0 for `export`. The app now adds up the `eventsOut` statistics each worker reports. Open the chunk's search job to see those statistics.
+
+### Search jobs don't show in Cribl Search History
+Runs search as the app, not as you, so their jobs are owned by the app. Cribl Search History opens on **My History**, which only shows jobs you own. Switch it to **All History** (or use **Open All History in Cribl Search** on the app's Search jobs page). Searches you start yourself in the app (a dataset's Search tab, a run's Results tab, the job viewer, Test on the first chunk) run as you and show under My History. The job viewer shows each job's owner.
+
+In History, a run's jobs show the app ID (`search-splitter`) as the user and `unknown` as the display name. Cribl takes both from the token that starts the job; the server-side engine's token belongs to the app and has no display name, and Cribl ignores any owner sent in the job request. The app can't change that label. In All History, look for user `search-splitter`, or use the app's Search jobs page, which shows them as **This app (server-side)**.
+
+### Upgrading from search-chunker-2
+The app ID is `search-splitter` (older builds were `search-chunker-2`). Cribl treats a new ID as a different app, so it installs next to the old one: approve its policies again, and runs and settings saved by `search-chunker-2` don't carry over. Let the old app's runs finish, then uninstall it. Lake caches the old app made keep the `SearchChunker2_Cache_` prefix and still show as caches in the new app.
+
+### Open in Cribl Search
+Cribl's own pages refuse to be shown inside another page (`X-Frame-Options: DENY`), so they can't open inside the app. Inside the app, jobs open in the job viewer, which has the results, columns, events, fields, rerun and `$vt_results`. **Open in Cribl Search** opens the job's page (`/search/<job id>`) in a new browser tab. Older builds linked to a path relative to the app, which did not load.
+
+### A Lake dataset can't be deleted in Cribl Search
+Cribl Search's Datasets page never deletes Lake datasets and labels them "system", because they belong to Cribl Lake. Delete them in Cribl Lake, or with Delete dataset in this app, which calls the Lake API. Type the dataset name or `DELETE` to confirm. Cribl refuses while a Stream destination still writes to the dataset.
+
+### Chunks stay Throttled
+Cribl Search is limiting new searches. Lower **Chunks at a time**.
+
+## Development
+
+### Prerequisites
+
+* A current Node.js LTS release and npm.
+* For `npm run test:live`, a Cribl.Cloud workspace and an API client (see Testing).
+
+### Repository layout
+
+```text
+config/       App Platform config: policies.yml (API grants), proxies.yml, backend.yml, schedules.yml
+backend/      Server-side engine endpoint (engine.ts) and its limits (env.ts)
+shared/       TypeScript shared by the UI, the backend and the tests
+  types.ts      Run, chunk and settings shapes
+  chunking.ts   Window planning, launch order, auto-split
+  suggest.ts    Recommended chunk sizing, sampling and chunk options
+  limits.ts     Which deliveries the row limit cuts off
+  optimize.ts   Query tips from syntax and the size scan
+  billy.ts      Billy (Cribl AI Copilot) requests, briefing and reply parsing
+  schedules.ts  Schedule model, windows and validation
+  cost.ts       Cost preview and approval thresholds
+  secrets.ts    Secret and personal data checks on what runs add to events
+  audit.ts      Usage Group change log and undo
+  report.ts     Run report (Markdown) and per-chunk queries
+  objects.ts    .show objects sizing for object-store datasets
+  scheduler.ts  Starts due schedules (called by every engine tick)
+  query.ts      KQL builders (export, send, tee, tags)
+  api.ts        Cribl REST client (fetch-injected, so it runs in the browser, the backend and tests)
+  store.ts      KV layout: runs, active markers, commands, leases, tracked jobs, schedules, per-user preferences
+  engine.ts     The run state machine (stepRun, applyCommand), safe to run twice
+  driver.ts     One engine pass over a run
+  datasets.ts   Delete rules and Lake name conflicts
+src/          React UI built with the Capra design system
+  pages/        Runs, New run, Run detail, Schedules, Datasets, Search jobs, Cache datasets, Settings, Help
+  components/   Job viewer, timeline, Tour, HelpTip and other shared pieces
+  lib/          API clients, app state, background searches, Cribl links
+tests/        Vitest suites, an in-memory Cribl (fakeCribl.ts), real Cribl responses (fixtures/), live tests (live/)
+scripts/      check-auth-mode.mjs (keeps the app's auth mode at legacy)
+```
+
+`AGENTS.md` holds the design rules and platform notes for contributors (and coding agents): how the engine stays safe when a step runs twice, which delivery modes may be relaunched, ownership of search jobs, and the App Platform conventions.
+
+### Commands
+
+```bash
+npm install
+npm run dev        # live preview against the dev server
+npm run typecheck  # TypeScript for the UI, shared code and backend
+npm test           # unit and engine tests against an in-memory Cribl, plus real Cribl responses in tests/fixtures
+npm run test:live  # end-to-end against a real workspace (see Testing)
+npm run build      # typecheck, Vite build, and bundle the backend endpoint into backend-build/
+npm run package    # build and pack build/search-splitter-<version>.tgz (bumps the patch version)
+```
+
+`npm run package -- --minor`, `-- --major` or `-- --version X.Y.Z` choose a different version.
+
+### Testing
+
+* `npm test` runs every suite in `tests/`. The engine tests drive real runs against `tests/fakeCribl.ts`, and `tests/fixtures` holds responses captured from a real Cribl workspace so the app is checked against Cribl's actual behaviour, not only the fake.
+* `npm run test:live` drives the real engine against a Cribl.Cloud workspace: a Search only run of four 1-hour chunks, then checks event counts, that the jobs are in Search history, the job viewer's results pages, `$vt_results`, and a read-only rerun, and deletes the jobs it created. It only reads data. Set `CRIBL_CLIENT_ID`, `CRIBL_CLIENT_SECRET`, `CRIBL_ORG`, and optionally `CRIBL_WORKSPACE` (default `main`) and `LIVE_DATASET` (default `cribl_search_sample`).
+* Before a release, also open the built app (`npm run build`, then `npx vite preview`) and check the pages you changed in both light and dark mode.
+
+### Conventions
+
+* UI uses Capra components, and CSS uses design tokens through `token()`, never raw CSS variables, so light and dark mode both work.
+* All persistence goes to the app's KV store. The app never uses browser storage.
+* Every Cribl API path the app or the backend calls is declared in `config/policies.yml`.
+* Deletes and overwrites always need a confirmation that names what is affected, and never run on their own.
+* The app keeps `cribl.appAuthMode: "legacy"` in `package.json`; `npm run build` and `npm test` fail otherwise.
+
+### Releasing
+
+1. `npm test` and `npm run build` pass.
+2. `npm run package`, which bumps the patch version in `package.json` (1.0.0 to 1.0.1) and writes `build/search-splitter-<version>.tgz`. Use `-- --minor`, `-- --major` or `-- --version X.Y.Z` for a different version.
+3. Update **Version** under App Metadata below to match.
+4. Import the `.tgz` into Cribl (**Apps > Add App > Import from file**) and approve any new permissions.
+
+## App Metadata
+
+| Field | Value |
+|---|---|
+| App Name | Search Splitter |
+| App ID | search-splitter |
+| Version | 1.0.2 |
+| Author | David Maislin |
+| Support Model | community-built |
+| Support Label | Community Built |
+| Product Tags | search, stream, lake |
+| Category | Search |
+| Audience | analyst, platform-owner |
+| Availability | preview |
+| Requires External Access | no |
+| README Schema Version | 1.0 |
