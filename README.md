@@ -2,13 +2,23 @@
 
 Run one long Cribl Search query as many smaller time-chunked searches. Runs execute on Cribl, so they keep going after you close the browser.
 
+## Install
+
+Install the latest release straight from its URL: in Cribl, go to **Apps > Add App > Import from URL** and paste
+
+```
+https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.2.2/search-splitter-1.2.2.tgz
+```
+
+Or download the `.tgz` from [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) and use **Apps > Add App > Import from file**. To update, open the three-dot menu on Search Splitter, choose **Upgrade** and give it the newer release's URL or file. Runs, schedules and settings are kept.
+
 ## Summary
 
 Search Splitter is a Cribl app for pulling back more data than a single search may return. It splits a time range into back-to-back windows and runs your KQL query once per window, several at a time. It tracks every chunk, retries failures, splits chunks that hit the row limit, and delivers results to Cribl Stream directly, through a Cribl Lake cache, or into a Lake or Lakehouse dataset you keep. A server-side engine drives each run, so closing the tab, switching tabs or logging out does not stop it.
 
 ## Quick Start
 
-1. Import the package through **Apps > Add App > Import from file**, approve its permissions, and share it with its users.
+1. Install the package (see [Install](#install)), approve its permissions, and share it with its users.
 2. Open the app. The first time, **Welcome** explains what the app does and why, with a diagram of the flow. Choose **Take the one-minute tour** there for a page-by-page walkthrough.
 3. Choose **New run**, pick a dataset, write the query and set the time range (it starts as the last 24 whole hours, on the hour; change either end as you like). **Recommended chunks** sizes the chunks for you.
 4. Choose where the events go, then **Start run**. Follow the run on its page, or close the browser and come back later.
@@ -412,7 +422,7 @@ npm run package    # build and pack build/search-splitter-<version>.tgz (bumps t
 |---|---|
 | App Name | Search Splitter |
 | App ID | search-splitter |
-| Version | 1.2.1 |
+| Version | 1.2.2 |
 | Author | David Maislin & Kevin Morris |
 | Support Model | community-built |
 | Support Label | Community Built |
