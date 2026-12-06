@@ -507,10 +507,12 @@ export class CriblApi {
   /** Commits only the given files in the group (effective config). Returns the commit id, or
    * undefined when there was nothing to commit. */
   async commitFiles(group: string, files: string[], message: string): Promise<string | undefined> {
-    const res = await this.call(this.gp(group, '/version/commit'), {
+    // Leader-level commit with the group named in the body (as Cribl's own Terraform provider does):
+    // Cribl refuses `effective` without `group` ('"effective" param must be used with "group"').
+    const res = await this.call('/version/commit', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ message, effective: true, files }),
+      body: JSON.stringify({ message, group, effective: true, files }),
     });
     if (!res.ok) return toError(res);
     const c = (await res.json())?.items?.[0]?.commit;
@@ -525,7 +527,11 @@ export class CriblApi {
     if (res.ok) return;
     if (res.status !== 404 && res.status !== 405) return toError(res);
     const old = await this.call(path, { method: 'PATCH', ...init });
-    if (!old.ok) return toError(old);
+    if (old.ok) return;
+    if (old.status !== 404 && old.status !== 405) return toError(old);
+    // Older Leaders: the original deploy path.
+    const legacy = await this.call(`/master/groups/${encodeURIComponent(group)}/deploy`, { method: 'PATCH', ...init });
+    if (!legacy.ok) return toError(legacy);
   }
 
   /** The config version a group runs. */

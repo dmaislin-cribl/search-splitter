@@ -78,6 +78,18 @@ export function newStreamGroup(): FakeStreamGroup {
 }
 
 export class FakeCribl {
+
+  /** A commit in one Stream group: only the named files that are pending (all pending if none named). */
+  private commitIn(g: FakeStreamGroup, b: { files?: string[]; message?: string; effective?: boolean }): Response {
+    const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200, headers: { 'content-type': 'application/json' } });
+    const files: string[] = b.files ?? [...g.pending];
+    const touched = files.filter((f) => g.pending.has(f));
+    if (!touched.length) return json({ count: 1, items: [{ commit: '', files: {} }] });
+    touched.forEach((f) => g.pending.delete(f));
+    const commit = `${(++g.commitSeq).toString(16).padStart(7, '0')}${'a'.repeat(33)}`;
+    g.commits.push({ commit, files: touched, message: b.message ?? '', effective: b.effective });
+    return json({ count: 1, items: [{ commit, files: { modified: touched } }] });
+  }
   jobs = new Map<string, FakeJob>();
   kv = new Map<string, string>();
   datasets = new Map<string, { id: string; rows: Map<string, number> }>();
@@ -345,21 +357,26 @@ export class FakeCribl {
       if (pm && method === 'GET') return g.pipelines.has(decodeURIComponent(pm[1])) ? json({ count: 1, items: [{ id: decodeURIComponent(pm[1]) }] }) : json({ message: 'not found' }, 404);
       if (rest === '/routes/default' && method === 'GET') return json({ count: 1, items: [structuredClone(g.routes)] });
       if (rest === '/routes/default' && method === 'PATCH') {
-        g.routes = JSON.parse(body ?? '{}');
-        g.pending.add(`${dir}/routes.yml`);
+        const next = JSON.parse(body ?? '{}');
+        // Like git: saving an identical table leaves nothing to commit.
+        if (JSON.stringify(next) !== JSON.stringify(g.routes)) g.pending.add(`${dir}/routes.yml`);
+        g.routes = next;
         return json({ count: 1, items: [g.routes] });
       }
       if (rest === '/version/status' && method === 'GET') return json({ count: 1, items: [{ modified: [...g.pending], created: [], deleted: [], not_added: [], conflicted: [], renamed: [], staged: [], files: [] }] });
       if (rest === '/version/commit' && method === 'POST') {
         const b = JSON.parse(body ?? '{}');
-        const files: string[] = b.files ?? [...g.pending];
-        const touched = files.filter((f) => g.pending.has(f));
-        if (!touched.length) return json({ count: 1, items: [{ commit: '', files: {} }] });
-        touched.forEach((f) => g.pending.delete(f));
-        const commit = `${(++g.commitSeq).toString(16).padStart(7, '0')}${'a'.repeat(33)}`;
-        g.commits.push({ commit, files: touched, message: b.message, effective: b.effective });
-        return json({ count: 1, items: [{ commit, files: { modified: touched } }] });
+        // Like Cribl: effective commits need the group named in the body.
+        if (b.effective && !b.group) return json({ status: 'error', message: '"effective" param must be used with "group"' }, 400);
+        return this.commitIn(g, b);
       }
+    }
+    if (path === '/version/commit' && method === 'POST') {
+      const b = JSON.parse(body ?? '{}');
+      if (b.effective && !b.group) return json({ status: 'error', message: '"effective" param must be used with "group"' }, 400);
+      const g = this.stream.get(String(b.group));
+      if (!g) return json({ message: 'no such group' }, 404);
+      return this.commitIn(g, b);
     }
     const dg = path.match(/^\/products\/stream\/groups\/([^/]+)\/(deploy|configVersion)$/);
     if (dg) {

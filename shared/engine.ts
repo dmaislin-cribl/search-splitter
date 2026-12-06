@@ -1281,6 +1281,7 @@ function routingWait(run: Run, s: StreamSetup, now: number, e: unknown, what: st
   s.errorSince ??= now;
   if (now - s.errorSince > CREATE_RETRY_MS) return false;
   const tries = (s.retries = (s.retries ?? 0) + 1);
+  s.error = `Trying again (attempt ${tries + 1}): could not ${what} yet: ${errMessage(e)}`;
   s.retryAt = now + backoffMs(tries, 5_000, 120_000) + (e instanceof ApiError && e.retryAfterMs ? Math.min(e.retryAfterMs, 120_000) : 0);
   if (tries === 1) log(run, now, 'warn', `Could not ${what} in Worker Group ${s.group} yet (${errMessage(e)}). Trying again for up to ${CREATE_RETRY_MS / 60_000} minutes.`);
   return true;
@@ -1329,6 +1330,7 @@ export async function setupStreamRouting(run: Run, deps: EngineDeps): Promise<bo
             const pending = pendingConflicts(await deps.api.versionStatus(s.group), files);
             if (!pending.length) {
               s.state = 'ready';
+              delete s.error;
               s.reused = true;
               routingRetryDone(s);
               log(run, now, 'info', `Using the reusable Route ${s.routeId} already in Worker Group ${s.group} (${s.routerId ? `Output Router ${s.routerId} to ${s.outputs.join(', ')}` : `to ${s.outputs[0]}`}). Nothing changed in Stream and nothing was deployed.`);
@@ -1359,13 +1361,15 @@ export async function setupStreamRouting(run: Run, deps: EngineDeps): Promise<bo
         if (s.routerId) await deps.api.putStreamOutput(s.group, buildRouter(s));
         const table = await deps.api.routesTable(s.group);
         await deps.api.saveRoutesTable(s.group, withRoute(table, buildRoute(s, run.config.name)));
-        const commit = await deps.api.commitFiles(s.group, files, s.shared ? `Search Splitter: reusable route to ${s.outputs.join(', ')} (run ${run.id})` : `Search Splitter: route for run ${run.config.name} (${run.id})`);
+        const commit = await commitIfPending(deps, s.group, files, s.shared ? `Search Splitter: reusable route to ${s.outputs.join(', ')} (run ${run.id})` : `Search Splitter: route for run ${run.config.name} (${run.id})`);
         s.commit = commit ?? s.commit;
         if (s.commit) await deps.api.deployGroup(s.group, s.commit);
         s.deployedAt = deps.now();
         log(run, s.deployedAt, 'info', `${s.shared ? 'Added the reusable' : 'Added'} Route ${s.routeId} in Worker Group ${s.group} (passthru ${s.routerId ? `through Output Router ${s.routerId} to ${s.outputs.join(', ')}` : `to ${s.outputs[0]}`})${s.commit ? `, committed ${s.commit.slice(0, 7)} and deployed` : ''}.`);
         if (!s.commit) {
+          log(run, deps.now(), 'warn', `Worker Group ${s.group} had nothing left to commit for the Route (it was already committed, perhaps by hand). The app did not deploy; if that commit isn't deployed yet, deploy ${s.group} in Stream.`);
           s.state = 'ready';
+          delete s.error;
           routingRetryDone(s);
           continue;
         }
@@ -1373,10 +1377,12 @@ export async function setupStreamRouting(run: Run, deps: EngineDeps): Promise<bo
       const live = await deps.api.groupConfigVersion(s.group);
       if (sameVersion(live, s.commit)) {
         s.state = 'ready';
+        delete s.error;
         routingRetryDone(s);
         log(run, deps.now(), 'info', `Worker Group ${s.group} is running the new Route.`);
       } else if (deps.now() - s.deployedAt! > DEPLOY_WAIT_MS) {
         s.state = 'ready';
+        delete s.error;
         routingRetryDone(s);
         log(run, deps.now(), 'warn', `Worker Group ${s.group} has not reported version ${s.commit!.slice(0, 7)} after ${DEPLOY_WAIT_MS / 60_000} minutes (it reports ${live ?? 'nothing'}). Starting anyway; events that arrive before its Workers update follow the group's other Routes.`);
       }
@@ -1393,6 +1399,14 @@ export async function setupStreamRouting(run: Run, deps: EngineDeps): Promise<bo
 }
 
 class SetupRefused extends Error {}
+
+/** Commits the files only if any of them has changes; undefined when there is nothing to commit
+ * (for example, someone already committed the Route by hand). Unknown status: commit anyway. */
+async function commitIfPending(deps: EngineDeps, group: string, files: string[], message: string): Promise<string | undefined> {
+  const status = await deps.api.versionStatus(group);
+  if (status && !pendingConflicts(status, files).length) return undefined;
+  return deps.api.commitFiles(group, files, message);
+}
 
 /**
  * When the run has ended: removes or disables each Route it added (and deletes its Output Router
@@ -1428,7 +1442,7 @@ export async function cleanupStreamRouting(run: Run, deps: EngineDeps): Promise<
       if (conflicts.length && present) throw new SetupRefused(`Worker Group ${s.group} has uncommitted changes in ${conflicts.map((f) => f.split('/').pop()).join(', ')}, so the app did not commit its cleanup (it would publish those changes too). Commit or undo them in Stream, then choose Clean up now.`);
       if (present) await deps.api.saveRoutesTable(s.group, withoutRoute(table, s.routeId, mode));
       if (s.routerId && mode === 'remove') await deps.api.deleteStreamOutput(s.group, s.routerId);
-      const commit = await deps.api.commitFiles(s.group, files, `Search Splitter: ${mode === 'remove' ? 'remove' : 'disable'} route for run ${run.config.name} (${run.id})`);
+      const commit = await commitIfPending(deps, s.group, files, `Search Splitter: ${mode === 'remove' ? 'remove' : 'disable'} route for run ${run.config.name} (${run.id})`);
       if (commit) {
         await deps.api.deployGroup(s.group, commit);
         s.cleanupCommit = commit;

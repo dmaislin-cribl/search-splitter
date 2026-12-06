@@ -4,35 +4,54 @@ Run one long Cribl Search query as many smaller time-chunked searches. Runs exec
 
 ## Install
 
-Use either option. Both install the same app, and upgrading keeps runs, schedules and settings.
+There are three ways to install. All three give you the same app, and upgrading keeps your runs, schedules and settings. Each way starts in Cribl at **Apps > Add App**.
 
-### Option 1: Import from URL (a specific release)
+| Option | Best when | What you give Cribl |
+|---|---|---|
+| 1. Import from URL | Cribl can reach GitHub, and you want a specific version | The release's `.tgz` link |
+| 2. Import from Git | Cribl can reach GitHub, and you want to upgrade from one fixed address | The repository and the `app` branch |
+| 3. Import from file | Cribl can't reach GitHub, or you want to check the file first | A `.tgz` you downloaded |
 
-In Cribl, go to **Apps > Add App > Import from URL** and paste:
+### Option 1: Import from URL
+
+Choose **Import from URL** and paste:
 
 ```
-https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.1/search-splitter-1.3.1.tgz
+https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.2/search-splitter-1.3.2.tgz
 ```
 
-That link is for version 1.3.1. Each release on [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) has its own link. You can also download the `.tgz` there and use **Apps > Add App > Import from file**.
+That link installs version 1.3.2. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
 
-### Option 2: Import from Git (always the latest)
+### Option 2: Import from Git
 
-In Cribl, go to **Apps > Add App > Import from Git** and enter:
+Choose **Import from Git** and enter:
 
 | Field | Value |
 |---|---|
 | Repository URL | `https://github.com/dmaislin-cribl/search-splitter.git` |
 | Branch | `app` |
 
-The `app` branch holds the packaged app, and it is updated with every release. Don't use `main`: it holds the source code, which Cribl can't install.
+The `app` branch holds the packaged app and is updated with every release, so it always has the latest version. Don't use `main`: it holds the source code, which Cribl can't install.
+
+### Option 3: Download the release and import from file
+
+1. Open the [latest release](https://github.com/dmaislin-cribl/search-splitter/releases/latest).
+2. Under **Assets**, download `search-splitter-1.3.2.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
+3. In Cribl, choose **Import from file** and select the downloaded `.tgz`.
+
+### After installing
+
+Review the permissions the app asks for, its backend endpoint and its schedule, then approve them. Then share the app with the people who should use it.
 
 ### Upgrading
 
-Open the three-dot menu on Search Splitter and choose **Upgrade**:
+Open the three-dot menu on Search Splitter and choose **Upgrade**. Use the same option you installed with:
 
-* If you installed from a URL or file, give it the newer release's URL or `.tgz`.
-* If you installed from Git, upgrade from the same repository and `app` branch.
+* **Import from URL:** give it the newer release's link.
+* **Import from Git:** upgrade from the same repository and `app` branch.
+* **Import from file:** download the newer release's `.tgz` and select it.
+
+A new version can ask for new permissions; approve them when asked.
 
 ## Summary
 
@@ -129,7 +148,7 @@ Search Splitter is a Cribl app for pulling back more data than a single search m
 
 ## Installation
 
-Import the packaged `.tgz` through **Apps > Add App > Import from file**. Review the declared permissions, the backend endpoint and the schedule, then share the app with the users who should run it.
+See [Install](#install) at the top of this page: Import from URL, Import from Git (`app` branch), or download the release and Import from file. Review the declared permissions, the backend endpoint and the schedule, then share the app with the users who should run it.
 
 ## Configuration
 
@@ -447,7 +466,7 @@ npm run package    # build and pack build/search-splitter-<version>.tgz (bumps t
 |---|---|
 | App Name | Search Splitter |
 | App ID | search-splitter |
-| Version | 1.3.1 |
+| Version | 1.3.2 |
 | Author | David Maislin & Kevin Morris |
 | Support Model | community-built |
 | Support Label | Community Built |

@@ -135,6 +135,27 @@ describe('stream routing: engine', () => {
     expect(needsEngine(done)).toBe(false);
   });
 
+  it('commits through the Leader with the group named (Cribl refuses effective commits without it)', async () => {
+    const t = setup(direct(routing()));
+    await t.store.saveRun(t.run);
+    const r = await t.drive();
+    expect(r!.streamSetup![0].state).toBe('ready');
+    expect(t.cribl.calls).toContain('POST /version/commit');
+    expect(t.cribl.calls.some((c) => c.startsWith('POST /m/default/version/commit'))).toBe(false);
+    expect(t.g.commits[0]).toMatchObject({ effective: true, files: ['groups/default/local/cribl/routes.yml'] });
+  });
+
+  it('a Route someone already committed by hand: no empty commit, no deploy, and the run starts', async () => {
+    const t = setup(direct(routing()));
+    t.g.routes = withRoute(t.g.routes, buildRoute(t.run.streamSetup![0], t.run.config.name));
+    await t.store.saveRun(t.run);
+    const r = await t.drive();
+    expect(r!.streamSetup![0]).toMatchObject({ state: 'ready' });
+    expect(t.g.commits).toHaveLength(0);
+    expect(t.g.deploys).toHaveLength(0);
+    expect(r!.log.some((l) => /nothing left to commit/.test(l.message))).toBe(true);
+  });
+
   it('waits for the group to run the new version before chunks start', async () => {
     const t = setup(direct(routing()));
     t.g.deployLag = 2;
@@ -194,8 +215,10 @@ describe('stream routing: engine', () => {
     let r = await t.drive();
     expect(r!.streamSetup![0].state).toBe('pending');
     expect(r!.log.some((l) => /Trying again/.test(l.message))).toBe(true);
+    expect(r!.streamSetup![0].error).toMatch(/^Trying again \(attempt 2\)/);
     r = await t.until((x) => x.streamSetup![0].state === 'ready', 30_000, 20);
     expect(t.g.routes.routes.filter((x) => x.id === 'search_splitter_r1_send')).toHaveLength(1);
+    expect(r.streamSetup![0].error).toBeUndefined();
   });
 
   it('cleanup can disable or keep instead of removing', async () => {

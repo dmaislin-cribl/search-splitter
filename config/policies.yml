@@ -84,10 +84,17 @@ policies:
     actions: ['GET', 'PATCH']
   - object: '/m/*/version/status'
     actions: ['GET']
+  # Commits go to the Leader with the group named in the body ({message, group, effective, files});
+  # Cribl refuses an effective commit without a group. The group-scoped path is kept for older Leaders.
+  - object: '/version/commit'
+    actions: ['POST']
   - object: '/m/*/version/commit'
     actions: ['POST']
   - object: '/products/stream/groups/*/deploy'
     actions: ['POST', 'PATCH']
+  # Older Leaders' deploy path, used only when the one above is missing (404/405).
+  - object: '/master/groups/*/deploy'
+    actions: ['PATCH']
   - object: '/products/stream/groups/*/configVersion'
     actions: ['GET']
 
