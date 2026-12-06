@@ -9,7 +9,7 @@ There are three ways to install. All three give you the same app, and upgrading 
 | Option | Best when | What you give Cribl |
 |---|---|---|
 | 1. Import from URL | Cribl can reach GitHub, and you want a specific version | The release's `.tgz` link |
-| 2. Import from Git | Cribl can reach GitHub, and you want to upgrade from one fixed address | The repository and the `app` branch |
+| 2. Import from Git | Cribl can reach GitHub, and you want to upgrade from one fixed address | The `search-splitter-app` repository URL |
 | 3. Import from file | Cribl can't reach GitHub, or you want to check the file first | A `.tgz` you downloaded |
 
 ### Option 1: Import from URL
@@ -24,14 +24,13 @@ That link installs version 1.3.2. Every release on the [Releases](https://github
 
 ### Option 2: Import from Git
 
-Choose **Import from Git** and enter:
+Choose **Import from Git** and paste:
 
-| Field | Value |
-|---|---|
-| Repository URL | `https://github.com/dmaislin-cribl/search-splitter.git` |
-| Branch | `app` |
+```
+https://github.com/dmaislin-cribl/search-splitter-app
+```
 
-The `app` branch holds the packaged app and is updated with every release, so it always has the latest version. Don't use `main`: it holds the source code, which Cribl can't install.
+Leave the branch or tag empty. [search-splitter-app](https://github.com/dmaislin-cribl/search-splitter-app) holds only the packaged app and is updated with every release, so it always has the latest version. Don't use this repository, `search-splitter`: it holds the source code, which Cribl can't install ("App is missing static/index.html").
 
 ### Option 3: Download the release and import from file
 
@@ -48,7 +47,7 @@ Review the permissions the app asks for, its backend endpoint and its schedule, 
 Open the three-dot menu on Search Splitter and choose **Upgrade**. Use the same option you installed with:
 
 * **Import from URL:** give it the newer release's link.
-* **Import from Git:** upgrade from the same repository and `app` branch.
+* **Import from Git:** upgrade from the same `search-splitter-app` URL.
 * **Import from file:** download the newer release's `.tgz` and select it.
 
 A new version can ask for new permissions; approve them when asked.
@@ -148,7 +147,7 @@ Search Splitter is a Cribl app for pulling back more data than a single search m
 
 ## Installation
 
-See [Install](#install) at the top of this page: Import from URL, Import from Git (`app` branch), or download the release and Import from file. Review the declared permissions, the backend endpoint and the schedule, then share the app with the users who should run it.
+See [Install](#install) at the top of this page: Import from URL, Import from Git (`search-splitter-app`), or download the release and Import from file. Review the declared permissions, the backend endpoint and the schedule, then share the app with the users who should run it.
 
 ## Configuration
 
