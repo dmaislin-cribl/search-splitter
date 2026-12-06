@@ -22,7 +22,7 @@ Search Splitter is a Cribl app for pulling back more data than a single search m
 
 ## What This App Does
 
-Teams want to search a year or more of data, often petabytes spread across federated sources, and send the results wherever they choose. A single search that size runs for hours and can time out before it returns. Search Splitter splits it into many small searches (a year becomes 365 one-day searches), runs them on Cribl, and delivers every result to Cribl Stream, a Cribl Lake dataset or a Lakehouse dataset. Chunks are sized by time window or by expected results, run in parallel or on a schedule, retry on failure, and are counted; a Lake cache can check the totals against the source and then deliver to up to five destinations. A Cribl notification target is told when the run ends.
+**Search any amount of data, over any time range, and deliver all of it.** Backfilling a new tool, migrating to Cribl Lake, answering an audit or rebuilding a SIEM after an outage can mean searching months or years of data, often terabytes or petabytes spread across Lake, Lakehouse, S3 and other federated sources. One search that big runs for hours, hits row limits and can time out before it returns. Search Splitter turns it into many small searches that each finish quickly. You choose how to split it: by time window (minutes, hours, days or weeks) or by how many results each search should return, or let it measure the data and recommend a size. It runs them in parallel on Cribl, now or on a schedule, retries and re-splits what fails, checks every count, and delivers the results to Cribl Stream, Cribl Lake, Lakehouse or up to five destinations at once. A Cribl notification target is told when the run ends.
 
 * Primary purpose: Run a KQL search over a long time range as many smaller searches, so each stays under a data source's row limit, and deliver the results reliably.
 * Key capabilities:
@@ -408,8 +408,8 @@ npm run package    # build and pack build/search-splitter-<version>.tgz (bumps t
 |---|---|
 | App Name | Search Splitter |
 | App ID | search-splitter |
-| Version | 1.0.5 |
-| Author | David Maislin |
+| Version | 1.0.7 |
+| Author | David Maislin & Kevin Morris |
 | Support Model | community-built |
 | Support Label | Community Built |
 | Product Tags | search, stream, lake |

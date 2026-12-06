@@ -197,6 +197,11 @@ export function showWelcomeOnStart(prefs: UserPrefs, path: string): boolean {
   return path === '/' && (!prefs.welcomeSeen || !!prefs.welcomeAtStart);
 }
 
+/** The start-up redirect: only if the welcome page is due and the user is still where the app opened. */
+export function welcomeRedirect(prefs: UserPrefs, startPath: string, currentPath: string): boolean {
+  return showWelcomeOnStart(prefs, startPath) && currentPath === startPath;
+}
+
 export class RunStore {
   readonly kv: KvStore;
   constructor(kv: KvStore) {

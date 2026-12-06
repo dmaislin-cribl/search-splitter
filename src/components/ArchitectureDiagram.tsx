@@ -74,7 +74,7 @@ export default function ArchitectureDiagram() {
         <Pill x={32} y={166} w={144} label="Lakehouse" />
         <Pill x={32} y={206} w={144} label="S3 and federated" />
         <Pill x={32} y={246} w={144} label="Any Search dataset" />
-        <text className="arch-small arch-subtle" x={32} y={296}>e.g. a full year, petabytes</text>
+        <text className="arch-small arch-subtle" x={32} y={296}>any range, up to petabytes</text>
 
         {/* 2. Planner */}
         <rect className="arch-box arch-box-accent" x={236} y={60} width={176} height={250} rx={12} />
@@ -82,7 +82,7 @@ export default function ArchitectureDiagram() {
         <text className="arch-small arch-subtle" x={252} y={110}>splits one search into</text>
         <text className="arch-small arch-subtle" x={252} y={126}>many small ones</text>
         {cells}
-        <text className="arch-small" x={252} y={250}>1 year → 365 daily chunks</text>
+        <text className="arch-small" x={252} y={250}>Any range, any size</text>
         <text className="arch-small arch-subtle" x={252} y={268}>by time window, or by</text>
         <text className="arch-small arch-subtle" x={252} y={284}>expected results per chunk</text>
 

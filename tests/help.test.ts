@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { FakeCribl } from './fakeCribl.ts';
-import { KvStore, RunStore, showWelcomeOnStart } from '../shared/store.ts';
+import { KvStore, RunStore, showWelcomeOnStart, welcomeRedirect } from '../shared/store.ts';
 
 describe('per-user preferences', () => {
   it('keeps the tour choice per user in the KV store', async () => {
@@ -48,10 +48,18 @@ describe('welcome page on start-up', () => {
     expect(showWelcomeOnStart({}, '/runs/r1')).toBe(false);
   });
 
+  it('redirects only if the user is still where the app opened', () => {
+    expect(welcomeRedirect({}, '/', '/')).toBe(true);
+    // They already moved on (for example chose New run) before the preference arrived.
+    expect(welcomeRedirect({}, '/', '/runs/new')).toBe(false);
+    expect(welcomeRedirect({ welcomeSeen: true }, '/', '/')).toBe(false);
+  });
+
   it('the welcome copy covers the problem, the split, delivery, checks and notifications', async () => {
     const { WELCOME_LEAD, WELCOME_STEPS, WELCOME_WHY } = await import('../src/lib/welcome.ts');
     expect(WELCOME_LEAD).toMatch(/time out/);
-    expect(WELCOME_LEAD).toMatch(/365 one-day searches/);
+    expect(WELCOME_LEAD).toMatch(/by time window \(minutes, hours, days or weeks\)/);
+    expect(WELCOME_LEAD).toMatch(/up to five destinations/);
     expect(WELCOME_STEPS).toHaveLength(5);
     const all = [WELCOME_LEAD, ...WELCOME_WHY.map((w) => w.body), ...WELCOME_STEPS.map((s) => s.body)].join(' ');
     for (const w of ['Stream', 'Lake', 'Lakehouse', 'schedule', 'retried', 'notification', 'five destinations', 'Several datasets']) expect(all).toContain(w);

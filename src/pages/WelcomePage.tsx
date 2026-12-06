@@ -5,37 +5,43 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import ArchitectureDiagram from '../components/ArchitectureDiagram';
 import { useTour } from '../components/Tour';
 import { store } from '../lib/clients';
-import { WELCOME_LEAD, WELCOME_STEPS, WELCOME_WHY } from '../lib/welcome';
+import { WELCOME_LEAD, WELCOME_STEPS, WELCOME_TITLE, WELCOME_WHY } from '../lib/welcome';
 import { currentUserKey } from '../lib/env';
-import { showWelcomeOnStart, type UserPrefs } from '../../shared/store';
+import { welcomeRedirect, type UserPrefs } from '../../shared/store';
 
+/** The user's preferences. Throws if they can't be read, so nothing overwrites prefs it never saw. */
 async function readPrefs(): Promise<{ user: string; prefs: UserPrefs }> {
   const user = await currentUserKey();
-  return { user, prefs: await store.userPrefs(user).catch(() => ({})) };
+  return { user, prefs: await store.userPrefs(user) };
 }
+
+/** One decision per app load: later navigations (and React Router's changing navigate) never redirect. */
+let decided = false;
 
 /**
  * Opens the welcome page the first time a user starts the app, and on every start after that if they
  * ticked "Show this page when the app starts". Saved per Cribl user in the KV store (prefs/<user>),
- * never in the browser. Only redirects from the Runs page, so links into a run or a page still open.
+ * never in the browser. Decided once per app load, only from the Runs page, and only if the user is
+ * still there when the preferences arrive, so it never pulls anyone away from where they went.
  */
 export function useWelcomeOnStart() {
   const navigate = useNavigate();
   const { pathname } = useLocation();
-  const first = useRef(pathname);
+  const startPath = useRef(pathname);
+  const current = useRef(pathname);
+  current.current = pathname;
+  const nav = useRef(navigate);
+  nav.current = navigate;
   useEffect(() => {
-    if (first.current !== '/') return;
-    const path = first.current;
-    let live = true;
+    if (decided) return;
+    decided = true;
+    if (startPath.current !== '/') return;
     void readPrefs()
       .then(({ prefs }) => {
-        if (live && showWelcomeOnStart(prefs, path)) navigate('/welcome', { replace: true });
+        if (welcomeRedirect(prefs, startPath.current, current.current)) nav.current('/welcome', { replace: true });
       })
-      .catch(() => undefined);
-    return () => {
-      live = false;
-    };
-  }, [navigate]);
+      .catch(() => undefined); // Can't read the preference: don't interrupt.
+  }, []);
 }
 
 export default function WelcomePage({ onAsk }: { onAsk: () => void }) {
@@ -73,7 +79,7 @@ export default function WelcomePage({ onAsk }: { onAsk: () => void }) {
         <section className="span-12 welcome-hero" aria-labelledby="welcome-title">
           <div className="stack-md">
             <Text variant="body-sm-semibold" color="subtle">SEARCH SPLITTER</Text>
-            <h1 id="welcome-title" className="welcome-title">Search a year of data in one run, without the timeouts.</h1>
+            <h1 id="welcome-title" className="welcome-title">{WELCOME_TITLE}</h1>
             <Text FORCE__className="welcome-lead">{WELCOME_LEAD}</Text>
             <div className="row">
               <ButtonLink href="/runs/new" variant="primary" leadingIcon={Plus}>Start a run</ButtonLink>

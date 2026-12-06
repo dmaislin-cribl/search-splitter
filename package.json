@@ -1,11 +1,11 @@
 {
   "name": "search-splitter",
   "private": true,
-  "version": "1.0.5",
+  "version": "1.0.7",
   "type": "module",
   "displayName": "Search Splitter",
   "description": "Run a long Cribl Search time range as many smaller chunked searches. A server-side engine keeps runs going when the browser is closed.",
-  "author": "David Maislin",
+  "author": "David Maislin & Kevin Morris",
   "scripts": {
     "dev": "vite",
     "build": "node scripts/check-auth-mode.mjs && tsc -b && vite build && apps build",
