@@ -52,7 +52,7 @@ export default function DocsPage() {
           going when you close the browser, and can deliver their events to Stream, a Lake cache, or a Lake or Lakehouse dataset.
         </p>
         <p>
-          New here? <em>Welcome</em> in the menu shows what the app is for, with an interactive example run you can change. <a href="#how-it-flows">How each delivery moves data</a> below has an animated diagram for every delivery. Choose <em>Take the tour</em> above, or <em>Tour</em> in the menu, for a walkthrough of each page. Point at any small <strong>?</strong> in the app
+          New here? <em>Welcome</em> in the menu shows what the app is for, with an interactive example run you can change. <a href="#how-it-flows">How each delivery moves data</a> below has an animated diagram for every delivery; pick its size (S, M, L, Full width) or choose <em>Minimize</em>, and the app remembers it. Choose <em>Take the tour</em> above, or <em>Tour</em> in the menu, for a walkthrough of each page. Point at any small <strong>?</strong> in the app
           to see what that area does.
         </p>
 
@@ -71,6 +71,9 @@ export default function DocsPage() {
           <li><strong>Get help with the query.</strong> Query tips flag slow or risky syntax and fix it in one click, and <em>Ask Billy</em> (Cribl AI Copilot) writes queries from plain English and recommends how to replay or export the data.</li>
           <li><strong>Pause and resume.</strong> Pause a run to stop new chunks starting, and resume it later from where it stopped.</li>
           <li><strong>Run on Cribl.</strong> A server-side engine drives every run once a minute with the app&apos;s approved permissions. Several runs can go at once.</li>
+          <li><strong>Reuse a setup.</strong> <em>Save as template</em> keeps a run&apos;s settings under a name; start new runs from it on the Templates page or in New run.</li>
+          <li><strong>Catch late data.</strong> Recount every chunk some minutes after the run ends and see which windows gained events.</li>
+          <li><strong>See the engine&apos;s health.</strong> The Health page shows when the engine last worked, its API calls and errors by area, and what each waiting run is waiting for.</li>
         </ul>
 
         <h2 id="how-it-flows">How each delivery moves data</h2>
@@ -103,6 +106,32 @@ export default function DocsPage() {
           events moved. <em>Start from a goal</em> lists six common jobs, each opening New run with the delivery chosen. The table
           lists every run with status, progress, delivery, time range and events. Filter by text or status, open a run, use the row
           menu to run it again, or select runs and choose <em>Delete runs</em> (you can also delete their search jobs).
+        </p>
+        <h3 id="page-templates">Templates</h3>
+        <p>
+          Run settings you saved with <em>Save as template</em> (in New run, or on a run&apos;s <em>…</em> menu). <em>Start a run</em> opens New
+          run with every setting filled in and a range of the same length, ending at the last whole hour; change anything before you
+          start. New run also lists your templates under <em>Start from a template</em>. <em>Export</em> gives the templates as JSON
+          (copy or download) and <em>Import</em> takes that JSON in another organization, adding each as a new template. Templates are
+          shared by everyone who uses the app here, and an export includes extra fields and URLs as saved, so check them before sharing.
+        </p>
+        <h3 id="page-health">Health</h3>
+        <p>
+          Whether the server-side engine is working: when it last did work, how many runs are waiting, its Cribl API calls, errors and
+          throttles by area (Search, Stream, Lake, Lakehouse, KV, alerts, AI), its 20 most recent errors, and each waiting run with why:
+          a commit or deploy in Stream, another run changing the same Worker Group, Cribl throttling new searches, a setup error, or a run
+          saved by a newer version of the app (shown, but not driven, until you upgrade). It refreshes every 30 seconds. <em>Alert searches</em>
+          lists the app&apos;s alert saved searches, when each last alerted and when the app deletes it, with <em>Delete</em>.
+        </p>
+        <h3 id="page-logs">Logs</h3>
+        <p>
+          This app&apos;s lines only, and nothing else from Cribl: every search the app started (run chunks, deliveries, count checks
+          and the alert searches) with how it ended, how long it took and how many events it found; each time Cribl sent an alert
+          notification, with the alert rows; the app&apos;s server-side engine; and each run&apos;s own log. Pick a time range, turn on
+          <em>Warnings and errors only</em>, filter by area or text, and choose <em>Details</em> for the full query or message. A run&apos;s
+          … menu opens <em>Logs: searches, errors and alerts</em> for just that run, and Health links to the warnings and errors. Cribl&apos;s
+          lines come from the <code>cribl_internal_logs</code> dataset, searched as you, so you need a role that can read it; they
+          appear about a minute after they happen.
         </p>
         <h3 id="page-schedules">Schedules</h3>
         <p>
@@ -231,8 +260,9 @@ export default function DocsPage() {
 
         <h3 id="cost-approval">Cost preview and approval</h3>
         <p>
-          The Summary shows what the run is expected to take: events, data read, total search time across all chunks, and how long
-          from start to finish. Cribl bills Search by compute, so these are the figures that drive cost. When a run is over the
+          The Summary shows what the run is expected to take: events, data read, the number of searches, total search time across all
+          chunks, an estimate of the bytes sent to Stream (for Direct to Stream and Stream destinations: the data read plus about 64
+          bytes per event and the extra fields, once per Stream copy), and how long from start to finish. Cribl bills Search by compute, so these are the figures that drive cost. When a run is over the
           thresholds in <em>Settings &gt; Approval for big runs</em> (1 TB read or 24 hours of searching by default), Start asks you to
           approve it by typing the run name. The run records who approved it, when and why, in its Activity and its report.
         </p>
@@ -254,6 +284,16 @@ export default function DocsPage() {
           Source column and a <em>Differs from source</em> filter, and the Validation tab says how many events are missing or
           extra. A Lake run is checked before you deliver, and a mismatch stops automatic delivery. Missing events can also be late
           data that arrived after a chunk ran; extra events usually mean a retried attempt was delivered twice.
+        </p>
+
+        <h3 id="late-data">Late data</h3>
+        <p>
+          Events can reach a dataset minutes or hours after their time. With <em>Recount late data after (minutes)</em> under Delivery
+          and checks, the app counts every chunk&apos;s window again that long after the run ends (up to 7 days), with your browser closed,
+          and compares it with the count when the chunk ran. The run page&apos;s <em>Late data</em> card lists each window that gained
+          events and how many. It only reports: <em>New run for these windows</em> opens New run over them, which delivers every event in
+          those windows again, not only the late ones, so New run warns about the duplicates first. Retrying the run clears the recount.
+          When the range ends at or near now, New run warns that the last minutes may still be filling in and offers <em>End 5 minutes ago</em>.
         </p>
 
         <h3 id="staggered-starts">Several runs at once: back to back, staggered or parallel</h3>
@@ -389,6 +429,10 @@ export default function DocsPage() {
           schedule back on lets you catch up or skip the missed periods.</li>
           <li>If a start would fail (for example, the query no longer passes the checks), the app turns the schedule off and shows
           why on the Schedules page instead of starting a broken run.</li>
+          <li><strong>Continue from the last good chunk:</strong> when a run ends without completing every chunk, the next run starts
+          where its completed chunks stop, so the period it missed is searched again (at most 7 periods back, and never past
+          <em>Maximum chunks per run</em>). Chunks after the first gap are searched again too, so their events can arrive twice. A Lake cache
+          run that didn&apos;t complete is searched again in full, because its cache is delivered only at the end.</li>
           <li>Runs a repeat schedule starts can overlap if one takes longer than the period. Each run is independent, so this is
           safe, but they share Cribl Search capacity.</li>
         </ul>
@@ -403,8 +447,11 @@ export default function DocsPage() {
         <p>
           Under <em>Alerts</em> in New run (and in a schedule), choose to alert if a run fails or finishes with errors, or whenever it
           finishes. The Runs page shows a banner for those runs until you dismiss it. Under <em>Notify</em>, also pick any of the
-          notification targets set up in Cribl (Webhook, Slack, PagerDuty, Amazon SNS, Email), the same ones Cribl Search alerts use.
-          Email targets need recipients. No target yet? Choose <em>New target…</em> to create a Slack, Webhook, PagerDuty, Amazon
+          notification targets set up in Cribl (System Messages, which is the Cribl notification bell; Webhook, Slack, PagerDuty, Amazon SNS,
+          Email), the same ones Cribl Search alerts use. Email targets need recipients; <em>Send test email</em> sends one now and shows
+          Cribl&apos;s error if it can&apos;t. <em>Send test message</em> puts a test message in System Messages now, and <em>Send test alert</em>
+          sends a test through the same path as a run&apos;s alert to every picked target, within about 10 minutes. Notifications have
+          <em>Include search results</em> on, so the alert rows are in the message. No target yet? Choose <em>New target…</em> to create a Slack, Webhook, PagerDuty, Amazon
           SNS or Email target without leaving the app. You review exactly what will be created before it is saved. Targets are shared
           across your Cribl org (Cribl Search alerts can use them too), creating one usually needs an admin role, and secrets such as
           webhook URLs and keys go straight to Cribl and are never saved in the app. The app never edits or deletes targets.
@@ -414,8 +461,14 @@ export default function DocsPage() {
           one alert event to the Lake dataset <code>search_splitter_alerts</code> (kept 30 days). The first alert to a target also
           creates a saved search, <code>search_splitter_alert_&lt;target&gt;</code>, that runs every 5 minutes, finds alerts addressed
           to that target and notifies it with the run name, status and chunk counts. Notifications arrive within about 10 minutes.
-          The app never edits or deletes those saved searches; you can change their message in Cribl Search, but keep the query.
-          Older runs that sent their alert to Stream still do.
+          Each of those saved searches searches every 5 minutes while it exists, so the app deletes it 30 minutes after its last alert and
+          creates it again for the next one; <em>Health</em> lists them under <em>Alert searches</em>, with <em>Delete</em>. Older runs that sent their alert to Stream still do. Every notification also shows in System Messages.
+        </p>
+        <p>
+          <strong>No email?</strong> Open Logs: &quot;Cribl sent the alert notification …&quot; means it left Cribl, and delivery happens outside
+          your workspace. Use <em>Send test email</em>. The Cribl.Cloud <code>system_email</code> target sends from
+          <code>do-not-reply@…criblcloud.email</code>, so check spam and allow that domain; it needs an Enterprise plan. Cribl answers OK to a <code>system_email</code> test even when its
+          managed email is off, so if nothing arrives, open a Cribl Support case with your organization ID, the address and the time.
         </p>
 
         <h3 id="safeguards">Duplicates, secrets and personal data</h3>
@@ -493,11 +546,27 @@ export default function DocsPage() {
         <ul>
           <li>
             <strong>Route to Destinations (recommended).</strong> Choose one or more of the group&apos;s Destinations. When the run starts,
-            before any chunk sends, it adds <strong>one</strong> passthru Route at the top of the group&apos;s Routing table that matches only
+            before any chunk sends, it adds <strong>one</strong> Route at the top of the group&apos;s Routing table that matches only
             this run&apos;s events (<code>__inputId==&apos;cribl_http:in_cribl_http&apos; &amp;&amp; sc_route==&apos;&lt;run&gt;_&lt;target&gt;&apos;</code>). With one Destination the Route
             points straight at it; with several, at one Output Router whose rules copy every event to each of them. Then it commits
             <em>only</em> the Routes file (and the Destinations file for the router, and the Sources file if it turned the source on), deploys
             the group and waits until the group runs that version. Every other Route, Route group and comment is sent back unchanged.
+          </li>
+          <li>
+            <strong>Pipeline.</strong> The Route uses passthru, so events arrive as Search sent them. Pick another of the group&apos;s
+            Pipelines to change them on the way. A reusable Route is one per Destination set and Pipeline.
+          </li>
+          <li>
+            <strong>What changes, before you start.</strong> Start&apos;s confirmation lists each Worker Group&apos;s changes: the Route with its
+            filter and Pipeline, an Output Router, Lake datasets and Destinations it creates, the Source it turns on, the files it commits,
+            whether it deploys or waits, and what happens to the Route after the run.
+          </li>
+          <li>
+            <strong>One run at a time per Worker Group.</strong> Two runs never change the same Routing table at once: the second shows
+            &quot;Waiting for another Search Splitter run to finish changing …&quot; and carries on when the first is done. The table is saved
+            whole, so after each save the app reads it back; if someone saved Routes at the same moment, it applies its Route again on top
+            of their table, up to three times, then waits and tries later. A person saving in Stream in the second between the app&apos;s
+            read and its save can still be overwritten, because Cribl has no compare-and-set for the Routing table.
           </li>
           <li>
             <strong>Cleanup.</strong> When the run finishes, fails or is stopped, the server-side engine removes the Route and the Output
@@ -530,7 +599,7 @@ export default function DocsPage() {
           </li>
           <li>
             <strong>Reusable Route.</strong> For scheduled or back-to-back runs to the same Destinations, choose <em>A reusable Route for
-            every run to these Destinations</em>. Its id and marker come from the Worker Group and the set of Destinations
+            every run to these Destinations</em>. Its id and marker come from the Worker Group, the set of Destinations and the Pipeline
             (<code>search_splitter_shared_&lt;hash&gt;</code>), so every such run shares it. The first run adds it, commits and deploys; later
             runs find it in place and start at once, with no commit and no deploy. If someone changed or disabled it, the next run puts it
             back. The app never removes a reusable Route, because other runs and schedules use it: remove it in Stream when no run needs it.
@@ -547,7 +616,7 @@ export default function DocsPage() {
           <li>
             <strong>Why not QuickConnect?</strong> QuickConnect is set on a whole Source and bypasses every Route, so switching the shared
             <code>in_cribl_http</code> to it would redirect everything any sender delivers there, not just this run. A Route that matches only
-            the run&apos;s events is the safe equivalent. Passthru keeps the events as they are, including <code>sc_route</code>.
+            the run&apos;s events is the safe equivalent.
           </li>
         </ul>
 
@@ -780,11 +849,12 @@ export default function DocsPage() {
           The app&apos;s policies list every Cribl API path it uses; an admin approves them when installing. Runs search as the app,
           not as you, so a run can only do what those policies allow. Exports and sends also need Search runtime permissions
           (export to Lake or Search, send to a Worker Group or URL). Creating a Lakehouse engine or dataset, deleting datasets and
-          Dataset Intelligence each need their own grants. Routing to Stream Destinations reads each group&apos;s Sources, Destinations, Pipelines,
+          Dataset Intelligence each need their own grants. Routing to Stream Destinations reads each group&apos;s Sources, Destinations, the list of Pipelines,
           Routes, Git status and the files changed since its deployed version. It writes only the app&apos;s own objects (<code>search_splitter_*</code>): the
           run&apos;s Route, its Output Router and Cribl Lake Destinations, plus a new Lake dataset when you name one and the Cribl HTTP Source when you
           asked to turn it on. It commits only those files and deploys, unless other people&apos;s undeployed changes would go live too or you chose to
-          commit and deploy in Stream yourself. Alerts to notification targets need the grants to list and create notification
+          commit and deploy in Stream yourself. Cribl policies can&apos;t limit a grant to an id prefix, so the Destinations grant covers the whole
+          group; the app&apos;s code refuses to change any Destination it didn&apos;t create. Alerts to notification targets need the grants to list and create notification
           targets and to create saved searches and their notifications. If one is missing, the chunk or step fails and its error
           names the grant.
           Lakehouse engine sizes are {ENGINE_SIZES.join(', ')}; engines are billed by size until you delete them.

@@ -57,7 +57,7 @@ export default function QueryPanel({
     void start(q, range.earliest, range.latest);
   }
 
-  const useExample = (e: ExampleSearch) => {
+  const applyExample = (e: ExampleSearch) => {
     setPicked(e.title);
     setQuery(e.query);
     run(e.query);
@@ -79,7 +79,7 @@ export default function QueryPanel({
           <Text variant="body-sm-semibold">Example searches</Text>
           <div className="row-tight">
             {examples.map((e) => (
-              <BooleanPillter key={e.title} label={e.title} checked={picked === e.title} onPress={() => useExample(e)} />
+              <BooleanPillter key={e.title} label={e.title} checked={picked === e.title} onPress={() => applyExample(e)} />
             ))}
           </div>
           {picked && <Text variant="body-sm-normal" color="subtle">{examples.find((e) => e.title === picked)?.description}</Text>}

@@ -1,9 +1,9 @@
-import { Alert, Button, Modal, NumberField, Radio, RadioGroup, SelectField, Text, TextField, Toast, type Key } from '@capra/core';
+import { Alert, Button, Checkbox, Modal, NumberField, Radio, RadioGroup, SelectField, Text, TextField, Toast, type Key } from '@capra/core';
 import { describeTarget } from '../../shared/notify';
 import { useEffect, useMemo, useState } from 'react';
 import { countChunks } from '../../shared/chunking';
 import { MAX_STAGGER_MINUTES, schedulesAtSameTime } from '../../shared/stagger';
-import { describeSchedule, newScheduleId, validateSchedule, windowFor, type RepeatUnit, type Schedule } from '../../shared/schedules';
+import { CONTINUE_MAX_PERIODS, describeSchedule, newScheduleId, validateSchedule, windowFor, type RepeatUnit, type Schedule } from '../../shared/schedules';
 import type { RunConfig, Settings, TimeZoneMode } from '../../shared/types';
 import { store } from '../lib/clients';
 import { currentUser } from '../lib/env';
@@ -49,6 +49,7 @@ export default function ScheduleModal({ isOpen, onClose, config: runConfig, sett
   const [lagMin, setLagMin] = useState(existing?.lagSeconds !== undefined ? existing.lagSeconds / 60 : 15);
   const [alertOn, setAlertOn] = useState<'off' | 'failure' | 'always'>(runConfig.alert?.on ?? 'off');
   const [jitterMin, setJitterMin] = useState(existing?.jitterMinutes ?? 0);
+  const [continueGood, setContinueGood] = useState(!!existing?.continueFromLastGood);
   const [others, setOthers] = useState<Schedule[]>([]);
   const config: RunConfig = useMemo(
     () => ({ ...runConfig, alert: alertOn === 'off' ? undefined : { on: alertOn, send: runConfig.alert?.send } }),
@@ -67,6 +68,7 @@ export default function ScheduleModal({ isOpen, onClose, config: runConfig, sett
     setLagMin(existing?.lagSeconds !== undefined ? existing.lagSeconds / 60 : 15);
     setAlertOn(runConfig.alert?.on ?? 'off');
     setJitterMin(existing?.jitterMinutes ?? 0);
+    setContinueGood(!!existing?.continueFromLastGood);
     setSubmitted(false);
     store.schedules().then(setOthers, () => setOthers([]));
   }, [isOpen, existing, runConfig.name, runConfig.alert?.on, tz]);
@@ -84,11 +86,12 @@ export default function ScheduleModal({ isOpen, onClose, config: runConfig, sett
       every: mode === 'repeat' ? { amount, unit } : undefined,
       lagSeconds: mode === 'repeat' ? Math.max(0, lagMin) * 60 : undefined,
       jitterMinutes: jitterMin > 0 ? jitterMin : undefined,
+      continueFromLastGood: mode === 'repeat' && continueGood ? true : undefined,
       runIds: [],
       createdAt: 0,
       updatedAt: 0,
     }),
-    [name, mode, config, startAt, amount, unit, lagMin, jitterMin],
+    [name, mode, config, startAt, amount, unit, lagMin, jitterMin, continueGood],
   );
   const sameTime = startAt ? schedulesAtSameTime(others, startAt, existing?.id) : [];
   const problems = useMemo(() => [...blockers, ...validateSchedule(draft, settings)], [blockers, draft, settings]);
@@ -165,6 +168,13 @@ export default function ScheduleModal({ isOpen, onClose, config: runConfig, sett
                 ? `The first run starts ${fmtTime(startAt, tz).slice(0, 16)} and covers ${fmtTime(first.earliest, tz).slice(0, 16)} to ${fmtTime(first.latest, tz).slice(0, 16)} (${fmtNum(chunksEach)} ${chunksEach === 1 ? 'chunk' : 'chunks'} of ${config.chunkLabel}). Each later run covers the next ${amount} ${amount === 1 ? unit.slice(0, -1) : unit}, back to back, so nothing is missed or sent twice. If Cribl misses a start, it catches up one run a minute.`
                 : 'Choose the first start.'}
             </Alert>
+            <div className="row">
+              <Checkbox checked={continueGood} onChange={(e) => setContinueGood(e.target.checked)}>Continue from the last good chunk</Checkbox>
+              <HelpTip label="Continue from the last good chunk" text={`When a run ends without completing every chunk, the next run starts where its completed chunks stop, so the period it missed is searched again (at most ${CONTINUE_MAX_PERIODS} periods back). Chunks of that run after the first gap are searched again too, so their events can arrive twice. A Lake-cache run that did not complete is searched again in full.`} />
+            </div>
+            {continueGood && existing?.lastGood && (
+              <Text variant="body-sm-normal" color="subtle">{`The last finished run was complete up to ${fmtTime(existing.lastGood.until, tz).slice(0, 16)}.`}</Text>
+            )}
           </>
         )}
         <RadioGroup name="schedule-alert" aria-label="Alert" layout="horizontal" value={alertOn} onChange={(e) => setAlertOn(e.target.value as typeof alertOn)}>

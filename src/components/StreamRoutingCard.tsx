@@ -1,6 +1,6 @@
 import { Alert, Button, Card, Modal, Pill, Text } from '@capra/core';
 import type { Run, StreamSetup } from '../../shared/types';
-import { configFiles, MARKER_FIELD, routedTargets, routeFilter, shortFiles, touchesOutputs } from '../../shared/streamRouting';
+import { configFiles, MARKER_FIELD, PASSTHRU, pipelineOf, routedTargets, routeFilter, shortFiles, touchesOutputs } from '../../shared/streamRouting';
 import { CUSTOM_URL_GROUP } from '../../shared/query';
 import { HelpHeading } from './HelpTip';
 
@@ -45,7 +45,7 @@ export default function StreamRoutingCard({ run, busy, onCleanup }: { run: Run; 
   return (
     <Card>
       <Card.Header>
-        <HelpHeading help={`send delivers to each Worker Group's Cribl HTTP Source. In Route mode the run added one passthru Route that matches only its events (${MARKER_FIELD}) and cleans it up when it ends; manual targets leave Stream to you.`}>
+        <HelpHeading help={`send delivers to each Worker Group's Cribl HTTP Source. In Route mode the run added one Route (passthru unless it picked a Pipeline) that matches only its events (${MARKER_FIELD}) and cleans it up when it ends; manual targets leave Stream to you.`}>
           Stream routing
         </HelpHeading>
       </Card.Header>
@@ -79,7 +79,7 @@ export default function StreamRoutingCard({ run, busy, onCleanup }: { run: Run; 
                 </div>
                 <div className="routing-list">
                   <Text variant="body-sm-normal" color="subtle">Route</Text>
-                  <Text variant="body-sm-normal">{`${s.routeId} (passthru, top of the table${s.shared ? ', reusable' : ''})`}</Text>
+                  <Text variant="body-sm-normal">{`${s.routeId} (${pipelineOf(s) === PASSTHRU ? 'passthru' : `Pipeline ${pipelineOf(s)}`}, top of the table${s.shared ? ', reusable' : ''})`}</Text>
                   <Text variant="body-sm-normal" color="subtle">{s.routerId ? 'Output Router' : 'Destination'}</Text>
                   <Text variant="body-sm-normal">{s.routerId ? `${s.routerId} → ${s.outputs.join(', ')}` : s.outputs[0]}</Text>
                   <Text variant="body-sm-normal" color="subtle">Matches</Text>

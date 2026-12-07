@@ -4,15 +4,21 @@ import { configFromSpec } from '../shared/agent/spec.ts';
 import { callTool } from '../shared/agent/tools.ts';
 import { driveRun } from '../shared/driver.ts';
 import {
+  ALERT_MESSAGE,
   ALERTS_DATASET,
   alertNotification,
   alertSavedSearch,
   alertSavedSearchId,
+  describeTarget,
+  notificationOutdated,
   notifyEventQuery,
   notifyKey,
   pickableTargets,
+  systemTestMessage,
   validateNotify,
 } from '../shared/notify.ts';
+import { ALERT_IDLE_MS, ALERT_MARK_PREFIX, cleanupAlertSearches, idleAlertSearches, markAlertSearches } from '../shared/alertCleanup.ts';
+import { sendTestAlert } from '../shared/engine.ts';
 import { createRun, validateConfig } from '../shared/runs.ts';
 import { describeTargetForm, targetBody, validateTargetForm } from '../shared/notifyTargets.ts';
 import { KvStore, RunStore } from '../shared/store.ts';
@@ -25,7 +31,8 @@ function setup(cfg: Partial<RunConfig>) {
   cribl.notificationTargetList = [
     { id: 'ops_slack', type: 'slack' },
     { id: 'mail', type: 'smtp' },
-    { id: 'system_messages', type: 'bulletin_message' },
+    { id: 'system_notifications', type: 'bulletin_message' },
+    { id: '_log', type: 'notifications_log' },
   ];
   const f = (u: string, i?: RequestInit) => cribl.fetch(u, i);
   const api = new CriblApi(f, '/api/v1');
@@ -45,8 +52,19 @@ function setup(cfg: Partial<RunConfig>) {
 }
 
 describe('alert notification targets: pure parts', () => {
-  it('only user-creatable target types can be picked', () => {
-    expect(pickableTargets([{ id: 'b', type: 'slack' }, { id: 'x', type: 'bulletin_message' }, { id: 'a', type: 'webhook' }]).map((t) => t.id)).toEqual(['a', 'b']);
+  it('user-creatable targets and System Messages can be picked (System Messages first); internal ones cannot', () => {
+    expect(pickableTargets([{ id: 'b', type: 'slack' }, { id: 'system_notifications', type: 'bulletin_message' }, { id: '_log', type: 'notifications_log' }, { id: 'a', type: 'webhook' }]).map((t) => t.id)).toEqual(['system_notifications', 'a', 'b']);
+    expect(describeTarget({ id: 'system_notifications', type: 'bulletin_message' })).toMatch(/System Messages/);
+  });
+
+  it('the alert message has no Cribl results link (it opens "Pack … not found" for app-owned searches)', () => {
+    const n = alertNotification({ id: 'system_email', type: 'smtp', to: 'a@x.io' });
+    expect(n.conf.message).not.toContain('searchResultsUrl');
+    expect(n.conf.message).toContain('{{resultSet}}');
+    expect(n.targetConfigs[0]).toEqual({ id: 'system_email', conf: { includeResults: true, emailRecipient: { to: 'a@x.io' }, subject: 'Search Splitter run alert', body: n.conf.message } });
+    const old = { ...n, conf: { ...n.conf, message: 'Search Splitter run alert.\n{{resultSet}}\nResults: {{searchResultsUrl}}' } };
+    expect(notificationOutdated(old, { id: 'system_email', type: 'smtp', to: 'a@x.io' })).toBe(true);
+    expect(notificationOutdated(n, { id: 'system_email', type: 'smtp', to: 'a@x.io' })).toBe(false);
   });
 
   it('keys are stable, and email recipients get their own saved search', () => {
@@ -75,7 +93,7 @@ describe('alert notification targets: pure parts', () => {
     const n = alertNotification(t);
     expect(n).toMatchObject({ condition: 'search', conf: { savedQueryId: s.id, triggerType: 'resultsCount', triggerComparator: '>', triggerCount: 0 }, targets: ['mail'] });
     expect(n.targetConfigs[0]).toMatchObject({ id: 'mail', conf: { emailRecipient: { to: 'a@x.io' } } });
-    expect(alertNotification({ id: 'ops_slack', type: 'slack' }).targetConfigs[0]).toEqual({ id: 'ops_slack' });
+    expect(alertNotification({ id: 'ops_slack', type: 'slack' }).targetConfigs[0]).toEqual({ id: 'ops_slack', conf: { includeResults: true } });
   });
 
   it('the alert event names every target and is written to the alerts dataset', () => {
@@ -92,7 +110,7 @@ describe('alert notification targets: pure parts', () => {
     expect(c?.alert).toEqual({ on: 'failure', notify: [{ id: 'ops_slack', type: 'slack' }] });
     const t = setup({});
     const out = await callTool({ api: t.api, store: t.store, where: 'backend', now: () => 0 }, 'list_notification_targets', {}, false);
-    expect((out as { result: Array<{ id: string }> }).result.map((x) => x.id)).toEqual(['mail', 'ops_slack']);
+    expect((out as { result: Array<{ id: string }> }).result.map((x) => x.id)).toEqual(['system_notifications', 'mail', 'ops_slack']);
   });
 });
 
@@ -199,5 +217,112 @@ describe('creating notification targets', () => {
     const again = await callTool(c, 'create_notification_target', fresh, true);
     expect(again.status).not.toBe('ok');
     expect(JSON.stringify(again)).toMatch(/already exists/);
+  });
+});
+
+describe('alert notifications: System Messages, updates and test email', () => {
+  it('a run can alert System Messages, through the same saved search route', async () => {
+    const t = setup({ alert: { on: 'always', notify: [{ id: 'system_notifications', type: 'bulletin_message' }] } });
+    await t.store.saveRun(t.run);
+    const r = await t.until((x) => !!x.alerted);
+    expect(r.alerted).toMatchObject({ notified: ['system_notifications'] });
+    const n = t.cribl.notifications.get('search_splitter_alert_system_notifications_notify');
+    expect(n?.targets).toEqual(['system_notifications']);
+    expect(n?.targetConfigs).toEqual([{ id: 'system_notifications', conf: { includeResults: true } }]);
+  });
+
+  it('updates an alert notification an older version made, in place', async () => {
+    const target = { id: 'mail', type: 'smtp', to: 'a@x.io' } as const;
+    const t = setup({ alert: { on: 'always', notify: [target] } });
+    const old = alertNotification(target);
+    t.cribl.saved.set(alertSavedSearchId(target), alertSavedSearch(target));
+    t.cribl.notifications.set(old.id, { ...old, conf: { ...old.conf, message: 'Search Splitter run alert.\n{{resultSet}}\nResults: {{searchResultsUrl}}' } });
+    await t.store.saveRun(t.run);
+    const r = await t.until((x) => !!x.alerted);
+    expect(t.cribl.notifications.get(old.id)?.conf.message).toBe(ALERT_MESSAGE);
+    expect(r.log.some((l) => /Updated the alert notification/.test(l.message))).toBe(true);
+  });
+
+  it('Send test email goes through Cribl\'s Test Target and reports its delivery error', async () => {
+    const t = setup({});
+    await t.api.testNotificationTarget('mail', 'a@x.io');
+    expect(t.cribl.testEmails).toEqual([{ id: 'mail', to: 'a@x.io' }]);
+    t.cribl.testEmailError = "Sending failed to a@x.io; couldn't access specified domain.";
+    await expect(t.api.testNotificationTarget('mail', 'a@x.io')).rejects.toThrow(/couldn't access specified domain/);
+    await expect(t.api.testNotificationTarget('ops_slack', 'a@x.io')).rejects.toThrow(/does not support/);
+  });
+});
+
+describe('alert tests and alert search cleanup', () => {
+  const slack = { id: 'ops_slack', type: 'slack' } as const;
+  const bell = { id: 'system_notifications', type: 'bulletin_message' } as const;
+
+  it('turns "Include search results" on, and updates notifications that have it off', () => {
+    for (const t of [slack, bell, { id: 'mail', type: 'smtp', to: 'a@x.io' } as const]) {
+      const n = alertNotification(t);
+      expect(n.targetConfigs[0].conf).toMatchObject({ includeResults: true });
+      expect(notificationOutdated(n, t)).toBe(false);
+      const off = { ...n, targetConfigs: [{ id: t.id, conf: { ...n.targetConfigs[0].conf, includeResults: false } }] };
+      expect(notificationOutdated(off, t)).toBe(true);
+      expect(notificationOutdated({ ...n, targetConfigs: [{ id: t.id }] }, t)).toBe(true);
+    }
+  });
+
+  it('Send test alert writes a test event through the same saved searches, and marks them', async () => {
+    const t = setup({});
+    const marks: string[] = [];
+    const r = await sendTestAlert(t.api, [slack, bell], 1_800_000_000_000, async (ids) => void marks.push(...ids));
+    expect(r.ready.map((x) => x.id)).toEqual(['ops_slack', 'system_notifications']);
+    expect(r.runId).toMatch(/^testalert/);
+    expect(marks).toEqual([alertSavedSearchId(slack), alertSavedSearchId(bell)]);
+    expect(t.cribl.saved.has(alertSavedSearchId(bell))).toBe(true);
+    const q = [...t.cribl.jobs.values()].map((j) => j.query).find((x) => x.includes(ALERTS_DATASET))!;
+    expect(q).toContain('status="test"');
+    expect(q).toContain('notify="|ops_slack|system_notifications|"');
+    expect(q).toMatch(/Search Splitter test alert for/);
+  });
+
+  it('Send test message posts one System Message', async () => {
+    const t = setup({});
+    await t.api.postSystemMessage(systemTestMessage(1_800_000_000_000, 'someone'));
+    expect(t.cribl.systemMessages).toHaveLength(1);
+    expect(t.cribl.systemMessages[0]).toMatchObject({ severity: 'info', title: 'Search Splitter test message' });
+  });
+
+  it('idle alert searches: none recorded, or last alert over 30 minutes ago', () => {
+    const now = 10 * ALERT_IDLE_MS;
+    const ids = ['search_splitter_alert_a', 'search_splitter_alert_b', 'search_splitter_alert_c', 'someone_else'];
+    const keys = [`${ALERT_MARK_PREFIX}search_splitter_alert_a/${now - 60_000}`, `${ALERT_MARK_PREFIX}search_splitter_alert_b/${now - ALERT_IDLE_MS - 1}`, `${ALERT_MARK_PREFIX}search_splitter_alert_b/1`];
+    expect(idleAlertSearches(ids, keys, now)).toEqual(['search_splitter_alert_b', 'search_splitter_alert_c']);
+  });
+
+  it('cleanup deletes idle alert searches and stale markers, keeps busy ones, and never touches others', async () => {
+    const t = setup({});
+    const now = 1_800_000_000_000;
+    for (const tg of [slack, bell]) {
+      t.cribl.saved.set(alertSavedSearchId(tg), alertSavedSearch(tg));
+      t.cribl.notifications.set(alertNotification(tg).id, alertNotification(tg));
+    }
+    t.cribl.saved.set('my_report', { id: 'my_report' });
+    await markAlertSearches(t.store.kv, [alertSavedSearchId(slack)], now - 60_000);
+    await markAlertSearches(t.store.kv, [alertSavedSearchId(slack)], now - 2 * ALERT_IDLE_MS);
+    await markAlertSearches(t.store.kv, [alertSavedSearchId(bell)], now - ALERT_IDLE_MS - 1);
+    const r = await cleanupAlertSearches(t.api, t.store.kv, now);
+    expect(r).toEqual({ deleted: [alertSavedSearchId(bell)], errors: [] });
+    expect([...t.cribl.saved.keys()].sort()).toEqual([alertSavedSearchId(slack), 'my_report'].sort());
+    expect(t.cribl.notifications.has(alertNotification(bell).id)).toBe(false);
+    expect(await t.store.kv.keys(ALERT_MARK_PREFIX)).toEqual([`${ALERT_MARK_PREFIX}${alertSavedSearchId(slack)}/${now - 60_000}`]);
+    await expect(t.api.deleteSavedSearch('my_report')).rejects.toThrow(/Refusing/);
+    // The next alert creates it again.
+    await sendTestAlert(t.api, [bell], now);
+    expect(t.cribl.saved.has(alertSavedSearchId(bell))).toBe(true);
+  });
+
+  it('a run alert marks its alert searches, so cleanup keeps them', async () => {
+    const t = setup({ alert: { on: 'always', notify: [slack] } });
+    await t.store.saveRun(t.run);
+    await t.until((x) => !!x.alerted);
+    const keys = await t.store.kv.keys(ALERT_MARK_PREFIX);
+    expect(keys.some((k) => k.startsWith(`${ALERT_MARK_PREFIX}${alertSavedSearchId(slack)}/`))).toBe(true);
   });
 });

@@ -30,7 +30,7 @@ describe('Billy requests', () => {
     const body = JSON.parse(String(calls[1].init?.body));
     expect(body).toMatchObject({ messages: [{ role: 'user', content: 'hi' }], sessionId: 'sess', stream: false, tools: [] });
     expect(body.turnId).toMatch(/^[0-9a-f-]{36}$/);
-    expect((calls[1].init?.headers as Record<string, string>)['x-context']).toBeTruthy();
+    expect(((calls[1].init?.headers ?? {}) as Record<string, string>)['x-context']).toBeTruthy();
   });
 });
 

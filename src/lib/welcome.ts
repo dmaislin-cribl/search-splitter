@@ -14,11 +14,11 @@ export const WELCOME_WHY: Array<{ title: string; body: string }> = [
   },
   {
     title: 'Runs on its own',
-    body: 'Chunks run several at a time, failures are retried, and runs can start on a schedule. Everything runs on Cribl, so closing the browser does not stop a run. It finds how many chunks at a time actually move the most data, restarts searches that stall, and recommends a faster approach (with the reasons) when an export is big. When it finishes, a Cribl notification target (Slack, email, PagerDuty, a webhook) is told.',
+    body: 'Chunks run several at a time, failures are retried, and runs can start on a schedule or from a saved template. Everything runs on Cribl, so closing the browser does not stop a run. It finds how many chunks at a time actually move the most data, restarts searches that stall, and recommends a faster approach (with the reasons) when an export is big. When it finishes, a Cribl notification target (System Messages, Slack, email, PagerDuty, a webhook) is told, and Logs shows every search it ran and every alert it sent.',
   },
   {
     title: 'Proves the data arrived',
-    body: 'Every chunk\'s count is checked. Stage the results in a Lake cache first, compare its totals with the source, then deliver once to up to five destinations in any mix. Several datasets can go into one run.',
+    body: 'Every chunk\'s count is checked. Stage the results in a Lake cache first, compare its totals with the source, then deliver once to up to five destinations in any mix. Several datasets can go into one run. Recount later to see which windows gained events that arrived late.',
   },
 ];
 

@@ -1,0 +1,89 @@
+// Alert saved searches (search_splitter_alert_<target>) run every 5 minutes for as long as they
+// exist. The app creates one again whenever an alert needs it (engine/alerts.ts ensureAlertSearch),
+// so it deletes them once idle: 30 minutes after the last alert queued for them, well past the
+// 10 minutes Cribl needs to send it. Each queued alert leaves a KV marker
+// alertsearch/<saved search id>/<ms>; the backend checks every 10 minutes (two calls).
+import type { CriblApi } from './api.js';
+import { ALERT_SEARCH_PREFIX } from './ids.js';
+import type { KvStore } from './store.js';
+
+export const ALERT_MARK_PREFIX = 'alertsearch/';
+/** Delete an alert search this long after its last alert. */
+export const ALERT_IDLE_MS = 30 * 60_000;
+/** How often the backend looks (minutes). */
+export const ALERT_CLEANUP_EVERY_MIN = 10;
+
+type Kv = Pick<KvStore, 'put' | 'keys' | 'delete'>;
+type CleanupApi = Pick<CriblApi, 'listSavedSearchIds' | 'deleteSavedSearch'>;
+
+/** Record that an alert was queued for these saved searches (before they are created or used). */
+export async function markAlertSearches(kv: Kv, savedIds: string[], at: number): Promise<void> {
+  await Promise.all(savedIds.map((id) => kv.put(`${ALERT_MARK_PREFIX}${id}/${at}`, { at })));
+}
+
+/** Newest marker time per saved search id. */
+export function lastAlertTimes(markerKeys: string[]): Map<string, number> {
+  const last = new Map<string, number>();
+  for (const k of markerKeys) {
+    const m = k.slice(ALERT_MARK_PREFIX.length).match(/^(.+)\/(\d+)$/);
+    if (!m) continue;
+    last.set(m[1], Math.max(last.get(m[1]) ?? 0, Number(m[2])));
+  }
+  return last;
+}
+
+/** The app's alert searches with no alert in the last ALERT_IDLE_MS (none recorded counts as idle). */
+export function idleAlertSearches(savedIds: string[], markerKeys: string[], now: number): string[] {
+  const last = lastAlertTimes(markerKeys);
+  return savedIds.filter((id) => id.startsWith(ALERT_SEARCH_PREFIX) && (last.get(id) ?? 0) < now - ALERT_IDLE_MS);
+}
+
+export interface AlertSearchInfo {
+  id: string;
+  /** Last alert queued for it (ms), when the app recorded one. */
+  lastAlertAt?: number;
+  /** When the app deletes it if no other alert comes. */
+  deleteAt?: number;
+}
+
+/** The app's alert searches in Cribl, with their last alert (Health page). */
+export async function alertSearches(api: Pick<CriblApi, 'listSavedSearchIds'>, kv: Pick<KvStore, 'keys'>): Promise<AlertSearchInfo[]> {
+  const [ids, keys] = await Promise.all([api.listSavedSearchIds(ALERT_SEARCH_PREFIX), kv.keys(ALERT_MARK_PREFIX)]);
+  const last = lastAlertTimes(keys);
+  return ids.map((id) => {
+    const at = last.get(id);
+    return { id, ...(at ? { lastAlertAt: at, deleteAt: at + ALERT_IDLE_MS } : {}) };
+  });
+}
+
+/** Deletes one alert search and its markers. */
+export async function deleteAlertSearch(api: Pick<CriblApi, 'deleteSavedSearch'>, kv: Kv, id: string): Promise<void> {
+  await api.deleteSavedSearch(id);
+  const keys = await kv.keys(`${ALERT_MARK_PREFIX}${id}/`);
+  await Promise.all(keys.map((k) => kv.delete(k)));
+}
+
+/** Deletes idle alert searches, and markers older than the newest one per search. */
+export async function cleanupAlertSearches(api: CleanupApi, kv: Kv, now: number): Promise<{ deleted: string[]; errors: string[] }> {
+  const [ids, keys] = await Promise.all([api.listSavedSearchIds(ALERT_SEARCH_PREFIX), kv.keys(ALERT_MARK_PREFIX)]);
+  const idle = new Set(idleAlertSearches(ids, keys, now));
+  const last = lastAlertTimes(keys);
+  const deleted: string[] = [];
+  const errors: string[] = [];
+  for (const id of idle) {
+    try {
+      await api.deleteSavedSearch(id);
+      deleted.push(id);
+    } catch (e) {
+      errors.push(`${id}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  // Markers: drop every one for a deleted search, and all but the newest for the others.
+  const stale = keys.filter((k) => {
+    const m = k.slice(ALERT_MARK_PREFIX.length).match(/^(.+)\/(\d+)$/);
+    if (!m) return true;
+    return deleted.includes(m[1]) || !ids.includes(m[1]) || Number(m[2]) < (last.get(m[1]) ?? 0);
+  });
+  await Promise.all(stale.map((k) => kv.delete(k).catch(() => undefined)));
+  return { deleted, errors };
+}

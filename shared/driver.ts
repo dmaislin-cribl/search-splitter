@@ -2,7 +2,9 @@
 // the browser fallback so both behave identically.
 
 import type { CriblApi } from './api.js';
+import { markAlertSearches } from './alertCleanup.js';
 import { applyCommand, stepRun, type EngineDeps } from './engine.js';
+import { canDrive } from './migrate.js';
 import { needsEngine, type RunStore } from './store.js';
 import type { EngineKind, Run } from './types.js';
 
@@ -26,6 +28,8 @@ export async function driveRun(runId: string, opts: DriveOptions): Promise<Run |
     return undefined;
   }
   if (loaded.engine !== opts.engine) return loaded;
+  // Written by a newer version of the app (this one was downgraded): never change it.
+  if (!canDrive(loaded)) return loaded;
 
   const wasActive = needsEngine(loaded);
   const deps: EngineDeps = {
@@ -34,6 +38,12 @@ export async function driveRun(runId: string, opts: DriveOptions): Promise<Run |
     engine: opts.engine,
     canSpend: opts.canSpend,
     checkpoint: (r) => opts.store.kv.put(`runs/doc/${r.id}`, r),
+    markAlertSearches: (ids, at) => markAlertSearches(opts.store.kv, ids, at),
+    lock: async (name, ttlMs) => {
+      const holder = `${opts.engine}:${runId}:${now()}`;
+      if (!(await opts.store.acquireLease(name, holder, ttlMs, now()))) return undefined;
+      return () => opts.store.releaseLease(name, holder).catch(() => undefined);
+    },
   };
 
   let run = loaded;

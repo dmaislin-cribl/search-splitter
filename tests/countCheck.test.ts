@@ -3,7 +3,7 @@ import { CriblApi } from '../shared/api.ts';
 import { configFromSpec } from '../shared/agent/spec.ts';
 import { compareCounts, describeCheck, sourceCountQuery } from '../shared/countCheck.ts';
 import { driveRun } from '../shared/driver.ts';
-import { VERIFY_INTERVAL_MS } from '../shared/engine.ts';
+import { applyCommand, VERIFY_INTERVAL_MS } from '../shared/engine.ts';
 import { createRun } from '../shared/runs.ts';
 import { KvStore, RunStore } from '../shared/store.ts';
 import { DEFAULT_SETTINGS, type Run, type RunConfig } from '../shared/types.ts';
@@ -150,5 +150,66 @@ describe('pure parts', () => {
     const cc = compareCounts(run, chunks);
     expect(cc).toMatchObject({ checked: 2, matched: 1, mismatched: ['c3'], extra: 6, unknown: 1 });
     expect(describeCheck(cc)).toMatch(/retried attempt was delivered twice/);
+  });
+});
+
+describe('late recount', () => {
+  const lateCfg = { verifyCounts: false, delivery: 'search' as const, lateRecountMinutes: 10 };
+
+  it('counts each chunk again after the wait and reports the windows that gained events, without resending', async () => {
+    const t = setup(lateCfg);
+    let late = false;
+    t.cribl.planner = (j) => ({ final: 'completed', count: isCount(j.query) && late && j.earliest === 1_000 ? 13 : 10 });
+    await t.store.saveRun(t.run);
+    const done = await t.until((x) => x.status !== 'running');
+    expect(done.status).toBe('completed');
+    expect(done.lateCheck).toMatchObject({ state: 'pending' });
+    expect(done.lateCheck!.dueAt).toBe(done.finishedAt! + 10 * 60_000);
+    const searches = [...t.cribl.jobs.values()].filter((j) => !isCount(j.query)).length;
+    late = true;
+    const r = await t.until((x) => x.lateCheck?.state === 'completed', 60_000, 30);
+    expect(r.status).toBe('completed');
+    expect(r.lateCheck).toMatchObject({ checked: 3, lateEvents: 3, grew: [{ id: done.chunks.find((c) => c.earliest === 1_000)!.id, before: 10, after: 13 }] });
+    expect(r.lateCheck!.startedAt!).toBeGreaterThanOrEqual(done.lateCheck!.dueAt);
+    expect([...t.cribl.jobs.values()].filter((j) => !isCount(j.query))).toHaveLength(searches); // nothing re-run
+    expect(validateRun(r).find((c) => c.id === 'late-data')).toMatchObject({ state: 'fail' });
+    expect(r.log.some((l) => /Late recount: 1 of 3 chunks gained 3 events/.test(l.message))).toBe(true);
+  });
+
+  it('no late data passes; Retry clears the recount so it runs again', async () => {
+    const t = setup(lateCfg);
+    await t.store.saveRun(t.run);
+    const r = await t.until((x) => x.lateCheck?.state === 'completed', 60_000, 40);
+    expect(r.lateCheck).toMatchObject({ checked: 3, grew: [], lateEvents: 0 });
+    expect(validateRun(r).find((c) => c.id === 'late-data')?.state).toBe('pass');
+    const again = await applyCommand(r, { id: 'c1', runId: 'r1', type: 'retry', at: 1 }, { api: {} as never, now: () => 1, engine: 'browser' });
+    expect(again.lateCheck).toBeUndefined();
+    expect(again.chunks.some((c) => c.late)).toBe(false);
+  });
+
+  it('on the backend the run waits idle and is woken by the schedule check, at no cost per tick', async () => {
+    const { fireDueSchedules } = await import('../shared/scheduler.ts');
+    const cribl = new FakeCribl();
+    const f = (u: string, i?: RequestInit) => cribl.fetch(u, i);
+    const api = new CriblApi(f, '/api/v1');
+    const store = new RunStore(new KvStore(f, '/api/v1'));
+    let clock = 1_700_000_000_000;
+    await store.saveRun(createRun(config(lateCfg), 'backend', 'r1', clock));
+    let r: Run | undefined;
+    for (let i = 0; i < 100 && r?.status !== 'completed'; i++, clock += 5_000) r = await driveRun('r1', { api, store, engine: 'backend', now: () => clock });
+    expect(r!.lateCheck?.state).toBe('pending');
+    expect(await store.activeRunIds('backend')).toEqual([]);
+    const wake = [...cribl.kv.keys()].filter((k) => k.startsWith('schedules/next/late~r1/'));
+    expect(wake).toHaveLength(1);
+    // Not due yet: nothing happens.
+    await fireDueSchedules(store, { now: clock, holder: 'h', leaseMs: 60_000, canSpend: () => true });
+    expect(await store.activeRunIds('backend')).toEqual([]);
+    clock = r!.lateCheck!.dueAt + 1_000;
+    await fireDueSchedules(store, { now: clock, holder: 'h', leaseMs: 60_000, canSpend: () => true });
+    expect(await store.activeRunIds('backend')).toEqual(['r1']);
+    expect([...cribl.kv.keys()].some((k) => k.startsWith('schedules/next/late~'))).toBe(false);
+    for (let i = 0; i < 30 && r?.lateCheck?.state !== 'completed'; i++, clock += 60_000) r = await driveRun('r1', { api, store, engine: 'backend', now: () => clock });
+    expect(r!.lateCheck).toMatchObject({ state: 'completed', checked: 3 });
+    expect(await store.activeRunIds('backend')).toEqual([]);
   });
 });

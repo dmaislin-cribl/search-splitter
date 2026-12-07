@@ -65,5 +65,5 @@ export async function onRequest(request: Request, context: Context): Promise<Res
     body.args ?? {},
     body.confirm === true,
   );
-  return json({ ...outcome, calls: budget.used }, outcome.status === 'error' && /^Unknown tool/.test(outcome.error) ? 404 : 200);
+  return json({ ...outcome, calls: budget.used }, outcome.status === 'error' && outcome.error.startsWith('Unknown tool') ? 404 : 200);
 }

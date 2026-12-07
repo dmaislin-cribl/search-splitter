@@ -25,10 +25,8 @@ export function markerFor(runId: string, key: string): string {
   return `${runId}_${key}`;
 }
 
-/** The id of the Cribl Lake Destination the app creates for a Lake dataset. */
-export function lakeOutputId(datasetId: string): string {
-  return `search_splitter_lake_${datasetId.replace(/[^A-Za-z0-9_]/g, '_')}`.slice(0, 120);
-}
+import { lakeOutputId } from './ids.js';
+export { lakeOutputId };
 
 /** Short stable hash (FNV-1a, 8 hex digits). */
 export function shortHash(text: string): string {
@@ -41,14 +39,16 @@ export function shortHash(text: string): string {
 }
 
 /** Identity of a reusable Route: the Worker Group and the set of Destinations (order ignored). */
-export function sharedRouteKey(group: string, outputs: string[]): string {
-  return `shared_${shortHash(`${group || 'default'}|${[...outputs].sort().join(',')}`)}`;
+export function sharedRouteKey(group: string, outputs: string[], pipeline?: string): string {
+  // passthru keeps the key it had before Pipelines could be chosen, so existing reusable Routes match.
+  const via = pipeline && pipeline !== 'passthru' ? `|${pipeline}` : '';
+  return `shared_${shortHash(`${group || 'default'}|${[...outputs].sort().join(',')}${via}`)}`;
 }
 
 /** The sc_route value for one send target: per run and target, or the reusable Route's key. */
 export function targetMarker(target: SendTarget, runId: string, key: string): string {
   const r = target.routing;
-  return r?.mode === 'route' && r.reuse ? sharedRouteKey(target.group, r.outputs) : markerFor(runId, key);
+  return r?.mode === 'route' && r.reuse ? sharedRouteKey(target.group, r.outputs, r.pipeline) : markerFor(runId, key);
 }
 
 /** `extend sc_route=...` before a send that has routing set (route or manual mode); empty otherwise. */
@@ -144,6 +144,7 @@ export function validateSendTarget(target: SendTarget): string | undefined {
     }
     if (new Set((r.lakeOutputs ?? []).map((l) => l.datasetId)).size !== (r.lakeOutputs ?? []).length) return 'The same Lake dataset is listed twice.';
     if (!['remove', 'disable', 'keep'].includes(r.cleanup)) return 'Choose what happens to the Route when the run ends.';
+    if (r.pipeline !== undefined && !/^[A-Za-z0-9_.:-]{1,512}$/.test(r.pipeline)) return 'The Pipeline id contains invalid characters.';
   }
   return undefined;
 }

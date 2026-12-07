@@ -10,7 +10,7 @@
 //   search          the results the chunk's job kept
 
 import { trimTrailingPipe } from './query.js';
-import type { Chunk, CountCheck, Run } from './types.js';
+import type { Chunk, CountCheck, LateCheck, Run } from './types.js';
 
 /** Counting one chunk's window. The user's query as written, without export/send, tags or fields. */
 export function sourceCountQuery(query: string): string {
@@ -77,4 +77,27 @@ export function describeCheck(cc: Pick<CountCheck, 'checked' | 'matched' | 'mism
 /** Chunks still to count: completed leaves without a source count or a final error. */
 export function chunksToCount(chunks: Chunk[]): Chunk[] {
   return chunks.filter((c) => c.status === 'completed' && c.check?.source === undefined && !(c.check?.error && (c.check.tries ?? 0) >= CHECK_TRIES));
+}
+
+/** Late recount: longest wait after the run finishes. */
+export const LATE_RECOUNT_MAX_MINUTES = 7 * 24 * 60;
+
+/**
+ * What the run saw in a chunk's window, to compare a late recount with: the Verify counts source
+ * count when there is one, else what the chunk delivered. Undefined when neither is known.
+ */
+export function lateBaseline(run: Pick<Run, 'config'>, c: Chunk): number | undefined {
+  return c.check?.source ?? deliveredCount(run, c).n;
+}
+
+/** Chunks a late recount still has to count. */
+export function chunksToRecount(chunks: Chunk[]): Chunk[] {
+  return chunks.filter((c) => c.status === 'completed' && c.late?.source === undefined && !(c.late?.error && (c.late.tries ?? 0) >= CHECK_TRIES));
+}
+
+/** One line for the log and the run page. */
+export function describeLate(lc: Pick<LateCheck, 'checked' | 'grew' | 'lateEvents'>): string {
+  const grew = lc.grew?.length ?? 0;
+  if (!grew) return `No late data: all ${(lc.checked ?? 0).toLocaleString()} chunks still hold what the run counted.`;
+  return `${grew.toLocaleString()} of ${(lc.checked ?? 0).toLocaleString()} chunks gained ${(lc.lateEvents ?? 0).toLocaleString()} events after the run counted them (data that arrived late). The run did not deliver those events.`;
 }

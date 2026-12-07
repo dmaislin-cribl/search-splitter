@@ -5,6 +5,7 @@ import {
   DEMO_DATASETS, DEMO_DEFAULTS, demoModel, METHOD_LABEL, STEP_TITLE, stepExplanation, type DemoChoices, type FlowMethod, type FlowStepId,
 } from '../../../shared/flowModel';
 import FlowDiagram from './FlowDiagram';
+import { usePanelView } from '../../lib/collapse';
 import { useFlowClock } from './useFlowClock';
 
 const METHODS: FlowMethod[] = ['lake', 'direct', 'export-lake', 'export-search', 'search'];
@@ -19,6 +20,8 @@ interface Props {
   /** Show the pick-the-data and plan choices. */
   controls?: boolean;
   periodMs?: number;
+  /** Lets the user minimize the demo (remembered per user under this key). */
+  collapseKey?: string;
 }
 
 const one = (k: Set<Key>) => String([...k][0]);
@@ -28,7 +31,9 @@ const one = (k: Set<Key>) => String([...k][0]);
  * datasets, range, chunk size and chunks at a time, and the diagram redraws; click a step to read
  * what it does for that method.
  */
-export default function FlowDemo({ method = DEMO_DEFAULTS.method, fixed, controls, periodMs = 16_000 }: Props) {
+export default function FlowDemo({ method = DEMO_DEFAULTS.method, fixed, controls, periodMs = 16_000, collapseKey }: Props) {
+  const view = usePanelView(collapseKey ?? 'flow:demo');
+  const collapsed = !!collapseKey && view.collapsed;
   const ref = useRef<HTMLDivElement>(null);
   const [c, setC] = useState<DemoChoices>({ ...DEMO_DEFAULTS, method });
   const [step, setStep] = useState<FlowStepId>('run');
@@ -41,7 +46,7 @@ export default function FlowDemo({ method = DEMO_DEFAULTS.method, fixed, control
   // A week of 1-hour chunks is fine; a year of hours is 8,760 chunks, still drawn as grouped squares.
   return (
     <div className="stack-md" ref={ref}>
-      {!fixed && (
+      {!fixed && !collapsed && (
         <ToggleButtonGroup
           aria-label="Delivery method"
           disallowEmptySelection
@@ -50,7 +55,7 @@ export default function FlowDemo({ method = DEMO_DEFAULTS.method, fixed, control
           items={METHODS.map((m) => ({ key: m, text: METHOD_LABEL[m] }))}
         />
       )}
-      {controls && (
+      {controls && !collapsed && (
         <div className="flow-demo-controls">
           <div className="stack-xs">
             <Text variant="body-sm-semibold">1. Datasets</Text>
@@ -87,6 +92,10 @@ export default function FlowDemo({ method = DEMO_DEFAULTS.method, fixed, control
         selected={step}
         onSelect={setStep}
         title={`${METHOD_LABEL[c.method]} · example run`}
+        collapsed={collapsed}
+        onToggleCollapsed={collapseKey ? view.toggle : undefined}
+        size={collapseKey ? view.size : 'full'}
+        onSizeChange={collapseKey ? view.setSize : undefined}
         badge={
           <div className="row-tight">
             <Pill variant="muted" appearance="highlight" inline>Made-up data</Pill>
@@ -97,11 +106,13 @@ export default function FlowDemo({ method = DEMO_DEFAULTS.method, fixed, control
           </div>
         }
       />
-      <div className={`flow-explain fs-${step}`} aria-live="polite">
-        <Text variant="body-md-semibold">{STEP_TITLE[step]}</Text>
-        <Text variant="body-sm-normal">{stepExplanation(step, c.method)}</Text>
-        <Text variant="body-sm-normal" color="subtle">{model.steps[step].detail}</Text>
-      </div>
+      {!collapsed && (
+        <div className={`flow-explain fs-${step}`} aria-live="polite">
+          <Text variant="body-md-semibold">{STEP_TITLE[step]}</Text>
+          <Text variant="body-sm-normal">{stepExplanation(step, c.method)}</Text>
+          <Text variant="body-sm-normal" color="subtle">{model.steps[step].detail}</Text>
+        </div>
+      )}
     </div>
   );
 }

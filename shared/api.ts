@@ -6,6 +6,9 @@ import type { UsageGroup } from './usageGroups.js';
 // Every path used here must be declared in config/policies.yml (policiesOnly / Strict mode).
 
 import type { LakeSearchVersion } from './types.js';
+import type { GitStatus, RoutesTable } from './streamRouting.js';
+import { ALERT_SEARCH_PREFIX, assertAppId, CRIBL_HTTP_ID } from './ids.js';
+import type { StoredNotification, SystemMessage } from './notify.js';
 import { cleanKql, kqlRequest, replyText, xContext, type ChatMessage } from './billy.js';
 export type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -325,20 +328,35 @@ export class CriblApi {
     return m && (m.sent ?? 0) > 0 ? m : undefined;
   }
 
-  /** Runs a short search and waits for it (UI helpers only; the engine never blocks like this). */
+  /**
+   * Waits for a job to finish (UI helpers only; the engine never blocks like this). Resolves true
+   * when it completed, false when `isCurrent` turned false first (the caller moved on). Throws with
+   * Cribl's reason when the job failed or was canceled, and `timeoutMessage` after `timeoutMs`.
+   * The job is left running on timeout; callers decide whether to cancel it.
+   */
+  async waitForJob(
+    id: string,
+    opts: { timeoutMs?: number; pollMs?: number; timeoutMessage?: string; isCurrent?: () => boolean; firstPollDelay?: boolean } = {},
+  ): Promise<boolean> {
+    const { timeoutMs = 90_000, pollMs = 1000, isCurrent = () => true } = opts;
+    const t0 = Date.now();
+    for (let first = true; ; first = false) {
+      if (!first || opts.firstPollDelay) await new Promise((r) => setTimeout(r, pollMs));
+      if (!isCurrent()) return false;
+      const st = await this.jobStatus(id);
+      if (isTerminalJobStatus(st)) {
+        if (st !== 'completed') throw new Error((await this.jobFailureReason(id)) ?? `The search ${st}.`);
+        return true;
+      }
+      if (Date.now() - t0 > timeoutMs) throw new Error(opts.timeoutMessage ?? `The search took longer than ${Math.round(timeoutMs / 1000)} seconds.`);
+    }
+  }
+
+  /** Runs a short search and waits for it (UI helpers only). Cancels it on failure or timeout. */
   async runAndWait(query: string, earliest: number, latest: number, limit: number, timeoutMs = 90_000, pollMs = 1000): Promise<{ rows: Record<string, unknown>[]; total?: number }> {
     const id = await this.createJob(query, earliest, latest);
-    const t0 = Date.now();
     try {
-      for (;;) {
-        const st = await this.jobStatus(id);
-        if (isTerminalJobStatus(st)) {
-          if (st !== 'completed') throw new Error((await this.jobFailureReason(id)) ?? `The search ${st}.`);
-          break;
-        }
-        if (Date.now() - t0 > timeoutMs) throw new Error(`The search took longer than ${Math.round(timeoutMs / 1000)} seconds.`);
-        await new Promise((r) => setTimeout(r, pollMs));
-      }
+      await this.waitForJob(id, { timeoutMs, pollMs });
       return await this.results(id, limit);
     } catch (e) {
       await this.cancelJob(id);
@@ -438,6 +456,7 @@ export class CriblApi {
 
   /** Replaces a Source (Cribl removes omitted fields, so pass the whole object). */
   async saveStreamInput(group: string, input: Record<string, unknown>): Promise<void> {
+    if (input.id !== CRIBL_HTTP_ID) throw new Error(`Refusing to change Source ${String(input.id)}: the app only turns on ${CRIBL_HTTP_ID}.`);
     const res = await this.call(this.gp(group, `/system/inputs/${encodeURIComponent(String(input.id))}`), {
       method: 'PATCH',
       headers: { 'content-type': 'application/json' },
@@ -454,7 +473,8 @@ export class CriblApi {
 
   /** Creates a Destination, or replaces it when it already exists (idempotent setup). */
   async putStreamOutput(group: string, output: Record<string, unknown>): Promise<void> {
-    const id = String(output.id);
+    const id = output.id;
+    assertAppId(id, 'Destination');
     const init = { headers: { 'content-type': 'application/json' }, body: JSON.stringify(output) };
     const res = await this.call(this.gp(group, '/system/outputs'), { method: 'POST', ...init });
     if (res.ok) return;
@@ -465,10 +485,18 @@ export class CriblApi {
 
   /** Deletes one of the app's own Destinations (search_splitter_*). Missing counts as deleted. */
   async deleteStreamOutput(group: string, id: string): Promise<void> {
-    if (!id.startsWith('search_splitter_')) throw new Error(`Refusing to delete Destination ${id}: the app only deletes its own.`);
+    assertAppId(id, 'Destination', 'delete');
     const res = await this.call(this.gp(group, `/system/outputs/${encodeURIComponent(id)}`), { method: 'DELETE' });
     if (res.status === 404) return;
     if (!res.ok) return toError(res);
+  }
+
+  /** Pipeline ids in a Worker Group, sorted, for the Route's Pipeline picker. */
+  async streamPipelines(group: string): Promise<string[]> {
+    const res = await this.call(this.gp(group, '/pipelines'));
+    if (!res.ok) return toError(res);
+    const items: { id?: unknown }[] = (await res.json())?.items ?? [];
+    return items.map((p) => (typeof p.id === 'string' ? p.id : '')).filter(Boolean).sort();
   }
 
   async streamPipelineExists(group: string, id: string): Promise<boolean> {
@@ -478,7 +506,7 @@ export class CriblApi {
     return ((await res.json())?.items ?? []).length > 0;
   }
 
-  async routesTable(group: string): Promise<import('./streamRouting.js').RoutesTable> {
+  async routesTable(group: string): Promise<RoutesTable> {
     const res = await this.call(this.gp(group, '/routes/default'));
     if (!res.ok) return toError(res);
     const t = (await res.json())?.items?.[0];
@@ -487,7 +515,7 @@ export class CriblApi {
   }
 
   /** Replaces the whole Routing table (Cribl removes routes left out, so pass every route). */
-  async saveRoutesTable(group: string, table: import('./streamRouting.js').RoutesTable): Promise<void> {
+  async saveRoutesTable(group: string, table: RoutesTable): Promise<void> {
     const res = await this.call(this.gp(group, '/routes/default'), {
       method: 'PATCH',
       headers: { 'content-type': 'application/json' },
@@ -497,23 +525,56 @@ export class CriblApi {
   }
 
   /** Uncommitted changes in a group's config. Undefined when versioning isn't available. */
-  async versionStatus(group: string): Promise<import('./streamRouting.js').GitStatus | undefined> {
+  async versionStatus(group: string): Promise<GitStatus | undefined> {
     const res = await this.call(this.gp(group, '/version/status'));
     if (res.status === 404 || res.status === 501) return undefined;
     if (!res.ok) return toError(res);
     return (await res.json())?.items?.[0];
   }
 
-  /** The group's files that changed since a commit (`/version/files?commit=`); undefined when the
-   * Leader doesn't offer it. Used to find committed changes that a deploy would make live too. */
+    /**
+   * Config files in the group's commits that are newer than `commit` (the version the group runs):
+   * other people's committed but undeployed changes, which a deploy would make live too.
+   * Cribl's /version/files?commit=X lists the files of commit X itself (a tree of path segments),
+   * so this walks the group's log (GET /m/<group>/version, newest first, only commits that touch
+   * the group) down to the deployed commit. When the deployed commit doesn't touch the group, the
+   * Leader log (GET /version) gives its date and every newer group commit counts. Undefined when
+   * the log can't be read (older Leaders), so callers say they couldn't check.
+   */
   async filesChangedSince(group: string, commit: string): Promise<string[] | undefined> {
+    const log = await this.versionLog(this.gp(group, `/version?count=${CHANGED_LOG_WINDOW}`));
+    if (!log) return undefined;
+    let at = log.findIndex((c) => sameCommit(c.hash, commit));
+    if (at < 0) {
+      const leader = await this.versionLog(`/version?count=${CHANGED_LOG_WINDOW * 2}`).catch(() => undefined);
+      const dep = leader?.find((c) => sameCommit(c.hash, commit));
+      const depAt = dep && gitDate(dep.date);
+      if (depAt === undefined) return undefined;
+      at = log.findIndex((c) => (gitDate(c.date) ?? Infinity) <= depAt);
+      if (at < 0) at = log.length;
+    }
+    const newer = log.slice(0, at).slice(0, MAX_CHANGED_COMMITS);
+    const files = await Promise.all(newer.map((c) => this.commitFilesOf(group, c.hash)));
+    return [...new Set(files.flat())].sort();
+  }
+
+  /** The files one commit changed in a group (GET /m/<group>/version/files?commit=<hash>). */
+  async commitFilesOf(group: string, commit: string): Promise<string[]> {
     const res = await this.call(this.gp(group, `/version/files?commit=${encodeURIComponent(commit)}`));
+    if (!res.ok) return toError(res);
+    return filePaths((await res.json())?.items?.[0]?.items);
+  }
+
+  /** A git log from GET /version (Leader) or /m/<group>/version: [{hash, date}], newest first. */
+  private async versionLog(path: string): Promise<{ hash: string; date?: string }[] | undefined> {
+    const res = await this.call(path);
     if (res.status === 404 || res.status === 501) return undefined;
     if (!res.ok) return toError(res);
-    const body = await res.json();
-    const first = body?.items?.[0];
-    const list: unknown[] = Array.isArray(first?.items) ? first.items : Array.isArray(body?.items) ? body.items : [];
-    return list.map((x) => (typeof x === 'string' ? x : (x as { name?: string })?.name)).filter((x): x is string => !!x);
+    const items: unknown = (await res.json())?.items;
+    if (!Array.isArray(items)) return undefined;
+    return items
+      .map((c) => ({ hash: String((c as { hash?: unknown })?.hash ?? ''), date: (c as { date?: string })?.date }))
+      .filter((c) => c.hash);
   }
 
   /** Commits only the given files in the group (effective config). Returns the commit id, or
@@ -579,12 +640,28 @@ export class CriblApi {
 
   /** A saved search, or undefined when it doesn't exist. Includes its notifications under
    * schedule.notifications.items. */
-  async getSavedSearch(id: string): Promise<{ id: string; schedule?: { notifications?: { items?: Array<{ id?: string }> } } } | undefined> {
+  async getSavedSearch(id: string): Promise<{ id: string; schedule?: { notifications?: { items?: StoredNotification[] } } } | undefined> {
     const res = await this.call(`/m/${SEARCH_GROUP}/search/saved/${encodeURIComponent(id)}`);
     if (res.status === 404) return undefined;
     if (!res.ok) return toError(res);
     const body = await res.json();
     return (body?.items ?? [body])[0];
+  }
+
+  /** Ids of the saved searches in Search, optionally only those starting with a prefix. */
+  async listSavedSearchIds(prefix = ''): Promise<string[]> {
+    const res = await this.call(`/m/${SEARCH_GROUP}/search/saved`);
+    if (!res.ok) return toError(res);
+    const body = await res.json();
+    return ((body?.items ?? []) as { id?: unknown }[]).map((s) => String(s.id ?? '')).filter((id) => id && id.startsWith(prefix));
+  }
+
+  /** Deletes one of the app's own alert saved searches (refuses any other id). Gone already is fine. */
+  async deleteSavedSearch(id: string): Promise<void> {
+    if (!id.startsWith(ALERT_SEARCH_PREFIX)) throw new Error(`Refusing to delete saved search ${id}: the app deletes only its own (${ALERT_SEARCH_PREFIX}…).`);
+    const res = await this.call(`/m/${SEARCH_GROUP}/search/saved/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (res.status === 404) return;
+    if (!res.ok) return toError(res);
   }
 
   /** Creates a saved search. Returns false if it already existed. */
@@ -609,6 +686,40 @@ export class CriblApi {
     if (res.status === 409) return false;
     if (!res.ok) return toError(res);
     return true;
+  }
+
+  /** Replaces a saved search's notification (PATCH /search/saved/:id/notifications/:notificationId). */
+  async updateSavedSearchNotification(savedId: string, notificationId: string, body: { id: string } & Record<string, unknown>): Promise<void> {
+    const res = await this.call(`/m/${SEARCH_GROUP}/search/saved/${encodeURIComponent(savedId)}/notifications/${encodeURIComponent(notificationId)}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) return toError(res);
+  }
+
+  /**
+   * Sends Cribl's test message through a notification target, like Test Target in Cribl
+   * (POST /notification-targets/:id/test). For email targets Cribl sends right away and answers
+   * with the delivery error when it fails, so this is how to check a target can deliver.
+   */
+  async testNotificationTarget(id: string, testEmails: string): Promise<void> {
+    const res = await this.call(`/notification-targets/${encodeURIComponent(id)}/test`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ testEmails }),
+    });
+    if (!res.ok) return toError(res);
+  }
+
+  /** Cribl System Message (the notification bell): POST /system/messages. */
+  async postSystemMessage(msg: SystemMessage): Promise<void> {
+    const res = await this.call('/system/messages', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(msg),
+    });
+    if (!res.ok) return toError(res);
   }
 
   // ---- Lake datasets -----------------------------------------------------------------------------
@@ -662,7 +773,6 @@ export class CriblApi {
   }
   // ---- Lakehouse engines ------------------------------------------------------------------------
 
-  /** Every lakehouse engine, with its size and status (provisioning, ready, failed, …). */
   /** Usage Groups visible to the caller (all of them for a Search Admin, else only their own). */
   async listUsageGroups(): Promise<UsageGroup[]> {
     const res = await this.call(`/m/${SEARCH_GROUP}/search/usage-groups`);
@@ -682,6 +792,7 @@ export class CriblApi {
     return (await res.json().catch(() => undefined))?.items?.[0];
   }
 
+  /** Every lakehouse engine, with its size and status (provisioning, ready, failed, …). */
   async listEngines(): Promise<LakehouseEngine[]> {
     const res = await this.call(`/m/${SEARCH_GROUP}/search/local_search/engines`);
     if (!res.ok) return toError(res);
@@ -864,5 +975,40 @@ export function newUuid(): string {
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (ch) => {
     const r = (Math.random() * 16) | 0;
     return (ch === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+  });
+}
+
+/** How many of a group's newest commits the undeployed-changes check reads. */
+const CHANGED_LOG_WINDOW = 100;
+/** At most this many undeployed commits are opened to list their files. */
+const MAX_CHANGED_COMMITS = 25;
+
+/** Full or abbreviated hashes of the same commit. */
+export function sameCommit(a: string, b: string): boolean {
+  return !!a && !!b && (a.startsWith(b) || b.startsWith(a));
+}
+
+/** Git log dates ("2026-08-19 19:31:44 +0000") as epoch ms. */
+export function gitDate(d: string | undefined): number | undefined {
+  if (!d) return undefined;
+  const iso = d.trim().replace(/^(\d{4}-\d{2}-\d{2}) /, '$1T').replace(/ ?([+-]\d{2})(\d{2})$/, '$1:$2');
+  const t = Date.parse(iso);
+  return Number.isFinite(t) ? t : undefined;
+}
+
+/**
+ * File paths from a /version/files listing: Cribl returns a tree of path segments
+ * ([{name:'groups', children:[{name:'default', children:[…]}]}]); plain strings or nodes whose name
+ * is already a full path are accepted too.
+ */
+export function filePaths(nodes: unknown, prefix = ''): string[] {
+  if (!Array.isArray(nodes)) return [];
+  return nodes.flatMap((n) => {
+    if (typeof n === 'string') return [prefix ? `${prefix}/${n}` : n];
+    const name = (n as { name?: unknown })?.name;
+    if (typeof name !== 'string' || !name) return [];
+    const path = prefix ? `${prefix}/${name}` : name;
+    const kids = (n as { children?: unknown }).children;
+    return Array.isArray(kids) && kids.length ? filePaths(kids, path) : [path];
   });
 }

@@ -27,7 +27,7 @@ describe('tour content', () => {
   it('has steps that each say something and point at real pages', async () => {
     const { TOUR_STEPS } = await import('../src/components/Tour.tsx').catch(() => ({ TOUR_STEPS: undefined }));
     if (!TOUR_STEPS) return; // UI module needs a DOM; covered by the browser check
-    const routes = ['/', '/runs/new', '/explore', '/jobs', '/datasets', '/settings', '/docs', '/schedules'];
+    const routes = ['/', '/runs/new', '/explore', '/jobs', '/datasets', '/settings', '/docs', '/schedules', '/templates', '/health'];
     for (const s of TOUR_STEPS) {
       expect(s.body.length).toBeGreaterThan(0);
       if (s.to) expect(routes).toContain(s.to);

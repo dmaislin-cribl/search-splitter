@@ -2,7 +2,7 @@ import { Alert, Button, Checkbox, Radio, RadioGroup, SelectField, Text, Toast, t
 import { Copy, Reload } from '@capra/icons';
 import { useEffect, useState } from 'react';
 import { CUSTOM_URL_GROUP, lakeOutputId, MAX_ROUTED_OUTPUTS, targetMarker } from '../../../shared/query';
-import { checkCriblHttp, CRIBL_HTTP_ID, MARKER_FIELD, pickableOutputs, preflightAdvice, readPreflight, routeFilter, type Preflight, type SourceCheck } from '../../../shared/streamRouting';
+import { checkCriblHttp, CRIBL_HTTP_ID, MARKER_FIELD, PASSTHRU, pickableOutputs, preflightAdvice, readPreflight, routeFilter, type Preflight, type SourceCheck } from '../../../shared/streamRouting';
 import type { StreamRouting } from '../../../shared/types';
 import { api } from '../../lib/clients';
 import { HelpHeading } from '../HelpTip';
@@ -25,6 +25,8 @@ interface GroupInfo {
   outputs?: Array<{ id: string; type: string }>;
   /** Uncommitted and undeployed changes in the group; undefined if it couldn't be read. */
   preflight?: Preflight;
+  /** Pipeline ids in the group; undefined if they couldn't be listed. */
+  pipelines?: string[];
   error?: string;
 }
 
@@ -35,8 +37,8 @@ function loadGroup(group: string, fresh = false): Promise<GroupInfo> {
   if (fresh) cache.delete(group);
   let p = cache.get(group);
   if (!p) {
-    p = Promise.all([api.streamInput(group, CRIBL_HTTP_ID), api.streamOutputs(group), readPreflight(api, group).catch(() => undefined)])
-      .then(([input, outputs, preflight]) => ({ check: checkCriblHttp(input), outputs: pickableOutputs(outputs), preflight }))
+    p = Promise.all([api.streamInput(group, CRIBL_HTTP_ID), api.streamOutputs(group), readPreflight(api, group).catch(() => undefined), api.streamPipelines(group).catch(() => undefined)])
+      .then(([input, outputs, preflight, pipelines]) => ({ check: checkCriblHttp(input), outputs: pickableOutputs(outputs), preflight, pipelines }))
       .catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
     cache.set(group, p);
   }
@@ -45,8 +47,8 @@ function loadGroup(group: string, fresh = false): Promise<GroupInfo> {
 
 /**
  * Where Stream sends what the run delivers to a Worker Group. Checks the group's Cribl HTTP Source
- * (send lands there), then either routes the events to chosen Destinations through one passthru
- * Route the run adds and later removes, or leaves Stream to the user and shows the filter to use.
+ * (send lands there), then either routes the events to chosen Destinations through one Route
+ * (passthru or a chosen Pipeline) the run adds and later removes, or leaves Stream to the user and shows the filter to use.
  */
 export default function StreamTargetPanel({ group, routing, onChange, runId, targetKey, showErr }: Props) {
   const custom = group === CUSTOM_URL_GROUP;
@@ -81,6 +83,14 @@ export default function StreamTargetPanel({ group, routing, onChange, runId, tar
       .map((id) => ({ id, label: id, description: 'cribl_lake (added when the run starts)' })),
   ];
   const chosen = routing.outputs;
+  const pipeline = routing.pipeline || PASSTHRU;
+  const via = pipeline === PASSTHRU ? 'passthru' : `Pipeline ${pipeline}`;
+  const pipelineItems = [...new Set([PASSTHRU, ...(info?.pipelines ?? []), pipeline])].map((id) => ({
+    id,
+    label: id,
+    description: id === PASSTHRU ? 'Events unchanged (recommended)' : undefined,
+  }));
+  const pipelineMissing = !!info?.pipelines && !info.pipelines.includes(pipeline);
   const forbidden = info?.error && /HTTP 403|forbidden|not authori/i.test(info.error);
 
   const status = custom ? (
@@ -102,7 +112,7 @@ export default function StreamTargetPanel({ group, routing, onChange, runId, tar
   return (
     <div className="stack-sm">
       <div className="row-between">
-        <HelpHeading help={`send delivers to the Worker Group's Cribl HTTP Source (${CRIBL_HTTP_ID}, port 10200). From there Stream's Routes decide where the events go. Route to Destinations adds one passthru Route for this run, matching only its events, and removes it when the run ends.`}>
+        <HelpHeading help={`send delivers to the Worker Group's Cribl HTTP Source (${CRIBL_HTTP_ID}, port 10200). From there Stream's Routes decide where the events go. Route to Destinations adds one Route for this run (through passthru unless you pick a Pipeline), matching only its events, and removes it when the run ends.`}>
           Stream delivery
         </HelpHeading>
         {!custom && (
@@ -147,6 +157,19 @@ export default function StreamTargetPanel({ group, routing, onChange, runId, tar
             }}
           />
           <LakeRouteTargets group={group} routing={routing} onChange={onChange} />
+          <SelectField
+            label="Pipeline"
+            canSearch
+            items={pipelineItems}
+            value={pipeline}
+            appearance={pipelineMissing ? 'warning' : 'default'}
+            helperText={pipelineMissing
+              ? `${group || 'default'} has no Pipeline ${pipeline}; the run stops at setup unless it exists by then.`
+              : pipeline === PASSTHRU
+                ? 'The Route sends the events through passthru, so they arrive as Search sent them.'
+                : `The Route sends the events through ${pipeline} before the Destinations. Check with Test that it keeps what you need.${reuse ? ' A reusable Route is one per Destination set and Pipeline.' : ''}`}
+            onChange={(k: Key | null) => set({ pipeline: k && String(k) !== PASSTHRU ? String(k) : undefined })}
+          />
           <RadioGroup
             name={`reuse-${targetKey}`}
             aria-label="Which Route"
@@ -164,13 +187,13 @@ export default function StreamTargetPanel({ group, routing, onChange, runId, tar
           </Text>
           <Text variant="body-sm-normal" color="subtle">
             {chosen.length === 0
-              ? 'Pick where the events should land. The run adds one passthru Route that matches only its own events and leaves every other Route as it is.'
+              ? `Pick where the events should land. The run adds one ${via} Route that matches only its own events and leaves every other Route as it is.`
               : chosen.length === 1
-                ? `One passthru Route at the top of ${group || 'default'}'s Routing table sends ${reuse ? 'the' : "this run's"} events, unchanged, to ${chosen[0]}.`
-                : `One passthru Route at the top of ${group || 'default'}'s Routing table sends ${reuse ? 'the' : "this run's"} events to one Output Router, which copies every event to all ${chosen.length}: ${chosen.join(', ')}.`}
+                ? `One ${via} Route at the top of ${group || 'default'}'s Routing table sends ${reuse ? 'the' : "this run's"} events${pipeline === PASSTHRU ? ', unchanged,' : ''} to ${chosen[0]}.`
+                : `One ${via} Route at the top of ${group || 'default'}'s Routing table sends ${reuse ? 'the' : "this run's"} events to one Output Router, which copies every event to all ${chosen.length}: ${chosen.join(', ')}.`}
             {reuse
-              ? ` The events carry ${MARKER_FIELD}="${marker}" (the same for every run to these Destinations) so the Route can find them; passthru keeps that field. ${routing.deploy === 'manual' ? `When the Route is added, you commit the Routes file${chosen.length > 1 ? ' and the Destinations file' : ''} and deploy ${group || 'default'} in Stream.` : `When the Route is added, the app commits only the Routes file${chosen.length > 1 ? ' and the Destinations file' : ''} and deploys ${group || 'default'}.`}`
-              : ` The events carry ${MARKER_FIELD}="${marker}" so the Route can find them; passthru keeps that field. ${routing.deploy === 'manual' ? `When the Route is added and removed, you commit the Routes file${chosen.length > 1 ? ' and the Destinations file' : ''} and deploy ${group || 'default'} in Stream.` : `When the Route is added and removed, the app commits only the Routes file${chosen.length > 1 ? ' and the Destinations file' : ''} and deploys ${group || 'default'}.`}`}
+              ? ` The events carry ${MARKER_FIELD}="${marker}" (the same for every run to these Destinations) so the Route can find them. ${routing.deploy === 'manual' ? `When the Route is added, you commit the Routes file${chosen.length > 1 ? ' and the Destinations file' : ''} and deploy ${group || 'default'} in Stream.` : `When the Route is added, the app commits only the Routes file${chosen.length > 1 ? ' and the Destinations file' : ''} and deploys ${group || 'default'}.`}`
+              : ` The events carry ${MARKER_FIELD}="${marker}" so the Route can find them. ${routing.deploy === 'manual' ? `When the Route is added and removed, you commit the Routes file${chosen.length > 1 ? ' and the Destinations file' : ''} and deploy ${group || 'default'} in Stream.` : `When the Route is added and removed, the app commits only the Routes file${chosen.length > 1 ? ' and the Destinations file' : ''} and deploys ${group || 'default'}.`}`}
           </Text>
           <RadioGroup
             name={`deploy-${targetKey}`}

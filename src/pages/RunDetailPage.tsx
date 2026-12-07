@@ -31,6 +31,8 @@ import { failureGroups, runStats, type Segment } from '../../shared/stats';
 import { validateRun, type CheckState } from '../../shared/validate';
 import RunTimeline from '../components/RunTimeline';
 import LiveFlow from '../components/flow/LiveFlow';
+import LateDataCard from '../components/LateDataCard';
+import { canDrive, NEWER_RUN_TEXT } from '../../shared/migrate';
 import StreamRoutingCard from '../components/StreamRoutingCard';
 import { routedTargets as routedTargetsOf } from '../../shared/streamRouting';
 import { runAgainState } from '../lib/templates';
@@ -44,6 +46,7 @@ import { useAppState, useRun } from '../lib/hooks';
 import { store } from '../lib/clients';
 import HelpTip, { HelpHeading } from '../components/HelpTip';
 import ResizeModal from '../components/ResizeModal';
+import SaveTemplateModal from '../components/SaveTemplateModal';
 import ChunkQueriesDrawer from '../components/ChunkQueriesDrawer';
 import DiagnoseModal, { DiagnosisView } from '../components/DiagnoseModal';
 import { slowestChunk, type Diagnosis } from '../../shared/flow';
@@ -142,6 +145,7 @@ export default function RunDetailPage() {
   const [resizeOpen, setResizeOpen] = useState(false);
   const [queriesOpen, setQueriesOpen] = useState(false);
   const [diagOpen, setDiagOpen] = useState(false);
+  const [templateOpen, setTemplateOpen] = useState(false);
   const [diagnosis, setDiagnosis] = useState<Diagnosis>();
   useEffect(() => {
     let live = true;
@@ -346,6 +350,8 @@ export default function RunDetailPage() {
               {slowestChunk(run) && <Menu.Item label="Diagnose slowness" onPress={() => setDiagOpen(true)} />}
               {run.status === 'running' && <Menu.Item label="Change chunks at a time" onPress={() => setResizeOpen(true)} />}
               {active && <Menu.Item label="Copy settings to a new run" onPress={() => navigate('/runs/new', { state: runAgainState(run) })} />}
+              <Menu.Item label="Save as template" onPress={() => setTemplateOpen(true)} />
+              <Menu.Item label="Logs: searches, errors and alerts" onPress={() => navigate(`/logs?run=${encodeURIComponent(run.id)}`)} />
               {run.engine === 'browser' && backend?.available && (active ? true : run.status !== 'completed') && (
                 <Menu.Item label="Run on Cribl (server-side)" onPress={confirmMove} />
               )}
@@ -356,6 +362,7 @@ export default function RunDetailPage() {
         }
         navigation={<TabNav aria-label="Run sections" activeKey={tab} items={tabs} />}
       />
+      <SaveTemplateModal isOpen={templateOpen} config={run.config} onClose={() => setTemplateOpen(false)} />
       <ResizeModal
         run={run}
         isOpen={resizeOpen}
@@ -367,6 +374,11 @@ export default function RunDetailPage() {
       <DiagnoseModal run={run} isOpen={diagOpen} onClose={() => setDiagOpen(false)} onDone={setDiagnosis} />
       <ChunkQueriesDrawer isOpen={queriesOpen} onClose={() => setQueriesOpen(false)} config={run.config} runId={run.id} chunks={leaves} tz={run.config.timeZone} />
       <div className="content">
+        {!canDrive(run) && (
+          <div className="span-12">
+            <Alert appearance="warning" title="Written by a newer version of the app">{NEWER_RUN_TEXT}</Alert>
+          </div>
+        )}
         {run.status === 'running' && waitingToStart(run, Date.now()) && (
           <div className="span-12">
             <Alert appearance="info" title={`Starts ${fmtTime(Math.floor(run.startAt! / 1000), run.config.timeZone).slice(0, 16)}`}>
@@ -484,6 +496,7 @@ export default function RunDetailPage() {
         <div className="span-12">
           <LiveFlow run={run} onOpen={(step) => navigate(`/runs/${run.id}${step === 'check' ? '/validation' : step === 'notify' || step === 'data' || step === 'plan' ? '/activity' : step === 'deliver' && run.config.delivery === 'search' ? '/results' : ''}`)} />
         </div>
+        {run.lateCheck && <div className="span-12"><LateDataCard run={run} /></div>}
         {run.streamSetup?.length || routedTargetsOf(run.config).length ? (
           <div className="span-12">
             <StreamRoutingCard run={run} busy={busy === 'Clean up the Stream Route'} onCleanup={(mode) => act('Clean up the Stream Route', () => sendCommand(run, 'cleanupStream', mode ? { cleanupMode: mode } : {}), 'Cleanup requested. The engine does it within a minute.')} />

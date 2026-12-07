@@ -68,6 +68,8 @@ export interface Chunk {
   countIsMinimum?: boolean;
   /** Verify counts: what the query matches in this chunk's window, from a count search. */
   check?: ChunkCheck;
+  /** Late recount: the count of the window some minutes after the run finished. */
+  late?: ChunkCheck;
   /** Chunk id this one was split from, when auto-split created it. */
   splitFrom?: string;
   error?: string;
@@ -111,6 +113,21 @@ export interface ChunkCheck {
   source?: number;
   tries?: number;
   error?: string;
+}
+
+/** Counts each completed chunk's window again some minutes after the run finished (RunConfig.lateRecountMinutes). */
+export interface LateCheck {
+  state: StepStatus;
+  /** Epoch ms: when the recount starts. */
+  dueAt: number;
+  startedAt?: number;
+  finishedAt?: number;
+  /** Chunks counted again. */
+  checked?: number;
+  /** Chunks whose window now holds more events than when the run counted it. */
+  grew?: Array<{ id: string; earliest: number; latest: number; before: number; after: number }>;
+  /** Events the windows gained in all. */
+  lateEvents?: number;
 }
 
 export interface CountCheck {
@@ -164,6 +181,8 @@ export interface StreamRouting {
   /** Route mode: Cribl Lake Destinations the app creates (id search_splitter_lake_<dataset>) and
    * routes to, each for a Lake dataset it creates first if asked. Their ids are also in `outputs`. */
   lakeOutputs?: LakeOutputPlan[];
+  /** Route mode: the Pipeline the Route sends events through (default passthru, unchanged). */
+  pipeline?: string;
 }
 
 /** A Cribl Lake Destination the app creates in Stream for one Lake dataset (lake `default`). */
@@ -185,6 +204,8 @@ export interface StreamSetup {
   routerId?: string;
   /** A reusable Route (StreamRouting.reuse): kept after the run, shared with other runs. */
   shared?: boolean;
+  /** The Pipeline the Route uses; absent means passthru. */
+  pipeline?: string;
   /** Reusable Route: it was already in place, so this run committed and deployed nothing. */
   reused?: boolean;
   /** Waiting for someone to act in Stream: 'commit' (manual mode: commit and deploy the files) or
@@ -386,6 +407,9 @@ export interface RunConfig {
   /** After the run's own counts settle, count what the query matches in each chunk's window and
    * compare it with what the chunk delivered (shared/countCheck.ts). One extra count search per chunk. */
   verifyCounts?: boolean;
+  /** Minutes after the run finishes to count each chunk's window again and report chunks that
+   * gained events (data that arrived late). 0 or missing = off. Reports only; nothing is resent. */
+  lateRecountMinutes?: number;
 }
 
 export interface RunAlert {
@@ -470,8 +494,8 @@ export interface LogEntry {
 
 export interface Run {
   id: string;
-  /** Schema version of this document, for future migrations. */
-  v: 2;
+  /** Schema version of this document (shared/migrate.ts RUN_SCHEMA_VERSION). */
+  v: number;
   config: RunConfig;
   engine: EngineKind;
   status: RunStatus;
@@ -496,7 +520,7 @@ export interface Run {
   part?: { n: number; of: number };
   approval?: RunApproval;
   /** What New run estimated when the run was created, for the run page before chunk timings exist. */
-  estimate?: { totalSeconds?: number; events?: number; bytes?: number; searchSeconds?: number };
+  estimate?: { totalSeconds?: number; events?: number; bytes?: number; searchSeconds?: number; searches?: number; streamBytes?: number };
   /** Launch limit lowered after Cribl throttled new searches; raised again as launches succeed. */
   throttle?: { limit: number; at: number };
   /** Throughput tuning (RunConfig.tuneConcurrency): the current limit and what each limit delivered. */
@@ -507,6 +531,8 @@ export interface Run {
   startAt?: number;
   /** Verify counts against the source (RunConfig.verifyCounts). */
   countCheck?: CountCheck;
+  /** Late recount (RunConfig.lateRecountMinutes). */
+  lateCheck?: LateCheck;
   /** Jobs the engine asked Cribl to cancel without success yet; retried on later steps. */
   pendingCancels?: string[];
   /** When the finish alert was handled, and how. */
@@ -612,4 +638,4 @@ export const DEFAULT_SETTINGS: Settings = {
   approvalSearchHours: 24,
 };
 
-export const CACHE_DATASET_PREFIX = 'SearchChunker2_Cache_';
+export { CACHE_DATASET_PREFIX } from './ids.js';

@@ -47,7 +47,7 @@ export const TOUR_STEPS: TourStep[] = [
     to: '/runs/new',
     body: [
       'Direct to Stream sends each chunk to a Worker Group. Lake cache saves everything first and sends once you confirm. Export writes to a Lake or Lakehouse (Search) dataset you keep. Search only leaves the results in Cribl Search.',
-      'For Stream, Route to Destinations adds a Route that sends only this run\'s events to the Destinations or Cribl Lake datasets you pick. The app commits and deploys only its own files, waits when other changes would deploy too, or leaves the commit and deploy to you.',
+      'For Stream, Route to Destinations adds a Route that sends only this run\'s events, through passthru or a Pipeline you pick, to the Destinations or Cribl Lake datasets you pick. Start lists exactly what changes in each Worker Group. The app commits and deploys only its own files, waits when other changes would deploy too, or leaves the commit and deploy to you.',
       'Exports and sends keep their results in Cribl Search history (tee=true) by default. New Lake datasets are type v2 unless you choose v1. For big exports a Recommended approach card explains when Direct to Stream would be faster; nothing changes unless you choose it.',
     ],
   },
@@ -70,7 +70,15 @@ export const TOUR_STEPS: TourStep[] = [
     to: '/schedules',
     body: [
       'In New run, choose Schedule… to start the run later, or repeat it every few hours, days or weeks. Each repeat covers the period that just ended, so the destination gets every event once.',
-      'The Schedules page lists them all. Turn one off or on, open it in New run, or delete it; the runs it started stay.',
+      'The Schedules page lists them all. Turn one off or on, open it in New run, or delete it; the runs it started stay. Continue from the last good chunk makes the next run cover what a failed run missed.',
+    ],
+  },
+  {
+    title: 'Templates, Health and Logs',
+    to: '/templates',
+    body: [
+      'Save as template, in New run or a run\'s … menu, keeps every setting under a name. Templates lists them: start a run from one, or export and import them as JSON.',
+      'Health shows whether the server-side engine is working, its errors by area, and what each waiting run is waiting for. Logs shows every search the app started, its errors and its alert notifications, and nothing else.',
     ],
   },
   {

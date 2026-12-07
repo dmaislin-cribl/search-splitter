@@ -5,6 +5,7 @@ import { countChunks } from '../../../shared/chunking';
 import { flowLabels, modelFromRun, simulatedRun, type FlowStepId } from '../../../shared/flowModel';
 import type { RunConfig } from '../../../shared/types';
 import FlowDiagram from './FlowDiagram';
+import { usePanelView } from '../../lib/collapse';
 import { useFlowClock } from './useFlowClock';
 
 /** Previews never simulate more chunks than this; longer plans are drawn from their first part. */
@@ -25,6 +26,7 @@ interface Props {
  */
 function DraftPreview({ config, eventsPerChunk, selected, onSelect }: Props) {
   const ref = useRef<HTMLDivElement>(null);
+  const view = usePanelView('flow:newrun');
   const clock = useFlowClock(ref, 14_000, 0.4);
   const valid = config.latest > config.earliest && config.chunkSeconds > 0;
   const cfg = useMemo(() => {
@@ -45,6 +47,10 @@ function DraftPreview({ config, eventsPerChunk, selected, onSelect }: Props) {
         model={model}
         selected={selected}
         onSelect={onSelect}
+        collapsed={view.collapsed}
+        onToggleCollapsed={view.toggle}
+        size={view.size}
+        onSizeChange={view.setSize}
         title={valid ? 'Your run, step by step' : 'Your run (set a time range to see your own chunks)'}
         badge={
           <div className="row-tight">

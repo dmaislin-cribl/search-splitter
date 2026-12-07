@@ -1,0 +1,93 @@
+# On a v* tag: check, package with the tag's version, publish a GitHub Release with the .tgz and its
+# SHA-256, delete older releases and their tags, and refresh dmaislin-cribl/search-splitter-app (the
+# packaged repo that Cribl's Import from Git reads). The last step needs the APP_REPO_TOKEN secret:
+# a fine-grained token with Contents read/write on search-splitter-app only. Without it the step is
+# skipped with a warning and the app repo must be refreshed by hand (README "Releasing").
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      APP_REPO: dmaislin-cribl/search-splitter-app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Version from tag
+        id: v
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          SOURCE="$(node -p "require('./package.json').version")"
+          if [ "$VERSION" != "$SOURCE" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $SOURCE. Bump package.json and the README first."
+            exit 1
+          fi
+          grep -q "| Version | $VERSION |" README.md || { echo "::error::README Version row is not $VERSION"; exit 1; }
+          node scripts/release-notes.mjs "$VERSION" > /dev/null
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: node scripts/check-leaks.mjs
+      - name: Package
+        run: npm run package -- --version "${{ steps.v.outputs.version }}"
+      - name: Verify package and write checksum
+        working-directory: build
+        run: |
+          TGZ="search-splitter-${{ steps.v.outputs.version }}.tgz"
+          node ../scripts/verify-package.mjs "$TGZ" "${{ steps.v.outputs.version }}"
+          sha256sum "$TGZ" > "$TGZ.sha256"
+          cat "$TGZ.sha256"
+      - name: Publish the release
+        run: |
+          V="${{ steps.v.outputs.version }}"
+          gh release create "v$V" "build/search-splitter-$V.tgz" "build/search-splitter-$V.tgz.sha256" \
+            --title "Search Splitter $V" \
+            --notes "$(node scripts/release-notes.mjs "$V")" \
+            --verify-tag
+      - name: Delete older releases and their tags
+        run: |
+          gh release list --limit 100 --json tagName --jq '.[].tagName' | while read -r tag; do
+            [ "$tag" = "$GITHUB_REF_NAME" ] || gh release delete "$tag" --yes --cleanup-tag
+          done
+          git fetch --tags --force
+          for tag in $(git tag -l 'v*'); do
+            [ "$tag" = "$GITHUB_REF_NAME" ] || git push origin ":refs/tags/$tag" || true
+          done
+      - name: Refresh search-splitter-app
+        env:
+          APP_REPO_TOKEN: ${{ secrets.APP_REPO_TOKEN }}
+        run: |
+          if [ -z "$APP_REPO_TOKEN" ]; then
+            echo "::warning::APP_REPO_TOKEN is not set, so $APP_REPO was not refreshed. Do it by hand (README, Releasing)."
+            exit 0
+          fi
+          V="${{ steps.v.outputs.version }}"
+          git clone --depth 1 "https://x-access-token:${APP_REPO_TOKEN}@github.com/${APP_REPO}.git" app
+          find app -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          tar -xzf "build/search-splitter-$V.tgz" -C app
+          cp README.md app/README.md
+          cd app
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then echo "Nothing changed"; exit 0; fi
+          git commit -m "Search Splitter $V"
+          git push origin HEAD:main

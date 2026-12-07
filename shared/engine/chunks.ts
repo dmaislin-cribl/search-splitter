@@ -1,0 +1,386 @@
+// Chunk searches: launch, poll, throttle on 429/queue-full, split, adapt sizes.
+import { ApiError, isTerminalJobStatus } from '../api.js';
+import { isUnstarted, launchOrder, leafChunks, splitChunk } from '../chunking.js';
+import { isStalled, progressDue, recordProgress, tuneFlow } from '../flow.js';
+import { keptResultsCapCount, rowLimitApplies } from '../limits.js';
+import { chunkQuery, newCacheTag, writesAsItRuns } from '../query.js';
+import type { Chunk, Run, RunStatus } from '../types.js';
+import { type EngineDeps, LAUNCH_GRACE_MS, MAX_POLL_ERRORS, type PollErrors, backoffMs, errMessage, failAttempt, log, permissionFailure, permissionHint } from './core.js';
+
+export async function pollChunks(run: Run, deps: EngineDeps): Promise<void> {
+  const timeoutMs = run.config.jobTimeoutMinutes * 60_000;
+  for (const c of run.chunks as PollErrors[]) {
+    const now = deps.now();
+    if (c.status === 'launching' && !c.jobId) {
+      // Intent recorded but the job id never came back: the engine died during the launch.
+      if ((c.launchedAt ?? 0) + LAUNCH_GRACE_MS > now) continue;
+      if (writesAsItRuns(run.config.delivery)) {
+        c.status = 'failed';
+        c.completedAt = now;
+        c.error = `The engine stopped while launching this chunk, so it may or may not have run and ${run.config.delivery === 'export' ? 'written events to the dataset' : 'sent events'}. Check the destination, then use Retry if needed.`;
+        log(run, now, 'error', c.error, c.id);
+      } else {
+        // Search-only results are not delivered anywhere, and Lake reads only the tagged attempt
+        // that completes, so relaunching cannot duplicate data.
+        c.status = 'pending';
+        log(run, now, 'warn', 'Launch was interrupted; launching again.', c.id);
+      }
+      continue;
+    }
+    if (c.status !== 'running' || !c.jobId) continue;
+    if (deps.canSpend && !deps.canSpend(3)) return;
+
+    let status: string;
+    try {
+      status = await deps.api.jobStatus(c.jobId);
+      delete c.pollErrors;
+    } catch (e) {
+      // The job's outcome is unknown. Search-only and Lake attempts can safely run again (Lake reads
+      // only the tag of the attempt that completes); direct and export ones may already have written.
+      const safe = retrySafe(run);
+      const unsure = safe ? '' : ` It may have ${run.config.delivery === 'export' ? 'written events to the dataset' : 'sent events'}, so it was not run again automatically. Check the destination, then use Retry if needed.`;
+      if (e instanceof ApiError && e.status === 404) {
+        failAttempt(run, c, now, `The search job no longer exists in Cribl Search.${unsure}`, safe);
+      } else if ((c.pollErrors = (c.pollErrors ?? 0) + 1) >= MAX_POLL_ERRORS) {
+        const jobId = c.jobId;
+        const canceled = await deps.api.cancelJob(jobId);
+        if (!canceled) rememberCancel(run, jobId);
+        failAttempt(run, c, now, `Could not check the job status: ${errMessage(e)}${unsure}`, safe);
+      }
+      continue;
+    }
+    c.jobStatus = status;
+
+    if (!isTerminalJobStatus(status)) {
+      if (status === 'running' && run.config.stallMinutes && progressDue(c, now) && (!deps.canSpend || deps.canSpend(4))) {
+        const p = await deps.api.jobProgress(c.jobId);
+        if (p) recordProgress(c, p.value, p.out, now);
+      }
+      if (status === 'running' && isStalled(c, run.config.stallMinutes, now)) {
+        await handleStall(run, c, now, deps);
+        continue;
+      }
+      if (c.startedAt && now - c.startedAt > timeoutMs) {
+        if (!(await deps.api.cancelJob(c.jobId))) rememberCancel(run, c.jobId);
+        if (run.config.adaptive && run.config.delivery === 'search') {
+          const halves = splitChunk(c, run.config.minChunkSeconds);
+          if (halves) {
+            c.status = 'split';
+            c.completedAt = now;
+            c.error = `Timed out after ${run.config.jobTimeoutMinutes} minutes.`;
+            run.chunks.splice(run.chunks.indexOf(c) + 1, 0, ...halves);
+            log(run, now, 'info', `Timed out after ${run.config.jobTimeoutMinutes} minutes. Split into ${halves[0].id} and ${halves[1].id} (adaptive chunk sizing).`, c.id);
+            continue;
+          }
+        }
+        failAttempt(run, c, now, `Timed out after ${run.config.jobTimeoutMinutes} minutes.`, !writesAsItRuns(run.config.delivery));
+      }
+      continue;
+    }
+    if (status !== 'completed') {
+      const reason = (await deps.api.jobFailureReason(c.jobId)) ?? `The search ${status}.`;
+      const hint = permissionHint(reason);
+      if (hint) {
+        permissionFailure(run, c, now, hint);
+      } else if (isQueueFull(reason)) {
+        // Cribl canceled the job because its search queue was full: it never ran, so this is
+        // throttling, not a failure of the chunk.
+        delete c.jobId;
+        throttle(run, c, now, run.chunks.filter((x) => x.status === 'running' || x.status === 'launching').length, reason);
+      } else if (status === 'canceled') {
+        failAttempt(run, c, now, reason, false);
+      } else if (retrySafe(run)) {
+        failAttempt(run, c, now, reason, true);
+      } else {
+        // A direct or export job failed part-way: retry on its own only if it delivered nothing.
+        const m = run.config.delivery === 'direct' ? await deps.api.sendMetrics(c.jobId).catch(() => undefined) : undefined;
+        const nothingSent = !!m && (m.sent ?? 0) === 0 && (m.dropped ?? 0) === 0;
+        failAttempt(
+          run, c, now,
+          nothingSent ? reason : `${reason} It may already have ${run.config.delivery === 'export' ? 'written some events to the dataset' : 'sent some events'}, so it was not run again automatically. Check the destination, then use Retry if needed.`,
+          nothingSent,
+        );
+      }
+      continue;
+    }
+    await completeChunk(run, c, deps);
+  }
+}
+
+/**
+ * A running chunk made no progress for stallMinutes: cancel it, then retry it where that cannot
+ * duplicate data (search-only, Lake cache, tagged exports, or a send that delivered nothing yet).
+ * A chunk that stalls a second time is split in half when it can be.
+ */
+async function handleStall(run: Run, c: PollErrors, now: number, deps: EngineDeps): Promise<void> {
+  const jobId = c.jobId!;
+  if (!(await deps.api.cancelJob(jobId))) rememberCancel(run, jobId);
+  c.stalls = (c.stalls ?? 0) + 1;
+  const mins = run.config.stallMinutes!;
+  const why = `Made no progress for ${mins} minutes, so its search was canceled${c.stalls > 1 ? ` (stall ${c.stalls})` : ''}.`;
+  const safe = retrySafe(run) || (run.config.delivery === 'direct' && (c.progress?.out ?? 0) === 0);
+  if (safe && c.stalls >= 2) {
+    const halves = splitChunk(c, run.config.minChunkSeconds);
+    if (halves) {
+      c.lastJobId = jobId;
+      c.status = 'split';
+      c.completedAt = now;
+      c.error = why;
+      run.chunks.splice(run.chunks.indexOf(c) + 1, 0, ...halves);
+      log(run, now, 'warn', `${why} It stalled before too, so it was split into ${halves[0].id} and ${halves[1].id}.`, c.id);
+      return;
+    }
+  }
+  failAttempt(
+    run, c, now,
+    safe ? why : `${why} It may already have ${run.config.delivery === 'export' ? 'written some events to the dataset' : 'sent some events'}, so it was not run again automatically. Check the destination, then use Retry if needed.`,
+    safe,
+  );
+}
+
+async function completeChunk(run: Run, c: Chunk, deps: EngineDeps): Promise<void> {
+  const now = deps.now();
+  const { delivery, rowLimit } = run.config;
+  if (delivery === 'direct') {
+    const m = await deps.api.sendMetrics(c.jobId!);
+    c.sentCount = m?.sent;
+    c.droppedCount = m?.dropped;
+    c.eventCount = m?.sent ?? (run.config.send?.tee ? await deps.api.resultCount(c.jobId!) : undefined);
+  } else if (delivery === 'search') {
+    c.eventCount = await deps.api.resultCount(c.jobId!);
+  } else if (delivery === 'export') {
+    // Export reports what it wrote. Tagged runs replace this with an exact count after the run.
+    // With tee=true the job keeps the events instead of export statistics, so count those.
+    if (run.config.export?.tee) {
+      c.eventCount = await deps.api.resultCount(c.jobId!);
+      c.sentCount = c.eventCount;
+    } else {
+      const m = await deps.api.exportStats(c.jobId!);
+      c.sentCount = m?.sent;
+      c.droppedCount = m?.dropped;
+      c.eventCount = m?.sent;
+    }
+  }
+  else if (delivery === 'lake') {
+    // The verify step reads the exact counts from the cache. What the export reported writing is
+    // a floor for them, so verify never settles on a cache that is still filling (or empty).
+    const m = await deps.api.exportStats(c.jobId!).catch(() => undefined);
+    if (m?.sent !== undefined) c.writtenCount = m.sent;
+    else delete c.writtenCount;
+  }
+  // Lake: counts come from the verify step, which reads the cache itself.
+  // The row limit caps what a job keeps, not what export writes (shared/limits.ts).
+  const atLimit = rowLimit > 0 && c.eventCount !== undefined && c.eventCount >= rowLimit;
+  c.maybeTruncated = atLimit && rowLimitApplies(run.config);
+  c.countIsMinimum = atLimit && keptResultsCapCount(run.config);
+  if (!c.countIsMinimum) delete c.countIsMinimum;
+  c.completedAt = now;
+  c.jobStatus = 'completed';
+  delete c.error;
+
+  if (c.maybeTruncated && run.config.autoSplit && delivery === 'search' && trySplit(run, c, now)) return;
+
+  c.status = 'completed';
+  if (c.droppedCount) {
+    c.error = `${c.droppedCount.toLocaleString()} events were dropped by the ${delivery === 'export' ? 'export' : 'send'} operator.`;
+    log(run, now, 'warn', c.error, c.id);
+  }
+  if (c.maybeTruncated) {
+    log(run, now, 'warn', `Returned ${c.eventCount?.toLocaleString()} events, at or above the row limit. Results may be truncated.`, c.id);
+  }
+  if (c.countIsMinimum) {
+    log(run, now, 'info', `The search job kept only the first ${c.eventCount?.toLocaleString()} results (tee=true), so at least that many events were exported. The export itself wrote every event${run.config.export?.tag ? '; the exact count follows when the run finishes' : ''}.`, c.id);
+  }
+}
+
+/** Replaces `c` with two halves. Returns false when the chunk is already at the minimum size. */
+export function trySplit(run: Run, c: Chunk, now: number): boolean {
+  const halves = splitChunk(c, run.config.minChunkSeconds);
+  if (!halves) {
+    log(run, now, 'warn', 'Hit the row limit but is already at the minimum chunk size, so it was not split.', c.id);
+    return false;
+  }
+  c.status = 'split';
+  const idx = run.chunks.indexOf(c);
+  run.chunks.splice(idx + 1, 0, ...halves);
+  log(run, now, 'info', `Hit the row limit (${c.eventCount?.toLocaleString()} events). Split into ${halves[0].id} and ${halves[1].id}.`, c.id);
+  return true;
+}
+
+/**
+ * Whether a chunk whose last attempt may have written can be launched again without asking.
+ * Search-only and Lake-cache runs: yes (Lake reads only the tag of the attempt that completes).
+ * Tagged exports: yes, because every row carries its attempt's tag, so leftovers are counted and
+ * can be filtered out. Direct to Stream and untagged exports: no, a retry could duplicate events.
+ */
+export function retrySafe(run: Run): boolean {
+  if (!writesAsItRuns(run.config.delivery)) return true;
+  return run.config.delivery === 'export' && !!run.config.export?.tag;
+}
+
+/** Cribl canceled the job because its search queue was full ("Search queue limit reached"). */
+export function isQueueFull(reason: string): boolean {
+  return /queue limit reached|search queue (is )?full|too many (concurrent|queued) searches/i.test(reason);
+}
+
+/** Cribl is refusing new searches: give the attempt back, back off, and lower the run's launch limit. */
+export function throttle(run: Run, c: PollErrors, now: number, inFlight: number, reason?: string, retryAfterMs?: number): void {
+  c.attempts -= 1;
+  if (c.tries) c.tries -= 1;
+  c.status = 'pending';
+  c.jobStatus = 'throttled';
+  c.throttles = (c.throttles ?? 0) + 1;
+  c.notBefore = now + Math.max(backoffMs(c.throttles), Math.min(retryAfterMs ?? 0, 10 * 60_000));
+  delete (c as PollErrors).pollErrors;
+  const lowered = Math.max(1, Math.min(run.throttle?.limit ?? run.config.concurrency, inFlight || 1) - (inFlight > 1 ? 1 : 0));
+  if (!run.throttle || lowered < run.throttle.limit) {
+    run.throttle = { limit: lowered, at: now };
+    log(run, now, 'warn', `${reason ? `${reason} ` : ''}Cribl Search is throttling new searches; running at most ${lowered} at a time for now, and raising it again as searches are accepted.`, c.id);
+  } else run.throttle.at = now;
+}
+
+/** Keeps a job whose cancel failed, so later steps try again (it may still be running or sending). */
+export function rememberCancel(run: Run, jobId: string): void {
+  run.pendingCancels = [...new Set([...(run.pendingCancels ?? []), jobId])].slice(-200);
+}
+
+/** Retries cancels that failed earlier. Runs on every step, including for stopped runs. */
+export async function retryCancels(run: Run, deps: EngineDeps): Promise<void> {
+  if (!run.pendingCancels?.length) return;
+  const left: string[] = [];
+  for (const id of run.pendingCancels) {
+    if (deps.canSpend && !deps.canSpend(2)) {
+      left.push(id);
+      continue;
+    }
+    if (!(await deps.api.cancelJob(id))) left.push(id);
+  }
+  if (left.length) run.pendingCancels = left;
+  else {
+    delete run.pendingCancels;
+    log(run, deps.now(), 'info', 'Canceled the searches that could not be canceled earlier.');
+  }
+}
+
+export async function launchChunks(run: Run, deps: EngineDeps): Promise<void> {
+  const inFlight = run.chunks.filter((c) => c.status === 'running' || c.status === 'launching').length;
+  const now0 = deps.now();
+  // After throttling, raise the limit by one every THROTTLE_RECOVER_MS without another refusal.
+  if (run.throttle && now0 - run.throttle.at >= THROTTLE_RECOVER_MS) {
+    run.throttle = { limit: run.throttle.limit + 1, at: now0 };
+    if (run.throttle.limit >= run.config.concurrency) {
+      delete run.throttle;
+      log(run, now0, 'info', `Cribl Search stopped throttling; back to ${run.config.concurrency} at a time.`);
+    }
+  }
+  const pending = run.chunks.some((c) => c.status === 'pending');
+  const flow = tuneFlow(run, now0, pending);
+  if (flow.message) log(run, now0, 'info', flow.message);
+  const limit = Math.min(run.config.concurrency, run.throttle?.limit ?? Infinity, flow.limit);
+  let slots = Math.max(0, limit - inFlight);
+  if (!slots) return;
+  const gapMs = (run.config.launchGapSeconds ?? 0) * 1000;
+  for (const c of launchOrder(run.chunks, run.config.order) as PollErrors[]) {
+    if (!slots) return;
+    const now = deps.now();
+    if (c.status !== 'pending' || (c.notBefore ?? 0) > now) continue;
+    // Launch gap: chunk searches start at least gapMs apart (one per step when steps are closer).
+    if (gapMs && run.lastLaunchAt && now - run.lastLaunchAt < gapMs) return;
+    if (deps.canSpend && !deps.canSpend(4)) return;
+
+    c.attempts += 1;
+    c.tries = Math.max((c.tries ?? 0) + 1, c.attempts);
+    c.status = 'launching';
+    c.launchedAt = now;
+    delete c.jobId;
+    delete c.error;
+    if (run.config.delivery === 'lake' || (run.config.delivery === 'export' && run.config.export?.tag)) c.cacheTag = newCacheTag(run.id, c.id, c.tries);
+    if (deps.checkpoint) {
+      try {
+        await deps.checkpoint(run);
+      } catch (e) {
+        // The launch intent couldn't be saved, so don't launch: nothing has run yet.
+        c.attempts -= 1;
+        if (c.tries) c.tries -= 1;
+        c.status = 'pending';
+        delete c.launchedAt;
+        delete c.cacheTag;
+        c.notBefore = now + 15_000;
+        log(run, now, 'warn', `Could not save the launch before starting it (${errMessage(e)}); trying again shortly.`, c.id);
+        return;
+      }
+    }
+
+    try {
+      const query = chunkQuery(run.config, run.id, c.cacheTag);
+      const id = await deps.api.createJob(query, c.earliest, c.latest);
+      c.jobId = id;
+      c.status = 'running';
+      c.jobStatus = 'new';
+      c.startedAt = deps.now();
+      run.lastLaunchAt = c.startedAt;
+      delete c.progress;
+      delete c.notBefore;
+      delete c.throttles;
+      slots--;
+    } catch (e) {
+      if (e instanceof ApiError && (e.status === 429 || e.status === 503)) {
+        // Cribl Search is limiting new searches. Not the chunk's fault: give the attempt back.
+        throttle(run, c, now, inFlight, undefined, e.retryAfterMs);
+        return; // don't hammer the API with more launches this step
+      }
+      const msg = errMessage(e);
+      const hint = permissionHint(msg);
+      if (hint) {
+        permissionFailure(run, c, now, hint);
+        if (run.engine !== deps.engine) return; // handed off: launch nothing more here
+      } else if (!retrySafe(run) && !(e instanceof ApiError && e.status >= 400 && e.status < 500)) {
+        // A network error or 5xx: the request may have reached Cribl and started a job that writes.
+        failAttempt(run, c, now, `${msg} The search may have started anyway, so it was not run again automatically. Check the destination and Cribl Search's job list, then use Retry if needed.`, false);
+      } else {
+        failAttempt(run, c, now, msg, true);
+      }
+    }
+  }
+}
+
+export const TERMINAL = new Set<RunStatus>(['completed', 'completed_with_errors', 'failed', 'canceled']);
+/** After Cribl throttles new searches, how long without another refusal before one more runs at a time. */
+export const THROTTLE_RECOVER_MS = 2 * 60_000;
+/** Adaptive sizing splits an unstarted chunk when finished ones suggest it would pass this share of a limit. */
+export const ADAPT_SHARE = 0.8;
+
+/**
+ * Adaptive chunk sizing: once a few chunks have finished, estimate each unstarted chunk from what
+ * they returned and how long they took, and halve any that would come close to the row limit or the
+ * chunk timeout. Only unstarted chunks are split, so no data is redone.
+ */
+export function adaptChunks(run: Run, now: number): number {
+  const leaves = leafChunks(run.chunks);
+  const done = leaves.filter((c) => c.status === 'completed' && c.eventCount !== undefined && c.startedAt && c.completedAt);
+  if (done.length < 2) return 0;
+  const seconds = done.reduce((a, c) => a + (c.latest - c.earliest), 0);
+  const peakRate = Math.max(...done.map((c) => c.eventCount! / Math.max(1, c.latest - c.earliest)));
+  const avgRate = done.reduce((a, c) => a + c.eventCount!, 0) / Math.max(1, seconds);
+  const rate = Math.max(avgRate, peakRate * 0.75);
+  const msPerSec = Math.max(...done.map((c) => (c.completedAt! - c.startedAt!) / Math.max(1, c.latest - c.earliest)));
+  const rows = rowLimitApplies(run.config) && run.config.rowLimit > 0 ? run.config.rowLimit : Infinity;
+  const timeoutMs = run.config.jobTimeoutMinutes * 60_000;
+  let split = 0;
+  for (const c of [...leaves]) {
+    if (!isUnstarted(c) || split >= 50) continue;
+    const width = c.latest - c.earliest;
+    const tooMany = rate * width > rows * ADAPT_SHARE || (!!run.config.targetEvents && rate * width > run.config.targetEvents * 1.5);
+    const tooSlow = msPerSec * width > timeoutMs * 0.5;
+    if (!tooMany && !tooSlow) continue;
+    const halves = splitChunk(c, run.config.minChunkSeconds);
+    if (!halves) continue;
+    c.status = 'split';
+    run.chunks.splice(run.chunks.indexOf(c) + 1, 0, ...halves);
+    split++;
+  }
+  if (split) log(run, now, 'info', `Adaptive chunk sizing: halved ${split} unstarted ${split === 1 ? 'chunk' : 'chunks'}, because finished chunks show ${run.config.chunkLabel} chunks come close to the row limit or the chunk timeout${run.config.targetEvents ? `, or hold well over the ${run.config.targetEvents.toLocaleString()} events per chunk you chose` : ''}.`);
+  return split;
+}
+
+/** Whether a finished run should alert under its config. */

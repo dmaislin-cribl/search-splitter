@@ -1,6 +1,5 @@
 import { Alert, Button, Modal, Spinner, Text } from '@capra/core';
 import { useEffect, useRef, useState } from 'react';
-import { isTerminalJobStatus } from '../../shared/api';
 import { diagnose, diagnosisQuery, slowestChunk, type Diagnosis } from '../../shared/flow';
 import type { Run } from '../../shared/types';
 import { api, store } from '../lib/clients';
@@ -50,21 +49,21 @@ export default function DiagnoseModal({ run, isOpen, onClose, onDone }: Props) {
     try {
       jobId = await api.createJob(query, chunk.earliest, chunk.latest);
       setState({ step: 'running', jobId, startedAt: t0 });
-      for (;;) {
-        await new Promise((r) => setTimeout(r, 3000));
-        if (!live.current) {
+      try {
+        const done = await api.waitForJob(jobId, {
+          pollMs: 3000,
+          firstPollDelay: true,
+          timeoutMs,
+          timeoutMessage: `Reading the window alone took longer than the ${run.config.jobTimeoutMinutes}-minute chunk timeout, so the source itself is slow.`,
+          isCurrent: () => live.current,
+        });
+        if (!done) {
           await api.cancelJob(jobId);
           return;
         }
-        const st = await api.jobStatus(jobId);
-        if (isTerminalJobStatus(st)) {
-          if (st !== 'completed') throw new Error((await api.jobFailureReason(jobId)) ?? `The search ${st}.`);
-          break;
-        }
-        if (Date.now() - t0 > timeoutMs) {
-          await api.cancelJob(jobId);
-          throw new Error(`Reading the window alone took longer than the ${run.config.jobTimeoutMinutes}-minute chunk timeout, so the source itself is slow.`);
-        }
+      } catch (e) {
+        await api.cancelJob(jobId).catch(() => false); // a finished job counts as done
+        throw e;
       }
       // Compare Cribl's own start and end times for both jobs when it reports them.
       const ids = [jobId, ...(chunk.jobId ? [chunk.jobId] : [])];

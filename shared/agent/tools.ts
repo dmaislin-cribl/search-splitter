@@ -12,14 +12,15 @@
 //
 // The catalog is published in MCP tool shape (name, description, inputSchema, annotations).
 
-import { checkCriblHttp, CRIBL_HTTP_ID, pickableOutputs, plannedSetups, readPreflight, routedTargets, routingSummary } from '../streamRouting.js';
+import { checkCriblHttp, CRIBL_HTTP_ID, describeStreamChanges, pickableOutputs, plannedSetups, planStreamChanges, readPreflight, routedTargets, routingSummary } from '../streamRouting.js';
 import { describeDestination, runDestinations } from '../deliver.js';
 import { NOTIFY_TYPES, pickableTargets } from '../notify.js';
 import { describeTargetForm, TARGET_TYPE_INFO, targetBody, validateTargetForm, type TargetForm } from '../notifyTargets.js';
 import type { CriblApi } from '../api.js';
 import { countChunks, isUnstarted, leafChunks, chunkLabel } from '../chunking.js';
 import { issueCommand, saveNewPartRuns, saveNewRun, type CommandDeps } from '../commands.js';
-import { approvalReasons, costPreview, fmtHours, fmtTB } from '../cost.js';
+import { approvalReasons, costPreview, fmtHours, fmtTB, streamCopies } from '../cost.js';
+import { configFromTemplate, defaultRange } from '../templates.js';
 import { checkQuery, countQuery, sizeQuery } from '../query.js';
 import { chunkQueries, runReport } from '../report.js';
 import { findOverlaps, newRunId, splitIntoParts, validateConfig } from '../runs.js';
@@ -133,6 +134,7 @@ function configSummary(c: RunConfig) {
     alert: c.alert?.on ?? 'off',
     alertTargets: c.alert?.notify?.map((t) => t.id),
     verifyCounts: !!c.verifyCounts,
+    lateRecountMinutes: c.lateRecountMinutes ?? 0,
   };
 }
 
@@ -163,6 +165,7 @@ const SPEC_SCHEMA: Json = {
     routeToLake: { type: 'array', maxItems: 5, items: { type: 'object', required: ['dataset'], properties: { dataset: { type: 'string' }, createDataset: { type: 'boolean' }, retentionDays: { type: 'number' }, lakeVersion: { type: 'string', enum: ['v1', 'v2'] } } }, description: 'Route the events into Cribl Lake datasets through Stream: the run creates a Cribl Lake Destination search_splitter_lake_<dataset> for each (and the dataset first if createDataset), and routes to it alongside any routeTo. Lakehouse: route to an existing cribl_search_engine Destination with routeTo.' },
     routeDeploy: { type: 'string', enum: ['auto', 'manual'], description: 'routeTo: auto (default) = the app commits only its files and deploys; manual = the app adds the Route and the run waits until the user commits and deploys in Stream (for change-controlled groups).' },
     deployOthers: { type: 'boolean', description: 'routeTo + auto: also deploy when the group has other people\'s committed, undeployed changes (they go live too). Default false: the app commits and waits for a deploy in Stream. Only with the user\'s agreement.' },
+    routePipeline: { type: 'string', description: 'routeTo: Pipeline id in the Worker Group (pipelines from list_stream_destinations) the Route sends through. Default passthru (events unchanged). Part of a reusable Route\'s identity.' },
     manualRouting: { type: 'boolean', description: 'The user sets up Stream; the events still carry sc_route so a Route can match them.' },
     destinations: {
       type: 'array',
@@ -182,6 +185,7 @@ const SPEC_SCHEMA: Json = {
           routeToLake: { type: 'array', maxItems: 5, items: { type: 'object', required: ['dataset'], properties: { dataset: { type: 'string' }, createDataset: { type: 'boolean' }, retentionDays: { type: 'number' }, lakeVersion: { type: 'string', enum: ['v1', 'v2'] } } }, description: 'Route the events into Cribl Lake datasets through Stream: the run creates a Cribl Lake Destination search_splitter_lake_<dataset> for each (and the dataset first if createDataset), and routes to it alongside any routeTo. Lakehouse: route to an existing cribl_search_engine Destination with routeTo.' },
           routeDeploy: { type: 'string', enum: ['auto', 'manual'], description: 'routeTo: auto (default) = the app commits only its files and deploys; manual = the app adds the Route and the run waits until the user commits and deploys in Stream (for change-controlled groups).' },
           deployOthers: { type: 'boolean', description: 'routeTo + auto: also deploy when the group has other people\'s committed, undeployed changes (they go live too). Default false: the app commits and waits for a deploy in Stream. Only with the user\'s agreement.' },
+          routePipeline: { type: 'string', description: 'routeTo: Pipeline id in the Worker Group (pipelines from list_stream_destinations) the Route sends through. Default passthru (events unchanged). Part of a reusable Route\'s identity.' },
           manualRouting: { type: 'boolean', description: 'The user sets up Stream; the events still carry sc_route so a Route can match them.' },
           dataset: { type: 'string', description: 'lake/search: dataset id.' },
           createDataset: { type: 'boolean', description: 'Create the dataset if missing. search: also give engine (an existing lakehouse engine id, list_lakehouse_engines) or a new engine id with newEngineSize; a new engine is requested when the run starts and provisions while the chunks run.' },
@@ -214,6 +218,7 @@ const SPEC_SCHEMA: Json = {
     tags: { type: 'array', items: { type: 'string' }, description: 'Tags written to ss_tags; tokens {YYmmddHH} {YYYYmmdd} {run}.' },
     alert: { type: 'string', enum: ['off', 'failure', 'always'] },
     verifyCounts: { type: 'boolean', description: 'After the run, count what the query matches in each chunk and compare with what was delivered (exact per chunk for Lake and tagged exports). One extra count search per chunk. Lake runs check before Send.' },
+    lateRecountMinutes: { type: 'integer', minimum: 0, maximum: 10080, description: 'Minutes after the run finishes to count each chunk again and report chunks that gained events (late data). Reports only; nothing is resent. 0 = off.' },
     alertTargets: {
       type: 'array',
       description: 'Cribl notification targets to alert (Webhook, Slack, PagerDuty, SNS, Email), from list_notification_targets. Email targets need to (comma-separated recipients). Delivered within about 10 minutes through a scheduled saved search per target. Omit for in-app only.',
@@ -339,8 +344,26 @@ async function planRun(ctx: ToolContext, args: Json): Promise<Plan | ToolOutcome
 
   const runId = newRunId(nowMs(ctx));
   const built = configFromSpec(spec, settings, { runId, nowSec, size });
-  const config = built.config;
-  const errors = [...built.errors];
+  return assessPlan(ctx, settings, {
+    spec: { ...spec, chunk: spec.chunk ?? (size ? compactChunk(size.seconds) : undefined) },
+    config: built.config,
+    errors: built.errors,
+    est,
+    estimateNote,
+    recommendation,
+    range: { earliest: earliest ?? 0, latest: latest ?? 0 },
+  });
+}
+
+/** The checks and estimates every plan gets once its config is built (from a spec or a template). */
+async function assessPlan(
+  ctx: ToolContext,
+  settings: Settings,
+  p: { spec: RunSpec; config?: RunConfig; errors: string[]; est?: Estimate; estimateNote?: string; recommendation?: string; range: { earliest: number; latest: number } },
+): Promise<Plan> {
+  const { config, est, estimateNote, recommendation } = p;
+  const errors = [...p.errors];
+  const writes = !!config && config.delivery !== 'search';
   const warnings: string[] = [];
   let chunks = 0;
   let parts: RunConfig[] | undefined;
@@ -369,14 +392,99 @@ async function planRun(ctx: ToolContext, args: Json): Promise<Plan | ToolOutcome
       destinations: config.lake?.destinations?.length,
     });
   }
-  const cost = costPreview(config ?? { earliest: earliest ?? 0, latest: latest ?? 0 }, {
+  const cost = costPreview(config ?? p.range, {
     events: est?.events,
     bytes: est?.bytes,
     searchCost: est?.cost,
     writeFactor: writes ? DEFAULT_WRITE_FACTOR : 1,
     chunks,
+    streamCopies: config ? streamCopies(config) : 0,
+    extraFields: config?.extraFields,
   });
-  return { spec: { ...spec, chunk: spec.chunk ?? (size ? compactChunk(size.seconds) : undefined) }, config, errors, warnings, estimate: est, estimateNote, recommendation, chunks, parts, cost, approval: approvalReasons(cost, settings), secrets, overlaps, advice, approach };
+  return { spec: p.spec, config, errors, warnings, estimate: est, estimateNote, recommendation, chunks, parts, cost, approval: approvalReasons(cost, settings), secrets, overlaps, advice, approach };
+}
+
+/** A plan for a run from a saved template (start_from_template): its settings over a new range. */
+async function planTemplate(ctx: ToolContext, args: Json): Promise<Plan | ToolOutcome> {
+  const id = str(args.templateId);
+  const t = id ? await ctx.store.getTemplate(id) : undefined;
+  if (!t) return fail(`No template ${id ?? ''}. Use list_templates.`);
+  const settings = await ctx.store.settings();
+  const nowSec = Math.floor(nowMs(ctx) / 1000);
+  const range = defaultRange(t, floorHour(nowSec));
+  const earliest = args.earliest !== undefined ? parseTime(args.earliest as string, nowSec) : range.earliest;
+  const latest = args.latest !== undefined ? parseTime(args.latest as string, nowSec) : range.latest;
+  const errors: string[] = [];
+  if (earliest === undefined) errors.push(`Can't read the start time "${String(args.earliest)}".`);
+  if (latest === undefined) errors.push(`Can't read the end time "${String(args.latest)}".`);
+  const config = errors.length ? undefined : configFromTemplate(t, { runId: newRunId(nowMs(ctx)), earliest: earliest!, latest: latest!, name: str(args.name) });
+  let est: Estimate | undefined;
+  let estimateNote: string | undefined;
+  if (config && config.latest > config.earliest && args.estimate !== false && ctx.where === 'browser') ({ est, note: estimateNote } = await estimateRange(ctx, config.query, config.earliest, config.latest));
+  return assessPlan(ctx, settings, {
+    spec: { name: config?.name ?? t.name, query: t.config.query, earliest: earliest ?? 0, latest: latest ?? 0, chunk: compactChunk(t.config.chunkSeconds) },
+    config,
+    errors,
+    est,
+    estimateNote,
+    range: { earliest: earliest ?? 0, latest: latest ?? 0 },
+  });
+}
+
+const floorHour = (sec: number) => sec - (sec % 3600);
+
+/** Starts a planned run (start_run, start_from_template) after the same checks and confirmation. */
+async function startPlanned(ctx: ToolContext, args: Json, confirm: boolean | undefined, p: Plan, again: Json): Promise<ToolOutcome> {
+  const blocking = args.splitParts ? p.errors.filter((e) => !/chunks\. The limit is/.test(e)) : p.errors;
+  if (blocking.length || !p.config) return fail('The run cannot start yet.', { errors: blocking.length ? blocking : ['Could not build the run.'] });
+  if (p.parts && !args.splitParts) return fail(`This needs ${p.chunks.toLocaleString()} chunks, more than one run allows. Use a larger chunk, a shorter range, or splitParts: true to start ${p.parts.length} runs back to back.`);
+  if (p.overlaps.length && !args.acknowledgeOverlap)
+    return fail('Earlier runs already delivered this time range to the same destination. Tell the user; pass acknowledgeOverlap: true only if they want it delivered again.', { overlaps: planResult(p).overlaps });
+  if (p.secrets.length && !args.acknowledgeSecrets)
+    return fail('The run settings may contain secrets or personal data (extra fields, tags or URLs). Tell the user; pass acknowledgeSecrets: true only if they confirm it is fine.', { possibleSecrets: p.secrets });
+  const c = p.config;
+  const mode = (str(args.startMode) ?? 'sequential') as StartMode;
+  if (!['sequential', 'staggered', 'parallel'].includes(mode)) return fail('startMode is sequential, staggered or parallel.');
+  const stagger = typeof args.staggerMinutes === 'number' ? Math.min(MAX_STAGGER_MINUTES, Math.max(1, Math.round(args.staggerMinutes))) : DEFAULT_STAGGER_MINUTES;
+  const nowSec = Math.floor(nowMs(ctx) / 1000);
+  const atSec = args.startAt !== undefined ? parseTime(args.startAt as string, nowSec) : undefined;
+  if (args.startAt !== undefined && atSec === undefined) return fail(`Can't read startAt "${String(args.startAt)}".`);
+  const afterId = str(args.startAfterRunId);
+  if (afterId && !(await ctx.store.getRun(afterId))) return fail(`No run ${afterId}.`);
+  const start: RunStart | undefined =
+    atSec !== undefined || typeof args.startDelayMinutes === 'number' || afterId
+      ? { at: atSec !== undefined ? atSec * 1000 : undefined, delayMinutes: typeof args.startDelayMinutes === 'number' ? Math.max(0, args.startDelayMinutes) : undefined, afterRunId: afterId }
+      : undefined;
+  const how = { sequential: 'back to back', staggered: `staggered ${stagger} minutes apart`, parallel: 'all at once' }[mode];
+  const when = start
+    ? [start.at ? `at ${iso(Math.floor(start.at / 1000))}` : start.delayMinutes ? `in ${start.delayMinutes} minutes` : '', start.afterRunId ? `after run ${start.afterRunId} finishes` : ''].filter(Boolean).join(', ')
+    : '';
+  const lines = [
+    p.parts ? `Start ${p.parts.length} runs ${how} named "${c.name}" (parts 1 to ${p.parts.length}).` : `Start the run "${c.name}"${when ? ` ${when}` : ''}.`,
+    `Query: ${c.query}`,
+    `Range: ${iso(c.earliest)} to ${iso(c.latest)}, ${p.chunks.toLocaleString()} chunks of ${c.chunkLabel}, ${c.concurrency} at a time.`,
+    `Delivery: ${destination(c)}.`,
+    ...(costLine(p) ? [`Expected: ${costLine(p)}.`] : []),
+    ...(p.approval.length ? [`Needs approval: ${p.approval.join(' ')}`] : []),
+    ...(p.overlaps.length ? [`Delivers again a range ${p.overlaps.length} earlier run(s) already delivered.`] : []),
+    ...routingSummary(plannedSetups('<run>', c), (x) => routedTargets(c).find((t) => t.key === x.key)?.send.routing),
+    ...(p.advice && p.advice.peak > p.advice.capacity && (!p.parts || mode === 'parallel') && !start ? [`Note: ${p.advice.lines[p.advice.lines.length - 1]}`] : []),
+  ];
+  if (!confirm) return confirmFirst(lines, again);
+  if (p.approval.length && !args.approve) return fail('This run needs approval. Ask the user to approve the cost, then call again with approve: true and confirm: true.', { needsApproval: p.approval });
+  const extras = {
+    estimate: { totalSeconds: p.cost.totalSeconds, events: p.cost.events, bytes: p.cost.bytes, searchSeconds: p.cost.searchSeconds, searches: p.cost.chunks, streamBytes: p.cost.streamBytes },
+    approval: p.approval.length ? { by: ctx.user, at: nowMs(ctx), reasons: p.approval } : undefined,
+    start,
+    partsMode: mode,
+    staggerMinutes: stagger,
+  };
+  if (p.parts) {
+    const runs = await saveNewPartRuns(deps(ctx), p.parts, 'backend', extras);
+    return ok({ runIds: runs.map((r) => r.id), startMode: mode }, `${runs.length} runs created, ${how}; the first starts within a minute.`);
+  }
+  const run = await saveNewRun(deps(ctx), c, 'backend', newRunId(nowMs(ctx)), extras);
+  return ok({ runId: run.id, name: c.name }, 'Started on Cribl. It keeps going with no browser open; use get_run to follow it.');
 }
 
 function compactChunk(sec: number): string {
@@ -389,7 +497,9 @@ function costLine(p: Plan): string | undefined {
   const bits = [
     p.cost.events !== undefined ? `about ${num(p.cost.events)} events` : undefined,
     p.cost.bytes !== undefined ? `${fmtTB(p.cost.bytes)} read` : undefined,
-    p.cost.searchSeconds !== undefined ? `${fmtHours(p.cost.searchSeconds)} of searching in total` : undefined,
+    p.cost.chunks ? `${num(p.cost.chunks)} ${p.cost.chunks === 1 ? 'search' : 'searches'}` : undefined,
+    p.cost.searchSeconds !== undefined ? `${fmtHours(p.cost.searchSeconds)} of search time in total` : undefined,
+    p.cost.streamBytes !== undefined ? `about ${fmtTB(p.cost.streamBytes)} sent to Stream (estimate)` : undefined,
   ].filter(Boolean);
   return bits.length ? bits.join(', ') : undefined;
 }
@@ -410,6 +520,9 @@ function planResult(p: Plan) {
           rule: 'Tell the user each recommendation with its why, what gets better and what they give up. Change the spec only if they agree (for use-send: delivery "direct" with a send group; drop-sort: the query given; tune-on: tuneConcurrency true), then plan again. If they keep their choice, go ahead as they asked.',
           items: p.approach.map((a) => ({ id: a.id, title: a.title, why: a.why, better: a.gains, tradeoffs: a.costs, change: a.action ? { kind: a.action.kind, label: a.action.label, query: a.action.query } : undefined })),
         }
+      : undefined,
+    streamChanges: p.config
+      ? planStreamChanges(plannedSetups('<run>', p.config), (x) => routedTargets(p.config!).find((t) => t.key === x.key)?.send.routing).map((c) => ({ ...c, summary: describeStreamChanges(c) }))
       : undefined,
     possibleSecrets: p.secrets,
     overlaps: p.overlaps.map((o) => ({ runId: o.id, name: o.name, status: o.status, from: iso(o.earliest), to: iso(o.latest), sameQuery: o.sameQuery })),
@@ -538,6 +651,7 @@ const SCHEDULE_PROPS: Json = {
   everyUnit: { type: 'string', enum: ['hours', 'days', 'weeks'] },
   lagMinutes: { type: 'number', description: 'repeat: start this long after each period ends, for late data. Default 15.' },
   jitterMinutes: { type: 'number', description: 'Spread each start by a stable 0 to N minutes so schedules due at the same time don\'t all launch together. The time range is unchanged. 0 = off.' },
+  continueFromLastGood: { type: 'boolean', description: 'repeat: when a run ends without completing every chunk, start the next run where its completed chunks stop (at most 7 periods back), so a missed period is searched again. Chunks after the gap are searched again too, so their events can arrive twice.' },
 };
 
 function nextHour(nowSec: number): number {
@@ -584,9 +698,10 @@ async function buildSchedule(ctx: ToolContext, args: Json, existing?: Schedule):
   const now = nowMs(ctx);
   const name = (str(args.name) ?? existing?.name ?? config.name).trim();
   const jitterMinutes = typeof args.jitterMinutes === 'number' ? (args.jitterMinutes > 0 ? Math.round(args.jitterMinutes) : undefined) : existing?.jitterMinutes;
+  const continueFromLastGood = mode === 'repeat' ? (typeof args.continueFromLastGood === 'boolean' ? args.continueFromLastGood || undefined : existing?.continueFromLastGood) : undefined;
   const draft: Schedule = existing
-    ? { ...existing, name, mode, config, every, lagSeconds, jitterMinutes, startAt: existing.lastAt ? existing.startAt : startAt, nextAt: startAt, enabled: existing.enabled || !!existing.lastError, lastError: undefined, updatedAt: now }
-    : { id: newScheduleId(now), name, enabled: true, mode, config, startAt, nextAt: startAt, every, lagSeconds, jitterMinutes, runIds: [], createdAt: now, createdBy: ctx.user, updatedAt: now };
+    ? { ...existing, name, mode, config, every, lagSeconds, jitterMinutes, continueFromLastGood, startAt: existing.lastAt ? existing.startAt : startAt, nextAt: startAt, enabled: existing.enabled || !!existing.lastError, lastError: undefined, updatedAt: now }
+    : { id: newScheduleId(now), name, enabled: true, mode, config, startAt, nextAt: startAt, every, lagSeconds, jitterMinutes, continueFromLastGood, runIds: [], createdAt: now, createdBy: ctx.user, updatedAt: now };
   const problems = validateSchedule(draft, settings, nowSec);
   if (problems.length) return fail(problems.join(' '));
   return draft;
@@ -718,21 +833,23 @@ export const AGENT_TOOLS: AgentTool[] = [
   {
     name: 'list_stream_destinations',
     title: 'Check a Worker Group for routing',
-    description: 'For one Worker Group: whether its Cribl HTTP Source (in_cribl_http, where send delivers) is on and sends to Routes, the Destinations a run can route to with routeTo, and a pre-flight of its config: uncommitted files, and committed but undeployed changes that a deploy would make live too.',
+    description: 'For one Worker Group: whether its Cribl HTTP Source (in_cribl_http, where send delivers) is on and sends to Routes, the Destinations a run can route to with routeTo, its Pipelines (for routePipeline), and a pre-flight of its config: uncommitted files, and committed but undeployed changes that a deploy would make live too.',
     readOnly: true,
     inputSchema: { type: 'object', required: ['group'], properties: { group: { type: 'string', description: 'Worker Group id (list_worker_groups).' } } },
     async run(ctx, args) {
       const group = str(args.group) ?? 'default';
-      const [input, outputs, preflight] = await Promise.all([
+      const [input, outputs, pipelines, preflight] = await Promise.all([
         ctx.api.streamInput(group, CRIBL_HTTP_ID),
         ctx.api.streamOutputs(group),
+        ctx.api.streamPipelines(group).catch(() => undefined),
         readPreflight(ctx.api, group).catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) })),
       ]);
       return ok({
         group,
         criblHttpSource: checkCriblHttp(input),
         destinations: pickableOutputs(outputs),
-        // uncommitted: files with someone's uncommitted edits (an auto commit of routes.yml/outputs.yml stops if they are listed).
+        pipelines,
+        // uncommitted: files with someone's uncommitted edits (an auto commit of pipelines/route.yml/outputs.yml stops if they are listed).
         // undeployed: committed changes a deploy would make live too (auto mode then waits for a deploy in Stream unless deployOthers).
         preflight,
       });
@@ -814,56 +931,49 @@ export const AGENT_TOOLS: AgentTool[] = [
     async run(ctx, args, { confirm }) {
       const p = await planRun(ctx, args);
       if (isOutcome(p)) return p;
-      const blocking = args.splitParts ? p.errors.filter((e) => !/chunks\. The limit is/.test(e)) : p.errors;
-      if (blocking.length || !p.config) return fail('The run cannot start yet.', { errors: blocking.length ? blocking : ['Could not build the run.'] });
-      if (p.parts && !args.splitParts) return fail(`This needs ${p.chunks.toLocaleString()} chunks, more than one run allows. Use a larger chunk, a shorter range, or splitParts: true to start ${p.parts.length} runs back to back.`);
-      if (p.overlaps.length && !args.acknowledgeOverlap)
-        return fail('Earlier runs already delivered this time range to the same destination. Tell the user; pass acknowledgeOverlap: true only if they want it delivered again.', { overlaps: planResult(p).overlaps });
-      if (p.secrets.length && !args.acknowledgeSecrets)
-        return fail('The run settings may contain secrets or personal data (extra fields, tags or URLs). Tell the user; pass acknowledgeSecrets: true only if they confirm it is fine.', { possibleSecrets: p.secrets });
-      const c = p.config;
-      const mode = (str(args.startMode) ?? 'sequential') as StartMode;
-      if (!['sequential', 'staggered', 'parallel'].includes(mode)) return fail('startMode is sequential, staggered or parallel.');
-      const stagger = typeof args.staggerMinutes === 'number' ? Math.min(MAX_STAGGER_MINUTES, Math.max(1, Math.round(args.staggerMinutes))) : DEFAULT_STAGGER_MINUTES;
-      const nowSec = Math.floor(nowMs(ctx) / 1000);
-      const atSec = args.startAt !== undefined ? parseTime(args.startAt as string, nowSec) : undefined;
-      if (args.startAt !== undefined && atSec === undefined) return fail(`Can't read startAt "${String(args.startAt)}".`);
-      const afterId = str(args.startAfterRunId);
-      if (afterId && !(await ctx.store.getRun(afterId))) return fail(`No run ${afterId}.`);
-      const start: RunStart | undefined =
-        atSec !== undefined || typeof args.startDelayMinutes === 'number' || afterId
-          ? { at: atSec !== undefined ? atSec * 1000 : undefined, delayMinutes: typeof args.startDelayMinutes === 'number' ? Math.max(0, args.startDelayMinutes) : undefined, afterRunId: afterId }
-          : undefined;
-      const how = { sequential: 'back to back', staggered: `staggered ${stagger} minutes apart`, parallel: 'all at once' }[mode];
-      const when = start
-        ? [start.at ? `at ${iso(Math.floor(start.at / 1000))}` : start.delayMinutes ? `in ${start.delayMinutes} minutes` : '', start.afterRunId ? `after run ${start.afterRunId} finishes` : ''].filter(Boolean).join(', ')
-        : '';
-      const lines = [
-        p.parts ? `Start ${p.parts.length} runs ${how} named "${c.name}" (parts 1 to ${p.parts.length}).` : `Start the run "${c.name}"${when ? ` ${when}` : ''}.`,
-        `Query: ${c.query}`,
-        `Range: ${iso(c.earliest)} to ${iso(c.latest)}, ${p.chunks.toLocaleString()} chunks of ${c.chunkLabel}, ${c.concurrency} at a time.`,
-        `Delivery: ${destination(c)}.`,
-        ...(costLine(p) ? [`Expected: ${costLine(p)}.`] : []),
-        ...(p.approval.length ? [`Needs approval: ${p.approval.join(' ')}`] : []),
-        ...(p.overlaps.length ? [`Delivers again a range ${p.overlaps.length} earlier run(s) already delivered.`] : []),
-        ...routingSummary(plannedSetups('<run>', c), (x) => routedTargets(c).find((t) => t.key === x.key)?.send.routing),
-        ...(p.advice && p.advice.peak > p.advice.capacity && (!p.parts || mode === 'parallel') && !start ? [`Note: ${p.advice.lines[p.advice.lines.length - 1]}`] : []),
-      ];
-      if (!confirm) return confirmFirst(lines, { startRunArgs: { ...args, spec: p.spec } });
-      if (p.approval.length && !args.approve) return fail('This run needs approval. Ask the user to approve the cost, then call again with approve: true and confirm: true.', { needsApproval: p.approval });
-      const extras = {
-        estimate: { totalSeconds: p.cost.totalSeconds, events: p.cost.events, bytes: p.cost.bytes, searchSeconds: p.cost.searchSeconds },
-        approval: p.approval.length ? { by: ctx.user, at: nowMs(ctx), reasons: p.approval } : undefined,
-        start,
-        partsMode: mode,
-        staggerMinutes: stagger,
-      };
-      if (p.parts) {
-        const runs = await saveNewPartRuns(deps(ctx), p.parts, 'backend', extras);
-        return ok({ runIds: runs.map((r) => r.id), startMode: mode }, `${runs.length} runs created, ${how}; the first starts within a minute.`);
-      }
-      const run = await saveNewRun(deps(ctx), c, 'backend', newRunId(nowMs(ctx)), extras);
-      return ok({ runId: run.id, name: c.name }, 'Started on Cribl. It keeps going with no browser open; use get_run to follow it.');
+      return startPlanned(ctx, args, confirm, p, { startRunArgs: { ...args, spec: p.spec } });
+    },
+  },
+  {
+    name: 'list_templates',
+    title: 'List saved run templates',
+    description: 'Run templates saved in the app (New run or Run detail, Save as template): each a run\'s settings under a name, with the length of its saved time range. Start one with start_from_template.',
+    readOnly: true,
+    inputSchema: { type: 'object', properties: {} },
+    async run(ctx) {
+      const list = await ctx.store.templates();
+      return ok(list.map((t) => ({ id: t.id, name: t.name, description: t.description, rangeHours: Math.round((t.rangeSeconds / 3600) * 10) / 10, settings: configSummary(t.config), updatedAt: new Date(t.updatedAt).toISOString() })));
+    },
+  },
+  {
+    name: 'start_from_template',
+    title: 'Start a run from a template',
+    description: 'Start a run with a saved template\'s settings (list_templates). The range defaults to the template\'s saved length ending at the last whole hour; give earliest/latest (ISO, epoch seconds or -30d) for another. Same checks as start_run: approve, acknowledgeOverlap and acknowledgeSecrets when asked; splitParts when it needs more chunks than one run allows.',
+    readOnly: false,
+    inputSchema: {
+      type: 'object',
+      required: ['templateId'],
+      properties: {
+        templateId: { type: 'string' },
+        earliest: { type: 'string' },
+        latest: { type: 'string' },
+        name: { type: 'string', description: 'Run name (default: the template\'s name).' },
+        splitParts: { type: 'boolean' },
+        startMode: { type: 'string', enum: ['sequential', 'staggered', 'parallel'] },
+        staggerMinutes: { type: 'number' },
+        startDelayMinutes: { type: 'number' },
+        startAt: { type: 'string' },
+        startAfterRunId: { type: 'string' },
+        approve: { type: 'boolean' },
+        acknowledgeOverlap: { type: 'boolean' },
+        acknowledgeSecrets: { type: 'boolean' },
+      },
+    },
+    async run(ctx, args, { confirm }) {
+      const p = await planTemplate(ctx, args);
+      if (isOutcome(p)) return p;
+      const { confirm: _c, ...again } = args;
+      return startPlanned(ctx, args, confirm, p, { startFromTemplateArgs: again });
     },
   },
   {
@@ -1067,7 +1177,7 @@ export function toolCatalog() {
     name: t.name,
     title: t.title,
     description: t.readOnly ? t.description : `${t.description} Changes something: returns needs_confirmation first; call again with confirm: true after the user agrees.`,
-    inputSchema: t.readOnly ? t.inputSchema : { ...t.inputSchema, properties: { ...((t.inputSchema.properties as Json) ?? {}), confirm: { type: 'boolean', description: 'true only after the user agreed to the needs_confirmation summary.' } } },
+    inputSchema: t.readOnly ? t.inputSchema : { ...t.inputSchema, properties: { ...(t.inputSchema.properties as Json | undefined), confirm: { type: 'boolean', description: 'true only after the user agreed to the needs_confirmation summary.' } } },
     annotations: { readOnlyHint: t.readOnly, destructiveHint: false, idempotentHint: t.readOnly },
   }));
 }

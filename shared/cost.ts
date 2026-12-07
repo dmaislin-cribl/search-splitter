@@ -4,6 +4,26 @@
 
 import type { RunConfig, Settings } from './types.js';
 
+/**
+ * Bytes `send` adds to each event on top of its own fields: JSON framing plus the app's routing
+ * marker (sc_route) and run tag. An estimate, set from the shape of what send writes.
+ */
+export const SEND_OVERHEAD_BYTES = 64;
+
+/** How many copies of the data go to Stream: one for Direct, one per Stream destination for Lake delivery. */
+export function streamCopies(config: Pick<RunConfig, 'delivery' | 'send' | 'lake'>): number {
+  if (config.delivery === 'direct') return config.send ? 1 : 0;
+  if (config.delivery === 'lake') return (config.lake?.destinations ?? []).filter((d) => d.kind === 'stream').length;
+  return 0;
+}
+
+/** Estimated bytes sent to Stream: what is read, plus per-event overhead and extra fields, per copy. */
+export function streamBytesFor(p: { bytes?: number; events?: number; copies: number; extraFields?: { name: string; value: string }[] }): number | undefined {
+  if (!p.copies || p.bytes === undefined) return undefined;
+  const perEvent = SEND_OVERHEAD_BYTES + (p.extraFields ?? []).reduce((n, f) => n + f.name.length + f.value.length + 6, 0);
+  return (p.bytes + (p.events ?? 0) * perEvent) * p.copies;
+}
+
 export interface CostInput {
   events?: number;
   bytes?: number;
@@ -12,6 +32,9 @@ export interface CostInput {
   writeFactor?: number;
   chunks: number;
   totalSeconds?: number;
+  /** Copies sent to Stream (streamCopies) and the extra fields send adds. */
+  streamCopies?: number;
+  extraFields?: { name: string; value: string }[];
 }
 
 export interface CostPreview {
@@ -22,6 +45,8 @@ export interface CostPreview {
   chunks: number;
   /** Wall-clock estimate for the whole run, in seconds. */
   totalSeconds?: number;
+  /** Estimated bytes sent to Stream Worker Groups (all copies); undefined when nothing goes to Stream. */
+  streamBytes?: number;
 }
 
 export function costPreview(config: Pick<RunConfig, 'earliest' | 'latest'>, input: CostInput): CostPreview {
@@ -32,6 +57,7 @@ export function costPreview(config: Pick<RunConfig, 'earliest' | 'latest'>, inpu
     searchSeconds: input.searchCost !== undefined ? input.searchCost * range * (input.writeFactor ?? 1) : undefined,
     chunks: input.chunks,
     totalSeconds: input.totalSeconds,
+    streamBytes: streamBytesFor({ bytes: input.bytes, events: input.events, copies: input.streamCopies ?? 0, extraFields: input.extraFields }),
   };
 }
 

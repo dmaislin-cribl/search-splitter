@@ -1,7 +1,7 @@
 // Run reconciliation: does the set of completed chunks cover exactly the requested range, and did
 // anything get truncated or dropped on the way out?
 
-import { describeCheck } from './countCheck.js';
+import { describeCheck, describeLate } from './countCheck.js';
 import { rowLimitApplies } from './limits.js';
 import { leafChunks } from './chunking.js';
 import { exportCleanQuery } from './query.js';
@@ -182,5 +182,22 @@ export function validateRun(run: Run): Check[] {
             ? 'The count searches failed, so nothing could be compared.'
             : describeCheck(cc),
   });
+  const lc = run.lateCheck;
+  if (run.config.lateRecountMinutes || lc) {
+    checks.push({
+      id: 'late-data',
+      label: 'No data arrived after the chunks ran',
+      state: !lc || lc.state === 'pending' || lc.state === 'running' ? 'unknown' : lc.state === 'failed' ? 'warn' : lc.grew?.length ? 'fail' : 'pass',
+      detail: !lc
+        ? `Counted again ${run.config.lateRecountMinutes} minutes after the run finishes.`
+        : lc.state === 'pending'
+          ? `Counts each chunk again at ${new Date(lc.dueAt).toISOString().replace('T', ' ').slice(0, 16)} UTC.`
+          : lc.state === 'running'
+            ? 'Counting each chunk again…'
+            : lc.state === 'failed'
+              ? 'The recount searches failed, so late data could not be checked.'
+              : describeLate(lc),
+    });
+  }
   return checks;
 }

@@ -1,0 +1,213 @@
+// User commands (pause, resume, stop, retry, resize, deliver…) applied to a saved run.
+import { leafChunks, replanUnstarted } from '../chunking.js';
+import { needsEngine } from '../store.js';
+import type { Command, Run } from '../types.js';
+import { TERMINAL, rememberCancel } from './chunks.js';
+import { type EngineDeps, clone, isChunkTerminal, log, resetChunk } from './core.js';
+import { failBatch } from './delivery.js';
+import { reactivateRouting, routingRetryDone } from './stream.js';
+
+/** A retried run counts again from scratch, including its late recount. */
+function clearLateCheck(run: Run): void {
+  delete run.lateCheck;
+  for (const c of run.chunks) delete c.late;
+}
+
+export async function applyCommand(input: Run, cmd: Command, deps: EngineDeps): Promise<Run> {
+  const now = deps.now();
+  // The command queue can hand back a command twice, and a stop can be queued just as a run
+  // finishes (nothing reads it until the run is active again). Neither may act later: a stale stop
+  // would cancel every chunk of a retried run seconds after it restarts.
+  if (input.appliedCommands?.includes(cmd.id)) return input;
+  const run = clone(input);
+  run.appliedCommands = [...(run.appliedCommands ?? []), cmd.id].slice(-50);
+  if (cmd.type === 'stop' && cmd.at < (run.activatedAt ?? run.createdAt)) {
+    log(run, now, 'info', `Ignored a stop requested at ${new Date(cmd.at).toISOString()}, before the run was last started.`);
+    run.updatedAt = now;
+    return run;
+  }
+  const wasActive = needsEngine(run);
+  switch (cmd.type) {
+    case 'stop': {
+      const cancel = async (id: string) => {
+        // Cancels that fail, or don't fit this step's call budget, are retried on later steps.
+        if (deps.canSpend && !deps.canSpend(1)) rememberCancel(run, id);
+        else if (!(await deps.api.cancelJob(id))) rememberCancel(run, id);
+      };
+      for (const c of run.chunks) {
+        if (c.jobId && (c.status === 'running' || c.status === 'launching')) await cancel(c.jobId);
+        if (!isChunkTerminal(c)) {
+          c.status = 'canceled';
+          c.completedAt = now;
+          delete c.notBefore;
+        }
+      }
+      if (run.cache) {
+        if (run.cache.verifyJobId) await cancel(run.cache.verifyJobId);
+        if (run.cache.send === 'running' && run.cache.sendJobId) await cancel(run.cache.sendJobId);
+        for (const b of run.cache.deliveries ?? []) {
+          if (b.status !== 'running') continue;
+          if (b.jobId) await cancel(b.jobId);
+          failBatch(b, now, 'Canceled while delivering. Some events may already have been delivered.');
+        }
+        if (run.cache.verify === 'running') run.cache.verify = 'pending';
+        if (run.cache.send === 'running') {
+          run.cache.send = 'failed';
+          run.cache.error = 'Canceled while sending. Some events may already have been delivered.';
+        }
+        delete run.cache.verifyJobId;
+        run.cache.sendRequested = false;
+      }
+      run.status = 'canceled';
+      run.finishedAt = now;
+      log(run, now, 'info', `Stopped by ${cmd.by ?? 'user'}.${run.pendingCancels?.length ? ` ${run.pendingCancels.length} ${run.pendingCancels.length === 1 ? 'search' : 'searches'} could not be canceled yet; the engine keeps trying.` : ''}`);
+      break;
+    }
+    case 'pause': {
+      if (run.status !== 'running') break;
+      run.status = 'paused';
+      run.pausedAt = now;
+      const inFlight = run.chunks.filter((c) => c.status === 'running' || c.status === 'launching').length;
+      log(run, now, 'info', `Paused by ${cmd.by ?? 'user'}. No new chunks start${inFlight ? `; ${inFlight} running ${inFlight === 1 ? 'chunk finishes' : 'chunks finish'} first` : ''}.`);
+      break;
+    }
+    case 'resume': {
+      if (run.status !== 'paused') break;
+      run.status = 'running';
+      delete run.pausedAt;
+      const left = leafChunks(run.chunks).filter((c) => c.status === 'pending').length;
+      log(run, now, 'info', `Resumed by ${cmd.by ?? 'user'}. ${left} ${left === 1 ? 'chunk' : 'chunks'} to go.`);
+      break;
+    }
+    case 'resize': {
+      const parts: string[] = [];
+      if (cmd.concurrency && cmd.concurrency >= 1 && cmd.concurrency !== run.config.concurrency) {
+        run.config.concurrency = Math.floor(cmd.concurrency);
+        if (run.throttle && run.throttle.limit > run.config.concurrency) delete run.throttle;
+        parts.push(`${run.config.concurrency} at a time`);
+      }
+      if (cmd.chunkSeconds && cmd.chunkSeconds > 0 && cmd.chunkSeconds !== run.config.chunkSeconds) {
+        if (run.status !== 'paused') {
+          log(run, now, 'warn', 'Chunk size not changed: pause the run first.');
+        } else {
+          const r = replanUnstarted(run.chunks, cmd.chunkSeconds, `r${now.toString(36)}_`);
+          run.chunks = r.chunks;
+          run.config.chunkSeconds = cmd.chunkSeconds;
+          if (cmd.targetEvents) run.config.targetEvents = cmd.targetEvents;
+          else delete run.config.targetEvents;
+          if (cmd.chunkLabel) run.config.chunkLabel = cmd.chunkLabel;
+          parts.push(`${r.removed} unstarted ${r.removed === 1 ? 'chunk' : 'chunks'} re-planned as ${r.added} of ${run.config.chunkLabel}`);
+        }
+      }
+      if (parts.length) log(run, now, 'info', `Changed by ${cmd.by ?? 'user'}: ${parts.join('; ')}. Finished and running chunks are unchanged.`);
+      break;
+    }
+    case 'retry': {
+      let n = 0;
+      for (const c of run.chunks) {
+        if (c.status === 'failed' || c.status === 'canceled' || c.status === 'pending' || c.status === 'launching') {
+          resetChunk(c);
+          n++;
+        }
+      }
+      if (run.cache) {
+        // 'skipped' steps (an untagged export has nothing to verify) stay skipped.
+        for (const k of ['create', 'verify'] as const) if (run.cache[k] !== 'completed' && run.cache[k] !== 'skipped') run.cache[k] = 'pending';
+        if (n > 0 && run.cache.verify !== 'skipped') {
+          run.cache.verify = 'pending';
+          delete run.cache.verifyCount;
+          delete run.cache.verifyStableAt;
+        }
+        delete run.cache.error;
+      }
+      const allDone = leafChunks(run.chunks).every((c) => c.status === 'completed');
+      run.status = allDone && run.cache?.verify === 'completed' ? 'waiting_to_send' : 'running';
+      delete run.finishedAt;
+      delete run.alerted; // the retried run's outcome gets its own alert
+      delete run.countCheck;
+      clearLateCheck(run);
+      reactivateRouting(run);
+      log(run, now, 'info', n ? `Retrying ${n} unfinished ${n === 1 ? 'chunk' : 'chunks'}.` : 'Resuming.');
+      break;
+    }
+    case 'retryFailed': {
+      // Only chunks that already failed: never touches running or launching chunks, so it is safe
+      // mid-run (an interrupted direct/export launch may already have written events).
+      const failed = leafChunks(run.chunks).filter((c) => c.status === 'failed');
+      if (!failed.length) break;
+      for (const c of failed) resetChunk(c);
+      if (run.cache && run.cache.verify !== 'completed' && run.cache.verify !== 'skipped') {
+        run.cache.verify = 'pending';
+        delete run.cache.verifyCount;
+        delete run.cache.verifyStableAt;
+        delete run.cache.error;
+      }
+      if (run.status !== 'running' && run.status !== 'paused') {
+        const allDone = leafChunks(run.chunks).every((c) => c.status === 'completed');
+        run.status = allDone && run.cache?.verify === 'completed' ? 'waiting_to_send' : 'running';
+        delete run.finishedAt;
+        delete run.alerted;
+        reactivateRouting(run);
+      }
+      delete run.countCheck;
+      clearLateCheck(run);
+      log(run, now, 'info', `Retrying ${failed.length} failed ${failed.length === 1 ? 'chunk' : 'chunks'}.`);
+      break;
+    }
+    case 'send': {
+      if (!run.cache || !run.config.lake) break;
+      const ready = leafChunks(run.chunks).every((c) => c.status === 'completed') && run.cache.verify === 'completed';
+      if (!ready) {
+        log(run, now, 'warn', 'Send ignored: the cache is not complete and verified yet.');
+        break;
+      }
+      if (run.cache.send === 'running' || (run.cache.sendRequested && run.cache.send !== 'failed' && run.cache.send !== 'completed')) {
+        // A second click (or the AI tool) while a send is already under way: sending again would
+        // deliver the whole cache twice.
+        log(run, now, 'info', `Send requested by ${cmd.by ?? 'user'} ignored: a send is already under way.`);
+        break;
+      }
+      run.cache.sendRequested = true;
+      if (run.cache.send !== 'completed') run.cache.send = 'pending';
+      if (run.cache.cleanup === 'failed') run.cache.cleanup = 'pending';
+      delete run.cache.error;
+      run.status = 'waiting_to_send';
+      delete run.finishedAt;
+      if (run.streamSetup?.some((x) => x.cleanup !== 'pending')) reactivateRouting(run);
+      const failedBatches = run.cache.deliveries?.filter((b) => b.status === 'failed').length ?? 0;
+      log(run, now, 'info', run.config.lake.destinations?.length
+        ? failedBatches ? `Delivery of ${failedBatches} failed ${failedBatches === 1 ? 'batch' : 'batches'} requested again by ${cmd.by ?? 'user'}.` : `Delivery requested by ${cmd.by ?? 'user'}.`
+        : `Send to Stream requested by ${cmd.by ?? 'user'}.`);
+      break;
+    }
+    case 'cleanupStream': {
+      // Clean up now: try a failed (or kept) Route cleanup again on a finished run.
+      if (!TERMINAL.has(run.status)) break;
+      let n = 0;
+      for (const x of run.streamSetup ?? []) {
+        if (x.shared) continue; // reusable Routes are shared with other runs: removed only in Stream
+        if (x.cleanup === 'failed' || (x.written && (x.cleanup === 'skipped' || (x.cleanup === 'completed' && cmd.cleanupMode === 'remove')))) {
+          x.cleanup = 'pending';
+          if (cmd.cleanupMode) x.cleanupMode = cmd.cleanupMode;
+          delete x.error;
+          routingRetryDone(x);
+          n++;
+        }
+      }
+      if (n) log(run, now, 'info', `Stream Route cleanup requested by ${cmd.by ?? 'user'}.`);
+      break;
+    }
+    case 'deleteCache': {
+      if (!run.cache || !run.config.lake) break;
+      await deps.api.deleteDataset(run.config.lake.lakeId, run.config.lake.datasetId);
+      run.cache.cleanup = 'completed';
+      log(run, now, 'info', `Cache dataset ${run.config.lake.datasetId} deleted.`);
+      break;
+    }
+  }
+  if (!wasActive && needsEngine(run)) run.activatedAt = now;
+  run.updatedAt = now;
+  return run;
+}
+
+// ---- Step ----------------------------------------------------------------------------------------

@@ -2,6 +2,7 @@
 // build. Defaults match New run's for a new run (src/pages/NewRunPage.tsx), so a run started by an
 // agent behaves like one started from the form with the same choices.
 
+import { LATE_RECOUNT_MAX_MINUTES } from '../countCheck.js';
 import { DEFAULT_LAUNCH_GAP_SECONDS, DEFAULT_STALL_MINUTES } from '../flow.js';
 import { chunkLabel, type ChunkUnit } from '../chunking.js';
 import { CUSTOM_URL_GROUP, lakeOutputId } from '../query.js';
@@ -41,6 +42,8 @@ export interface SpecDestination {
   routeDeploy?: 'auto' | 'manual';
   /** routeTo + auto: deploy even over other people's undeployed commits. */
   deployOthers?: boolean;
+  /** routeTo: the Pipeline the Route sends through (default passthru: events unchanged). */
+  routePipeline?: string;
   /** stream: leave Stream to the user, but mark the events with sc_route so a Route can match them. */
   manualRouting?: boolean;
 }
@@ -55,7 +58,7 @@ export interface SpecLakeRoute {
   lakeVersion?: 'v1' | 'v2';
 }
 
-export function routingFromSpec(r: { routeTo?: string[]; routeToLake?: SpecLakeRoute[]; routeCleanup?: 'remove' | 'disable' | 'keep'; enableSource?: boolean; manualRouting?: boolean; routeReuse?: boolean; routeDeploy?: 'auto' | 'manual'; deployOthers?: boolean }): StreamRouting | undefined {
+export function routingFromSpec(r: { routeTo?: string[]; routeToLake?: SpecLakeRoute[]; routeCleanup?: 'remove' | 'disable' | 'keep'; enableSource?: boolean; manualRouting?: boolean; routeReuse?: boolean; routeDeploy?: 'auto' | 'manual'; deployOthers?: boolean; routePipeline?: string }): StreamRouting | undefined {
   const lake = (r.routeToLake ?? []).filter((l) => l && typeof l.dataset === 'string' && l.dataset.trim());
   if (r.routeTo?.length || lake.length) {
     const lakeOutputs = lake.map((l) => ({
@@ -67,6 +70,7 @@ export function routingFromSpec(r: { routeTo?: string[]; routeToLake?: SpecLakeR
     if (r.routeReuse) out.reuse = true;
     if (r.routeDeploy === 'manual') out.deploy = 'manual';
     if (r.deployOthers) out.deployOthers = true;
+    if (r.routePipeline?.trim() && r.routePipeline.trim() !== 'passthru') out.pipeline = r.routePipeline.trim();
     return out;
   }
   if (r.manualRouting) return { mode: 'manual', outputs: [], cleanup: 'remove' };
@@ -129,6 +133,8 @@ export interface RunSpec {
   routeDeploy?: 'auto' | 'manual';
   /** routeTo + auto: deploy even over other people's undeployed commits. */
   deployOthers?: boolean;
+  /** routeTo: the Pipeline the Route sends through (default passthru: events unchanged). */
+  routePipeline?: string;
   manualRouting?: boolean;
   /** export-lake / export-search. */
   dataset?: string;
@@ -167,6 +173,8 @@ export interface RunSpec {
   timeZone?: TimeZoneMode;
   /** Count the source for each chunk afterwards and compare with what was delivered. */
   verifyCounts?: boolean;
+  /** Minutes after the run to count each chunk again and report data that arrived late (0 = off). */
+  lateRecountMinutes?: number;
 }
 
 const REL = /^-(\d+(?:\.\d+)?)\s*(s|m|h|d|w)$/i;
@@ -212,6 +220,9 @@ export function configFromSpec(spec: RunSpec, settings: Settings, opts: { runId:
   const latest = parseTime(spec.latest ?? 'now', opts.nowSec);
   if (earliest === undefined) errors.push(`Can't read the start time "${spec.earliest}". Use an ISO time such as 2026-11-01T00:00:00Z, or -30d.`);
   if (latest === undefined) errors.push(`Can't read the end time "${spec.latest}".`);
+  if (spec.lateRecountMinutes !== undefined && !(spec.lateRecountMinutes >= 0 && spec.lateRecountMinutes <= LATE_RECOUNT_MAX_MINUTES)) {
+    errors.push(`lateRecountMinutes must be between 0 and ${LATE_RECOUNT_MAX_MINUTES} (7 days).`);
+  }
   const delivery: SpecDelivery = spec.delivery ?? 'search';
   if (!SPEC_DELIVERIES.includes(delivery)) errors.push(`Delivery must be one of ${SPEC_DELIVERIES.join(', ')}.`);
   const size = spec.chunk ? parseChunk(spec.chunk) : opts.size;
@@ -290,6 +301,7 @@ export function configFromSpec(spec: RunSpec, settings: Settings, opts: { runId:
     launchGapSeconds: (spec.launchGapSeconds ?? DEFAULT_LAUNCH_GAP_SECONDS) || undefined,
     alert,
     verifyCounts: spec.verifyCounts || undefined,
+    lateRecountMinutes: spec.lateRecountMinutes || undefined,
   };
   return { config, errors: [] };
 }

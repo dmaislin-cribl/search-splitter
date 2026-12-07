@@ -11,7 +11,9 @@
 import { CUSTOM_URL_GROUP, lakeOutputId, MARKER_FIELD, MAX_ROUTED_OUTPUTS, markerFor, sharedRouteKey, targetMarker, validateSendTarget } from './query.js';
 import type { CacheDestination, RunConfig, SendTarget, StreamRouting, StreamSetup } from './types.js';
 
-export const CRIBL_HTTP_ID = 'in_cribl_http';
+import { assertAppId, CRIBL_HTTP_ID, LAKE_OUTPUT_PREFIX, ROUTE_PREFIX } from './ids.js';
+
+export { CRIBL_HTTP_ID, LAKE_OUTPUT_PREFIX, ROUTE_PREFIX };
 export const CRIBL_HTTP_INPUT = `cribl_http:${CRIBL_HTTP_ID}`;
 export { lakeOutputId, MARKER_FIELD, markerFor, sharedRouteKey, targetMarker };
 
@@ -40,10 +42,6 @@ export function touchesOutputs(s: Pick<StreamSetup, 'routerId' | 'lakeOutputs'>)
   return !!s.routerId || !!s.lakeOutputs?.length;
 }
 
-/** Routes and Output Routers the app creates start with this; it never changes anything else. */
-export const ROUTE_PREFIX = 'search_splitter_';
-/** Prefix of the Cribl Lake Destinations the app creates (kept after runs; offered in the picker). */
-export const LAKE_OUTPUT_PREFIX = `${ROUTE_PREFIX}lake_`;
 export const PASSTHRU = 'passthru';
 export { MAX_ROUTED_OUTPUTS };
 /** After deploying, wait this long for the group to report the new version before starting anyway. */
@@ -130,6 +128,7 @@ export function plannedSetups(runId: string, config: Pick<RunConfig, 'delivery' 
         routerId: outputs.length > 1 ? id : undefined,
         outputs,
         ...(shared ? { shared: true } : {}),
+        ...(r.pipeline && r.pipeline !== PASSTHRU ? { pipeline: r.pipeline } : {}),
         ...(r.lakeOutputs?.length ? { lakeOutputs: r.lakeOutputs.map((l) => ({ ...l })) } : {}),
         state: 'pending',
         cleanup: 'pending',
@@ -137,29 +136,32 @@ export function plannedSetups(runId: string, config: Pick<RunConfig, 'delivery' 
     });
 }
 
-/** The Route for one setup: passthru, at the top, only this run's events. */
+/** The Pipeline a setup's Route uses (passthru unless the run chose another). */
+export const pipelineOf = (s: Pick<StreamSetup, 'pipeline'>): string => s.pipeline || PASSTHRU;
+
+/** The Route for one setup: through its Pipeline (passthru by default), at the top, only this run's events. */
 export function buildRoute(s: StreamSetup, runName: string): RawConf {
   if (s.shared) {
     return {
       id: s.routeId,
       name: `Search Splitter: reusable route to ${s.outputs.join(', ')}`.slice(0, 120),
       filter: routeFilter(s.marker),
-      pipeline: PASSTHRU,
+      pipeline: pipelineOf(s),
       output: s.routerId ?? s.outputs[0],
       final: true,
       disabled: false,
-      description: `Added by the Search Splitter app as a reusable Route: every run that routes to ${s.outputs.join(', ')} in this group sends its events (${MARKER_FIELD}=${s.marker}) here unchanged. Kept between runs; remove it in Stream when no longer needed.`,
+      description: `Added by the Search Splitter app as a reusable Route: every run that routes to ${s.outputs.join(', ')} in this group sends its events (${MARKER_FIELD}=${s.marker}) here${pipelineOf(s) === PASSTHRU ? ' unchanged' : ` through Pipeline ${pipelineOf(s)}`}. Kept between runs; remove it in Stream when no longer needed.`,
     };
   }
   return {
     id: s.routeId,
     name: `Search Splitter: ${runName}`.slice(0, 120),
     filter: routeFilter(s.marker),
-    pipeline: PASSTHRU,
+    pipeline: pipelineOf(s),
     output: s.routerId ?? s.outputs[0],
     final: true,
     disabled: false,
-    description: `Added by the Search Splitter app for one run. Sends its events (${MARKER_FIELD}=${s.marker}) unchanged to ${s.outputs.join(', ')}. Removed or disabled when the run ends.`,
+    description: `Added by the Search Splitter app for one run. Sends its events (${MARKER_FIELD}=${s.marker})${pipelineOf(s) === PASSTHRU ? ' unchanged' : ` through Pipeline ${pipelineOf(s)}`} to ${s.outputs.join(', ')}. Removed or disabled when the run ends.`,
   };
 }
 
@@ -176,12 +178,13 @@ export function buildRouter(s: StreamSetup): RawConf {
 
 /** The table with the Route at the top (replacing an earlier copy of it). Nothing else changes. */
 export function withRoute(table: RoutesTable, route: RawConf): RoutesTable {
+  assertAppId(route.id, 'route');
   return { ...table, routes: [route, ...table.routes.filter((r) => r.id !== route.id)] };
 }
 
 /** The table without the Route, or with it disabled. Only our own id is touched. */
 export function withoutRoute(table: RoutesTable, routeId: string, mode: 'remove' | 'disable'): RoutesTable {
-  if (!routeId.startsWith(ROUTE_PREFIX)) throw new Error(`Refusing to change route ${routeId}: the app only changes its own routes.`);
+  assertAppId(routeId, 'route');
   return {
     ...table,
     routes: mode === 'remove' ? table.routes.filter((r) => r.id !== routeId) : table.routes.map((r) => (r.id === routeId ? { ...r, disabled: true } : r)),
@@ -210,7 +213,9 @@ export function hasRoute(table: RoutesTable, routeId: string, enabled = true): b
 /** Config files a setup or cleanup changes, relative to the config root (for a selective commit). */
 export function configFiles(group: string, opts: { router?: boolean; input?: boolean }): string[] {
   const dir = `groups/${group}/local/cribl`;
-  return [`${dir}/routes.yml`, ...(opts.router ? [`${dir}/outputs.yml`] : []), ...(opts.input ? [`${dir}/inputs.yml`] : [])];
+  // Cribl keeps the Routing table in pipelines/route.yml (there is no routes.yml; committing that
+  // path fails with git's "pathspec … did not match any files").
+  return [`${dir}/pipelines/route.yml`, ...(opts.router ? [`${dir}/outputs.yml`] : []), ...(opts.input ? [`${dir}/inputs.yml`] : [])];
 }
 
 function statusPaths(st: GitStatus): string[] {
@@ -243,9 +248,9 @@ export function undeployedChanges(group: string, changedSinceDeployed: string[] 
   return [...new Set(changedSinceDeployed)].filter((f) => f.startsWith(dir) && !pending.has(f)).sort();
 }
 
-/** Short names for a list of config files, e.g. "routes.yml, pipelines/main/conf.yml". */
+/** Short names for a list of config files, e.g. "pipelines/route.yml, outputs.yml". */
 export function shortFiles(files: string[], group?: string): string {
-  return files.map((f) => (group ? f.replace(`groups/${group}/local/cribl/`, '') : f.split('/').pop())).join(', ');
+  return files.map((f) => (group ? f.replace(`groups/${group}/local/cribl/`, '') : f.replace(/^groups\/[^/]+\/local\/cribl\//, ''))).join(', ');
 }
 
 /** What a pre-flight check of a group found (New run, list_stream_destinations). */
@@ -293,34 +298,9 @@ export function validateRouting(r: StreamRouting | undefined, target: SendTarget
   return validateSendTarget({ ...target, routing: r });
 }
 
-/** Plain-language lines describing what route mode changes in Stream, for confirmations. */
+/** Plain-language lines describing what route mode changes in Stream (the agent's confirmation). */
 export function routingSummary(setups: StreamSetup[], routingFor: (s: StreamSetup) => StreamRouting | undefined): string[] {
-  return setups.flatMap((s) => {
-    const r = routingFor(s);
-    const enable = !!r?.enableSource;
-    const files = configFiles(s.group, { router: touchesOutputs(s), input: enable }).map((f) => f.split('/').pop()).join(', ');
-    const manual = r?.deploy === 'manual';
-    const lake = (s.lakeOutputs ?? []).map((l) => `${l.create ? `create Lake dataset ${l.datasetId} (${l.create.retentionDays} days retention, if it doesn't exist) and ` : ''}add Cribl Lake Destination ${lakeOutputId(l.datasetId)} writing to ${l.datasetId}, if it isn't there yet; it stays after the run`);
-    const lakeLines = lake.map((l) => `Worker Group ${s.group}: ${l}.`);
-    const how = manual
-      ? `does not commit or deploy: you commit ${files} and deploy ${s.group} in Stream, and the run waits until ${s.group} runs that version`
-      : r?.deployOthers
-        ? `commits only ${files} and deploys the group (other committed, undeployed changes in ${s.group} go live too, as you chose)`
-        : `commits only ${files} and deploys the group. If ${s.group} has other people's committed changes that aren't deployed yet, it commits only its own files and waits for someone to deploy in Stream instead`;
-    if (s.shared) {
-      return [
-        ...lakeLines,
-        `Worker Group ${s.group}: use the reusable Route ${s.routeId} (passthru, only events marked ${MARKER_FIELD}=${s.marker}) ${s.routerId ? `through Output Router ${s.routerId} to ${s.outputs.join(', ')}` : `to Destination ${s.outputs[0]}`}. If it is already in place, nothing in Stream changes and nothing is deployed. If it is missing or was changed, the run adds it at the top of the Routing table${enable ? ', turns on the Cribl HTTP Source if it is off,' : ''} and ${how}. The Route stays for later runs.`,
-      ];
-    }
-    const lines = [
-      `Worker Group ${s.group}: add Route ${s.routeId} at the top of the Routing table (passthru, only this run's events) ${s.routerId ? `to a new Output Router ${s.routerId} that copies them to ${s.outputs.join(', ')}` : `to Destination ${s.outputs[0]}`}.`,
-    ];
-    lines.push(...lakeLines);
-    if (enable) lines.push(`Worker Group ${s.group}: turn on the Cribl HTTP Source ${CRIBL_HTTP_ID} if it is off.`);
-    lines.push(`Worker Group ${s.group}: the app ${how}.`);
-    return lines;
-  });
+  return planStreamChanges(setups, routingFor).flatMap((p) => describeStreamChanges(p).map((l) => `Worker Group ${p.group}: ${l}`));
 }
 
 export function cleanupLabel(mode: StreamRouting['cleanup']): string {
@@ -330,4 +310,65 @@ export function cleanupLabel(mode: StreamRouting['cleanup']): string {
 /** Routing for a stream destination of a Lake cache run (helper for UI and agent spec). */
 export function destinationRouting(d: CacheDestination): StreamRouting | undefined {
   return d.kind === 'stream' ? d.send?.routing : undefined;
+}
+
+/** Everything a routed run will change in one Worker Group, before it starts (Start confirm, plan_run). */
+export interface StreamChangePlan {
+  key: string;
+  group: string;
+  /** The run's Route: added at the top of the Routing table, matching only the run's events. */
+  route: { id: string; to: string; pipeline: string; filter: string; reusable: boolean };
+  /** An Output Router copying the events to several Destinations. */
+  router?: { id: string; outputs: string[] };
+  /** Lake datasets created first, when they don't exist yet. */
+  createDatasets: Array<{ id: string; retentionDays: number }>;
+  /** Cribl Lake Destinations added (kept after the run). */
+  lakeDestinations: Array<{ id: string; dataset: string }>;
+  /** The Cribl HTTP Source is turned on if it is off. */
+  enableSource: boolean;
+  /** Only these files are committed. */
+  commitFiles: string[];
+  /** wait (the default): commit and deploy, but only commit and wait for a deploy in Stream when
+   * others' commits are pending; others: deploy even then; manual: commit and deploy nothing. */
+  deploy: 'wait' | 'others' | 'manual';
+  /** What happens to the Route when the run ends. */
+  afterRun: 'removed' | 'disabled' | 'kept' | 'reused';
+}
+
+/** The structured preview of a run's Stream changes, one entry per routed Worker Group target. */
+export function planStreamChanges(setups: StreamSetup[], routingFor: (s: StreamSetup) => StreamRouting | undefined): StreamChangePlan[] {
+  return setups.map((s) => {
+    const r = routingFor(s);
+    const enable = !!r?.enableSource;
+    return {
+      key: s.key,
+      group: s.group,
+      route: { id: s.routeId, to: s.routerId ?? s.outputs[0], pipeline: pipelineOf(s), filter: routeFilter(s.marker), reusable: !!s.shared },
+      ...(s.routerId ? { router: { id: s.routerId, outputs: [...s.outputs] } } : {}),
+      createDatasets: (s.lakeOutputs ?? []).filter((l) => l.create).map((l) => ({ id: l.datasetId, retentionDays: l.create!.retentionDays })),
+      lakeDestinations: (s.lakeOutputs ?? []).map((l) => ({ id: lakeOutputId(l.datasetId), dataset: l.datasetId })),
+      enableSource: enable,
+      commitFiles: configFiles(s.group, { router: touchesOutputs(s), input: enable }),
+      deploy: r?.deploy === 'manual' ? 'manual' : r?.deployOthers ? 'others' : 'wait',
+      afterRun: s.shared ? 'reused' : (cleanupLabel(r?.cleanup ?? 'remove') as StreamChangePlan['afterRun']),
+    };
+  });
+}
+
+/** One plain line per change, for the Start confirm's list and for the agent. */
+export function describeStreamChanges(p: StreamChangePlan): string[] {
+  const files = shortFiles(p.commitFiles);
+  return [
+    `${p.route.reusable ? 'Uses the reusable Route' : 'Adds Route'} ${p.route.id} at the top of the Routing table: ${p.route.pipeline === PASSTHRU ? 'passthru (events unchanged)' : `through Pipeline ${p.route.pipeline}`}, only events where ${p.route.filter}, to ${p.router ? `Output Router ${p.router.id}` : `Destination ${p.route.to}`}.${p.route.reusable ? ' If it is already in place, nothing changes and nothing is deployed.' : ''}`,
+    ...(p.router ? [`Adds Output Router ${p.router.id}, copying every event to ${p.router.outputs.join(', ')}.`] : []),
+    ...p.createDatasets.map((d) => `Creates Lake dataset ${d.id} (${d.retentionDays} days retention) if it doesn't exist.`),
+    ...p.lakeDestinations.map((d) => `Adds Cribl Lake Destination ${d.id}, writing to Lake dataset ${d.dataset}, if it isn't there yet. It stays after the run.`),
+    ...(p.enableSource ? [`Turns on the Cribl HTTP Source ${CRIBL_HTTP_ID} if it is off.`] : []),
+    p.deploy === 'manual'
+      ? `Commits and deploys nothing: you commit ${files} and deploy ${p.group} in Stream; the run waits until ${p.group} runs that version.`
+      : p.deploy === 'others'
+        ? `Commits only ${files} and deploys ${p.group}. Other committed, undeployed changes in ${p.group} go live too, as you chose.`
+        : `Commits only ${files} and deploys ${p.group}. If ${p.group} has other people's committed changes that aren't deployed, it waits for a deploy in Stream instead.`,
+    p.afterRun === 'reused' ? 'The Route stays after the run for later runs to the same Destinations.' : `When the run ends, the Route is ${p.afterRun}${p.afterRun === 'kept' ? '' : ' and that change is committed the same way'}.`,
+  ];
 }

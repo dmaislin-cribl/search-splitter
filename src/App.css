@@ -216,7 +216,12 @@ body { background: token('color.background.application'); }
 .flow { margin: 0; }
 .flow-caption { margin-block-end: token('spacing.xs'); }
 .flow-scroll { overflow-x: auto; }
-.flow-svg { display: block; inline-size: 100%; min-inline-size: 820px; height: auto; font-family: token('core.fontFamily.sans'); }
+.flow-svg { display: block; inline-size: 100%; min-inline-size: 560px; height: auto; margin-inline: auto; font-family: token('core.fontFamily.sans'); }
+/* Diagram sizes (FlowDiagram size prop): the SVG keeps its aspect ratio, so width sets the height. */
+.flow-size-small .flow-svg { max-inline-size: 640px; }
+.flow-size-medium .flow-svg { max-inline-size: 900px; }
+.flow-size-large .flow-svg { max-inline-size: 1240px; }
+.flow-size-full .flow-svg { max-inline-size: none; }
 .flow-box { fill: token('color.background.panel.solid'); stroke-width: 1.5; transition: stroke-width 200ms, opacity 200ms; }
 .flow-head { stroke: none; }
 .flow-head-text { fill: token('color.foreground.default'); font-size: 14px; font-weight: 600; }
@@ -371,3 +376,6 @@ button.flow-steps-btn:focus-visible { outline: 2px solid token('color.border.foc
 /* Stream routing (StreamTargetPanel, StreamRoutingCard) */
 .route-filter { flex: 1; padding: token('spacing.sm') token('spacing.md'); }
 .routing-list { display: grid; grid-template-columns: auto 1fr; column-gap: token('spacing.lg'); row-gap: token('spacing.xs'); }
+
+/* Logs page: a log line's detail (query or notification text). */
+.log-detail { white-space: pre-wrap; word-break: break-word; max-block-size: 50vh; overflow: auto; margin: 0; padding: token('spacing.sm'); background: token('color.background.neutral.subtle'); border-radius: token('radius.md'); }

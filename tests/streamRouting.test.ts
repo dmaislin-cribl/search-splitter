@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CriblApi } from '../shared/api.ts';
+import { CriblApi, filePaths, gitDate, sameCommit } from '../shared/api.ts';
 import { driveRun } from '../shared/driver.ts';
 import { applyCommand } from '../shared/engine.ts';
 import { chunkQuery, sharedRouteKey } from '../shared/query.ts';
@@ -7,10 +7,10 @@ import { deliveryQuery } from '../shared/deliver.ts';
 import { createRun } from '../shared/runs.ts';
 import { KvStore, needsEngine, RunStore } from '../shared/store.ts';
 import {
-  buildRoute, buildRouter, checkCriblHttp, preflightAdvice, routeInPlace, routerInPlace, undeployedChanges, configFiles, pendingConflicts, pickableOutputs, plannedSetups, routeFilter, routingSummary, validateRouting, withoutRoute, withRoute,
+  buildRoute, buildRouter, checkCriblHttp, planStreamChanges, preflightAdvice, routeInPlace, routerInPlace, undeployedChanges, configFiles, pendingConflicts, pickableOutputs, plannedSetups, routeFilter, routingSummary, validateRouting, withoutRoute, withRoute,
 } from '../shared/streamRouting.ts';
 import type { Run, RunConfig, SendTarget, StreamRouting } from '../shared/types.ts';
-import { FakeCribl, newStreamGroup } from './fakeCribl.ts';
+import { FakeCribl, GUARD_VIOLATIONS, newStreamGroup } from './fakeCribl.ts';
 import { config } from './helpers.ts';
 
 const routing = (over: Partial<StreamRouting> = {}): StreamRouting => ({ mode: 'route', outputs: ['splunk_hec'], cleanup: 'remove', ...over });
@@ -83,9 +83,9 @@ describe('stream routing: pure planning', () => {
 
   it('flags only the files it would commit that hold someone else’s changes', () => {
     const files = configFiles('default', { router: true });
-    expect(files).toEqual(['groups/default/local/cribl/routes.yml', 'groups/default/local/cribl/outputs.yml']);
+    expect(files).toEqual(['groups/default/local/cribl/pipelines/route.yml', 'groups/default/local/cribl/outputs.yml']);
     expect(pendingConflicts({ modified: ['groups/default/local/cribl/pipelines/x/conf.yml'] }, files)).toEqual([]);
-    expect(pendingConflicts({ modified: ['groups/default/local/cribl/routes.yml'] }, files)).toEqual(['groups/default/local/cribl/routes.yml']);
+    expect(pendingConflicts({ modified: ['groups/default/local/cribl/pipelines/route.yml'] }, files)).toEqual(['groups/default/local/cribl/pipelines/route.yml']);
   });
 
   it('marks routed sends with sc_route, in chunks and in Lake deliveries', () => {
@@ -98,12 +98,30 @@ describe('stream routing: pure planning', () => {
     expect(routeFilter('r1_d2')).toBe("__inputId=='cribl_http:in_cribl_http' && sc_route=='r1_d2'");
   });
 
+  it('plans the Stream changes as data, for the Start confirm and the agent', () => {
+    const [s] = plannedSetups('r1', config(direct(routing({ outputs: ['a', 'b'], lakeOutputs: [{ datasetId: 'web', create: { retentionDays: 7 } }] }))));
+    expect(planStreamChanges([s], () => ({ mode: 'route', outputs: ['a', 'b'], cleanup: 'disable', deploy: 'manual' }))).toEqual([{
+      key: 'send',
+      group: 'default',
+      route: { id: 'search_splitter_r1_send', to: 'search_splitter_r1_send', pipeline: 'passthru', filter: "__inputId=='cribl_http:in_cribl_http' && sc_route=='r1_send'", reusable: false },
+      router: { id: 'search_splitter_r1_send', outputs: ['a', 'b'] },
+      createDatasets: [{ id: 'web', retentionDays: 7 }],
+      lakeDestinations: [{ id: 'search_splitter_lake_web', dataset: 'web' }],
+      enableSource: false,
+      commitFiles: ['groups/default/local/cribl/pipelines/route.yml', 'groups/default/local/cribl/outputs.yml'],
+      deploy: 'manual',
+      afterRun: 'disabled',
+    }]);
+  });
+
   it('summarizes exactly what changes, for the Start confirmation', () => {
     const setups = plannedSetups('r1', config(direct(routing({ outputs: ['a', 'b'] }))));
     const lines = routingSummary(setups, () => ({ mode: 'route', outputs: ['a', 'b'], cleanup: 'remove', enableSource: true }));
     expect(lines.join('\n')).toMatch(/Route search_splitter_r1_send/);
-    expect(lines.join('\n')).toMatch(/Output Router search_splitter_r1_send that copies them to a, b/);
-    expect(lines.join('\n')).toMatch(/commits only routes.yml, outputs.yml, inputs.yml and deploys the group/);
+    expect(lines.join('\n')).toMatch(/Adds Output Router search_splitter_r1_send, copying every event to a, b/);
+    expect(lines.join('\n')).toMatch(/Commits only pipelines\/route.yml, outputs.yml, inputs.yml and deploys default/);
+    expect(lines.join('\n')).toMatch(/Turns on the Cribl HTTP Source in_cribl_http/);
+    expect(lines.join('\n')).toMatch(/When the run ends, the Route is removed/);
   });
 });
 
@@ -121,7 +139,7 @@ describe('stream routing: engine', () => {
     expect(firstJob === -1 || deploy < firstJob).toBe(true);
     expect(t.g.routes.routes[0]).toMatchObject({ id: 'search_splitter_r1_send', output: 'search_splitter_r1_send', pipeline: 'passthru' });
     expect(t.g.outputs.get('search_splitter_r1_send')).toMatchObject({ type: 'router' });
-    expect(t.g.commits[0]).toMatchObject({ files: ['groups/default/local/cribl/routes.yml', 'groups/default/local/cribl/outputs.yml'], effective: true });
+    expect(t.g.commits[0]).toMatchObject({ files: ['groups/default/local/cribl/pipelines/route.yml', 'groups/default/local/cribl/outputs.yml'], effective: true });
     expect(t.g.pending.has('groups/default/local/cribl/pipelines/main/conf.yml')).toBe(true);
     expect(t.g.deploys[0].version).toBe(t.g.commits[0].commit);
 
@@ -142,7 +160,15 @@ describe('stream routing: engine', () => {
     expect(r!.streamSetup![0].state).toBe('ready');
     expect(t.cribl.calls).toContain('POST /version/commit');
     expect(t.cribl.calls.some((c) => c.startsWith('POST /m/default/version/commit'))).toBe(false);
-    expect(t.g.commits[0]).toMatchObject({ effective: true, files: ['groups/default/local/cribl/routes.yml'] });
+    expect(t.g.commits[0]).toMatchObject({ effective: true, files: ['groups/default/local/cribl/pipelines/route.yml'] });
+  });
+
+  it('commits the Routing table where Cribl keeps it (pipelines/route.yml); a wrong path fails like git', async () => {
+    expect(configFiles('default', { router: true, input: true })).toEqual([
+      'groups/default/local/cribl/pipelines/route.yml', 'groups/default/local/cribl/outputs.yml', 'groups/default/local/cribl/inputs.yml',
+    ]);
+    const t = setup(direct(routing()));
+    await expect(t.api.commitFiles('default', ['groups/default/local/cribl/routes.yml'], 'x')).rejects.toThrow(/pathspec .* did not match any files/);
   });
 
   it('a Route someone already committed by hand: no empty commit, no deploy, and the run starts', async () => {
@@ -190,11 +216,11 @@ describe('stream routing: engine', () => {
 
   it('refuses when the routes file holds someone else’s uncommitted changes, and never commits them', async () => {
     const t = setup(direct(routing()));
-    t.g.pending.add('groups/default/local/cribl/routes.yml');
+    t.g.pending.add('groups/default/local/cribl/pipelines/route.yml');
     await t.store.saveRun(t.run);
     const r = await t.drive();
     expect(r!.status).toBe('failed');
-    expect(r!.streamSetup![0].error).toMatch(/uncommitted changes in routes.yml/);
+    expect(r!.streamSetup![0].error).toMatch(/uncommitted changes in pipelines\/route.yml/);
     expect(t.g.commits).toHaveLength(0);
     expect(t.g.routes.routes[0].id).toBe('r_fw');
   });
@@ -247,12 +273,12 @@ describe('stream routing: engine', () => {
     const t = setup(direct(routing()));
     await t.store.saveRun(t.run);
     await t.until((r) => r.streamSetup![0].state === 'ready');
-    t.g.pending.add('groups/default/local/cribl/routes.yml'); // someone edits routes during the run
+    t.g.pending.add('groups/default/local/cribl/pipelines/route.yml'); // someone edits routes during the run
     const done = await t.until((r) => r.status !== 'running');
     expect(done.status).toBe('completed');
     expect(done.streamSetup![0].cleanup).toBe('failed');
     expect(done.streamSetup![0].error).toMatch(/Clean up now/);
-    t.g.pending.delete('groups/default/local/cribl/routes.yml');
+    t.g.pending.delete('groups/default/local/cribl/pipelines/route.yml');
     const again = await applyCommand(done, { id: 'c2', runId: 'r1', type: 'cleanupStream', at: 1 }, { api: t.api, now: t.now, engine: 'backend' });
     await t.store.saveRun(again, { wasActive: false });
     const cleaned = await t.until((r) => r.streamSetup![0].cleanup === 'completed');
@@ -323,7 +349,7 @@ describe('stream routing: reusable Route', () => {
     const [prod] = plannedSetups('r1', config(direct(reuse(), 'prod')));
     expect(prod.marker).not.toBe(other.marker);
     expect(chunkQuery(config(direct(reuse())), 'r1')).toContain(`sc_route="${other.marker}"`);
-    expect(routingSummary([a], () => undefined).join('\n')).toMatch(/already in place, nothing in Stream changes/);
+    expect(routingSummary([a], () => undefined).join('\n')).toMatch(/already in place, nothing changes and nothing is deployed/);
   });
 
   it('recognizes the Route and Output Router only when they still match', () => {
@@ -382,7 +408,7 @@ describe('stream routing: reusable Route', () => {
     const t = setup(direct(reuse()));
     const [plan] = t.run.streamSetup!;
     t.g.routes = withRoute(t.g.routes, buildRoute(plan, 'x'));
-    t.g.pending.add('groups/default/local/cribl/routes.yml');
+    t.g.pending.add('groups/default/local/cribl/pipelines/route.yml');
     await t.store.saveRun(t.run);
     let r = await t.drive();
     expect(r!.streamSetup![0].state).toBe('pending');
@@ -415,15 +441,15 @@ describe('stream routing: commit and deploy', () => {
   };
 
   it('pre-flight: only the group\'s committed, undeployed files count, not uncommitted ones', () => {
-    const changed = ['groups/default/local/cribl/pipelines/main/conf.yml', 'groups/default/local/cribl/routes.yml', 'groups/prod/local/cribl/routes.yml'];
-    expect(undeployedChanges('default', changed, { modified: ['groups/default/local/cribl/routes.yml'] })).toEqual(['groups/default/local/cribl/pipelines/main/conf.yml']);
+    const changed = ['groups/default/local/cribl/pipelines/main/conf.yml', 'groups/default/local/cribl/pipelines/route.yml', 'groups/prod/local/cribl/pipelines/route.yml'];
+    expect(undeployedChanges('default', changed, { modified: ['groups/default/local/cribl/pipelines/route.yml'] })).toEqual(['groups/default/local/cribl/pipelines/main/conf.yml']);
     expect(undeployedChanges('default', undefined, undefined)).toEqual([]);
     const s = { group: 'default', routerId: undefined };
-    expect(preflightAdvice({ uncommitted: ['groups/default/local/cribl/routes.yml'], undeployed: [] }, s, routing()).level).toBe('danger');
+    expect(preflightAdvice({ uncommitted: ['groups/default/local/cribl/pipelines/route.yml'], undeployed: [] }, s, routing()).level).toBe('danger');
     expect(preflightAdvice({ uncommitted: [], undeployed: ['groups/default/local/cribl/pipelines/main/conf.yml'] }, s, routing()).text).toMatch(/waits for someone to deploy default/);
     expect(preflightAdvice({ uncommitted: [], undeployed: ['groups/default/local/cribl/pipelines/main/conf.yml'] }, s, routing({ deployOthers: true })).text).toMatch(/makes them live too/);
-    expect(preflightAdvice({ uncommitted: ['groups/default/local/cribl/routes.yml'], undeployed: [] }, s, routing({ deploy: 'manual' })).level).toBe('ok');
-    expect(preflightAdvice({ uncommitted: [], undeployed: [] }, s, routing()).text).toMatch(/commits only routes.yml and deploys/);
+    expect(preflightAdvice({ uncommitted: ['groups/default/local/cribl/pipelines/route.yml'], undeployed: [] }, s, routing({ deploy: 'manual' })).level).toBe('ok');
+    expect(preflightAdvice({ uncommitted: [], undeployed: [] }, s, routing()).text).toMatch(/commits only pipelines\/route.yml and deploys/);
   });
 
   it('never deploys other people\'s undeployed commits: commits its own files and waits for a deploy in Stream', async () => {
@@ -458,7 +484,7 @@ describe('stream routing: commit and deploy', () => {
 
   it('manual: writes the Route, commits and deploys nothing, and starts once someone does both', async () => {
     const t = setup(direct(routing({ deploy: 'manual', outputs: ['splunk_hec', 's3_archive'] })));
-    t.g.pending.add('groups/default/local/cribl/routes.yml'); // someone's edit: fine in manual mode
+    t.g.pending.add('groups/default/local/cribl/pipelines/route.yml'); // someone's edit: fine in manual mode
     await t.store.saveRun(t.run);
     let r = await t.drive();
     expect(r!.streamSetup![0]).toMatchObject({ state: 'pending', awaiting: 'commit' });
@@ -496,7 +522,7 @@ describe('stream routing: commit and deploy', () => {
   it('a reusable Route in place but uncommitted waits in manual mode instead of refusing', async () => {
     const t = setup(direct(routing({ reuse: true, deploy: 'manual' })));
     t.g.routes = withRoute(t.g.routes, buildRoute(t.run.streamSetup![0], 'x'));
-    t.g.pending.add('groups/default/local/cribl/routes.yml');
+    t.g.pending.add('groups/default/local/cribl/pipelines/route.yml');
     await t.store.saveRun(t.run);
     let r = await t.drive();
     expect(r!.streamSetup![0]).toMatchObject({ state: 'pending', awaiting: 'commit' });
@@ -520,7 +546,7 @@ describe('stream routing: Cribl Lake Destinations', () => {
     expect(t.g.outputs.get('search_splitter_lake_fw_replay')).toMatchObject({ type: 'cribl_lake', destPath: 'fw_replay', storageLocationId: 'cribl_lake' });
     const router = t.g.outputs.get('search_splitter_r1_send')!;
     expect((router.rules as Array<{ output: string }>).map((x) => x.output)).toEqual(['splunk_hec', 'search_splitter_lake_fw_replay']);
-    expect(t.g.commits[0].files).toEqual(['groups/default/local/cribl/routes.yml', 'groups/default/local/cribl/outputs.yml']);
+    expect(t.g.commits[0].files).toEqual(['groups/default/local/cribl/pipelines/route.yml', 'groups/default/local/cribl/outputs.yml']);
     const done = await t.until((x) => x.status !== 'running');
     expect(done.streamSetup![0].cleanup).toBe('completed');
     expect(t.g.outputs.has('search_splitter_r1_send')).toBe(false); // the router goes
@@ -535,7 +561,7 @@ describe('stream routing: Cribl Lake Destinations', () => {
     const first = await t.drive();
     expect(first!.streamSetup![0].createdOutputs).toBeUndefined();
     expect(t.g.routes.routes[0]).toMatchObject({ output: 'search_splitter_lake_web' });
-    expect(t.g.commits[0].files).toEqual(['groups/default/local/cribl/routes.yml']);
+    expect(t.g.commits[0].files).toEqual(['groups/default/local/cribl/pipelines/route.yml']);
   });
 
   it('offers the app\'s Lake Destinations and Lakehouse Destinations, not its routers', () => {
@@ -551,6 +577,156 @@ describe('stream routing: Cribl Lake Destinations', () => {
       mode: 'route', outputs: ['search_splitter_lake_fw_replay'], lakeOutputs: [{ datasetId: 'fw_replay', create: { retentionDays: 30 } }],
     });
     const [s] = plannedSetups('r1', config(direct(routing({ outputs: ['search_splitter_lake_web'], lakeOutputs: [{ datasetId: 'web', create: { retentionDays: 7 } }] }))));
-    expect(routingSummary([s], () => undefined).join('\n')).toMatch(/create Lake dataset web \(7 days retention.*add Cribl Lake Destination search_splitter_lake_web/);
+    expect(routingSummary([s], () => undefined).join('\n')).toMatch(/Creates Lake dataset web \(7 days retention[^]*Adds Cribl Lake Destination search_splitter_lake_web/);
+  });
+});
+
+describe('stream routing: safe Routing table writes', () => {
+  const ROUTES = /^PATCH \/m\/default\/routes\/default$/;
+
+  it('another writer saving an older table right after the app: the app re-applies its Route and keeps their change', async () => {
+    const t = setup(direct(routing()));
+    let raced = false;
+    t.cribl.afterRoutesPatch = (g) => {
+      if (raced) return;
+      raced = true;
+      // Someone saves the copy they read before the app's write, plus a Route of their own.
+      g.routes = { ...g.routes, routes: [...g.routes.routes.filter((r) => r.id !== 'search_splitter_r1_send'), { id: 'human_new', filter: 'true', output: 'devnull' }] };
+    };
+    await t.store.saveRun(t.run);
+    const r = await t.drive();
+    expect(r!.streamSetup![0].state).toBe('ready');
+    expect(t.g.routes.routes.map((x) => x.id)).toEqual(['search_splitter_r1_send', 'r_fw', 'default', 'human_new']);
+    expect(t.cribl.calls.filter((c) => ROUTES.test(c))).toHaveLength(2);
+  });
+
+  it('a table that keeps changing: tries three times, then waits and tries again later', async () => {
+    const t = setup(direct(routing()));
+    let fights = 0;
+    t.cribl.afterRoutesPatch = (g) => {
+      if (fights++ >= 3) return;
+      g.routes = { ...g.routes, routes: g.routes.routes.filter((r) => r.id !== 'search_splitter_r1_send') };
+    };
+    await t.store.saveRun(t.run);
+    let r = await t.drive();
+    expect(r!.streamSetup![0]).toMatchObject({ state: 'pending' });
+    expect(r!.streamSetup![0].error).toMatch(/kept changing while the app wrote to it/);
+    expect(t.g.commits).toHaveLength(0);
+    r = await t.until((x) => x.streamSetup![0].state === 'ready', 30_000, 20);
+    expect(t.g.routes.routes[0].id).toBe('search_splitter_r1_send');
+  });
+
+  it('a step repeated after a crash does not write the table again when the Route is already in place', async () => {
+    const t = setup(direct(routing()));
+    const route = buildRoute({ routeId: 'search_splitter_r1_send', marker: 'r1_send', outputs: ['splunk_hec'] } as never, 'x');
+    t.g.routes = withRoute(t.g.routes, route);
+    await t.store.saveRun(t.run);
+    await t.drive();
+    expect(t.cribl.calls.filter((c) => ROUTES.test(c))).toHaveLength(0);
+  });
+
+  it('two runs never change the same Worker Group at once: the second waits for the lease', async () => {
+    const t = setup(direct(routing()));
+    expect(await t.store.acquireLease('stream/default', 'another-run', 5 * 60_000, t.now())).toBe(true);
+    await t.store.saveRun(t.run);
+    let r = await t.drive();
+    expect(r!.streamSetup![0]).toMatchObject({ state: 'pending' });
+    expect(r!.streamSetup![0].error).toMatch(/^Waiting for another Search Splitter run to finish changing Worker Group default/);
+    expect(t.cribl.calls.some((c) => ROUTES.test(c))).toBe(false);
+    await t.store.releaseLease('stream/default', 'another-run');
+    r = await t.until((x) => x.streamSetup![0].state === 'ready', 15_000, 10);
+    expect(r.streamSetup![0].error).toBeUndefined();
+    expect(await t.store.kv.get('lease/stream/default')).toBeUndefined();
+  });
+
+  it('the guard: the app refuses to change what it did not create, and the fake would catch it', async () => {
+    const t = setup(direct(routing()));
+    await expect(t.api.deleteStreamOutput('default', 'devnull')).rejects.toThrow(/only deletes its own/);
+    await expect(t.api.putStreamOutput('default', { id: 'splunk_hec', type: 'splunk_hec' })).rejects.toThrow(/only changes its own/);
+    await expect(t.api.saveStreamInput('default', { id: 'in_syslog', disabled: false })).rejects.toThrow(/only turns on in_cribl_http/);
+    expect(() => withRoute(t.g.routes, { id: 'default' })).toThrow(/only changes its own/);
+    // And the fake refuses (and records) such a write if one ever got through.
+    const res = await t.cribl.fetch('/api/v1/m/default/system/outputs/devnull', { method: 'DELETE' });
+    expect(res.status).toBe(403);
+    expect(GUARD_VIOLATIONS.splice(0)).toEqual(['DELETE /m/default/system/outputs/devnull: deleted Destination devnull']);
+  });
+});
+
+describe('stream routing: Pipeline choice', () => {
+  it('passthru by default; a chosen Pipeline goes on the Route, the preview and the reusable key', () => {
+    const [plain] = plannedSetups('r1', config(direct(routing())));
+    expect(plain.pipeline).toBeUndefined();
+    expect(buildRoute(plain, 'x').pipeline).toBe('passthru');
+    const [viaMain] = plannedSetups('r1', config(direct(routing({ pipeline: 'main' }))));
+    expect(viaMain.pipeline).toBe('main');
+    expect(buildRoute(viaMain, 'x')).toMatchObject({ pipeline: 'main' });
+    expect(String(buildRoute(viaMain, 'x').description)).toMatch(/through Pipeline main/);
+    expect(routingSummary([viaMain], () => routing({ pipeline: 'main' })).join(' ')).toMatch(/through Pipeline main/);
+    // passthru keeps the key reusable Routes had before; another Pipeline gets its own Route.
+    expect(sharedRouteKey('default', ['a'], 'passthru')).toBe(sharedRouteKey('default', ['a']));
+    expect(sharedRouteKey('default', ['a'], 'main')).not.toBe(sharedRouteKey('default', ['a']));
+    const [shared] = plannedSetups('r1', config(direct(routing({ reuse: true, pipeline: 'main' }))));
+    expect(shared.marker).toBe(sharedRouteKey('default', ['splunk_hec'], 'main'));
+  });
+
+  it('validates the Pipeline id, and the AI spec passes routePipeline through', async () => {
+    expect(validateRouting(routing({ pipeline: 'bad id"' }), { group: 'default', tee: false })).toMatch(/Pipeline id/);
+    const { routingFromSpec } = await import('../shared/agent/spec.ts');
+    expect(routingFromSpec({ routeTo: ['a'], routePipeline: 'main' })).toMatchObject({ pipeline: 'main' });
+    expect(routingFromSpec({ routeTo: ['a'], routePipeline: 'passthru' })?.pipeline).toBeUndefined();
+  });
+
+  it('the engine routes through the chosen Pipeline, and refuses one the group does not have', async () => {
+    const t = setup(direct(routing({ pipeline: 'main' })));
+    await t.store.saveRun(t.run);
+    const first = await t.drive();
+    expect(first!.streamSetup![0].state).toBe('ready');
+    expect(t.g.routes.routes[0]).toMatchObject({ id: 'search_splitter_r1_send', pipeline: 'main' });
+
+    const u = setup(direct(routing({ pipeline: 'nope' })));
+    await u.store.saveRun(u.run);
+    const r = await u.drive();
+    expect(r!.streamSetup![0].state).toBe('failed');
+    expect(r!.streamSetup![0].error).toMatch(/no Pipeline nope/);
+    expect(u.g.commits).toHaveLength(0);
+  });
+
+  it('lists the group\'s Pipelines for the picker', async () => {
+    const t = setup(direct(routing()));
+    expect(await t.api.streamPipelines('default')).toEqual(['devnull', 'main', 'passthru']);
+  });
+});
+
+describe('stream routing: undeployed changes, as Cribl reports them', () => {
+  it('flattens the /version/files tree of path segments', () => {
+    const tree = [{ name: 'groups', children: [{ name: 'default', children: [{ name: 'local', children: [{ name: 'cribl', children: [{ name: 'inputs.yml' }, { name: 'samples.yml' }] }] }, { name: 'data', children: [{ name: 'samples', children: [{ name: 'x.json' }] }] }] }] }];
+    expect(filePaths(tree)).toEqual(['groups/default/local/cribl/inputs.yml', 'groups/default/local/cribl/samples.yml', 'groups/default/data/samples/x.json']);
+    expect(filePaths(['a/b.yml', { name: 'c/d.yml' }])).toEqual(['a/b.yml', 'c/d.yml']);
+    expect(filePaths(undefined)).toEqual([]);
+  });
+
+  it('reads git log dates and matches short and full hashes', () => {
+    expect(gitDate('2026-08-19 19:31:44 +0000')).toBe(Date.UTC(2026, 7, 19, 19, 31, 44));
+    expect(gitDate('2026-08-19 21:31:44 +0200')).toBe(Date.UTC(2026, 7, 19, 19, 31, 44));
+    expect(gitDate('not a date')).toBeUndefined();
+    expect(sameCommit('ee35d93', 'ee35d93238c4d4c9e002ce752d9af849ac8d1981')).toBe(true);
+    expect(sameCommit('', 'ee35d93')).toBe(false);
+  });
+
+  it('lists only commits newer than the deployed one, even when the deployed commit is another group\'s', async () => {
+    const t = setup({});
+    const post = (path: string, body: unknown) => t.cribl.fetch(`/api/v1${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
+    t.cribl.stream.set('other', newStreamGroup());
+    const other = t.cribl.stream.get('other')!;
+    // default: one deployed commit, then the deploy of a commit made in another group, then a new default commit.
+    t.g.pending.add('groups/default/local/cribl/pipelines/route.yml');
+    const c1 = (await post('/version/commit', { message: 'a', group: 'default', effective: true })).items[0].commit;
+    other.pending.add('groups/other/local/cribl/pipelines/route.yml');
+    const c2 = (await post('/version/commit', { message: 'b', group: 'other', effective: true })).items[0].commit;
+    t.g.pending.add('groups/default/local/cribl/pipelines/main/conf.yml');
+    await post('/version/commit', { message: 'c', group: 'default', effective: true });
+    expect(await t.api.filesChangedSince('default', c1.slice(0, 7))).toEqual(['groups/default/local/cribl/pipelines/main/conf.yml']);
+    expect(await t.api.filesChangedSince('default', c2)).toEqual(['groups/default/local/cribl/pipelines/main/conf.yml']);
+    expect(await t.api.filesChangedSince('default', 'fffffff')).toBeUndefined();
   });
 });

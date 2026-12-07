@@ -30,6 +30,16 @@ export interface FakeJob {
 
 type Planner = (job: Omit<FakeJob, 'plan' | 'status' | 'polls'>, nth: number) => JobPlan;
 
+/**
+ * Every Stream write the app must never make: changing or deleting a Destination or Route it didn't
+ * create, changing another Route's content or order, or changing a Source other than in_cribl_http.
+ * The fake records them here and refuses them; tests/setup.ts fails any test that left one.
+ */
+export const GUARD_VIOLATIONS: string[] = [];
+
+const APP_ID = /^search_splitter_./;
+const otherRoutes = (t: { routes?: Record<string, any>[] }) => JSON.stringify((t.routes ?? []).filter((r) => !APP_ID.test(String(r.id))));
+
 export interface FakeStreamGroup {
   inputs: Map<string, Record<string, any>>;
   outputs: Map<string, Record<string, any>>;
@@ -37,10 +47,12 @@ export interface FakeStreamGroup {
   routes: { id: string; routes: Record<string, any>[]; groups?: unknown; comments?: unknown };
   /** Uncommitted files (paths relative to the config root). */
   pending: Set<string>;
-  commits: Array<{ commit: string; files: string[]; message: string; effective?: boolean }>;
+  commits: Array<{ commit: string; files: string[]; message: string; effective?: boolean; at?: number }>;
   commitSeq: number;
   deploys: Array<{ version: string; method: string }>;
   deployed: string;
+  /** The version the group started on (the oldest entry in its log). */
+  initial: string;
   previous: string;
   /** configVersion keeps reporting the previous version for this many polls after a deploy. */
   deployLag: number;
@@ -71,6 +83,7 @@ export function newStreamGroup(): FakeStreamGroup {
     commitSeq: 0,
     deploys: [],
     deployed: '1cce210',
+    initial: '1cce210',
     previous: '1cce210',
     deployLag: 0,
     lagPolls: 0,
@@ -78,16 +91,27 @@ export function newStreamGroup(): FakeStreamGroup {
 }
 
 export class FakeCribl {
+  /** Orders commits across groups, for the git log dates. */
+  private clock = 0;
+
+  /** A group's git log like Cribl's GET /m/<group>/version: newest first, ending at the initial version. */
+  private groupLog(g: FakeStreamGroup) {
+    const entry = (hash: string, at: number) => ({ hash, date: gitLogDate(at), message: '', refs: '', body: '' });
+    return [...[...g.commits].reverse().map((c) => entry(c.commit, c.at ?? 0)), entry(`${g.initial}${'0'.repeat(33)}`, 0)];
+  }
 
   /** A commit in one Stream group: only the named files that are pending (all pending if none named). */
   private commitIn(g: FakeStreamGroup, b: { files?: string[]; message?: string; effective?: boolean }): Response {
     const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200, headers: { 'content-type': 'application/json' } });
     const files: string[] = b.files ?? [...g.pending];
+    // Like Cribl's git: a path that is neither a config file nor changed fails the whole commit.
+    const bad = files.find((f) => !g.pending.has(f) && !/^groups\/[^/]+\/local\/cribl\/(pipelines\/route\.yml|outputs\.yml|inputs\.yml|pipelines\/[^/]+\/conf\.yml)$/.test(f));
+    if (bad) return new Response(JSON.stringify({ status: 'error', message: `fatal: pathspec '${bad}' did not match any files` }), { status: 500, headers: { 'content-type': 'application/json' } });
     const touched = files.filter((f) => g.pending.has(f));
     if (!touched.length) return json({ count: 1, items: [{ commit: '', files: {} }] });
     touched.forEach((f) => g.pending.delete(f));
     const commit = `${(++g.commitSeq).toString(16).padStart(7, '0')}${'a'.repeat(33)}`;
-    g.commits.push({ commit, files: touched, message: b.message ?? '', effective: b.effective });
+    g.commits.push({ commit, files: touched, message: b.message ?? '', effective: b.effective, at: ++this.clock });
     return json({ count: 1, items: [{ commit, files: { modified: touched } }] });
   }
   jobs = new Map<string, FakeJob>();
@@ -116,8 +140,15 @@ export class FakeCribl {
   saved = new Map<string, Record<string, any>>();
   createdTargets: Record<string, any>[] = [];
   notifications = new Map<string, Record<string, any>>();
+  /** Test emails sent through POST /notification-targets/:id/test, and an error to answer with. */
+  testEmails: { id: string; to: string }[] = [];
+  testEmailError?: string;
+  /** System Messages posted (POST /system/messages). */
+  systemMessages: Record<string, unknown>[] = [];
 
   maxConcurrentRunning = 0;
+  /** Runs right after the app saves a Routing table: a test can play another writer here. */
+  afterRoutesPatch?: (g: FakeStreamGroup, group: string) => void;
   /** Stream config per Worker Group (Sources, Destinations, Pipelines, Routing table, Git). */
   stream = new Map<string, FakeStreamGroup>([['default', newStreamGroup()]]);
   /** Fail the next N Stream config calls whose "METHOD path" matches, with this status. */
@@ -139,6 +170,20 @@ export class FakeCribl {
 
   running(): number {
     return [...this.jobs.values()].filter((j) => j.status === 'running' && !this.isMeta(j)).length;
+  }
+
+  /** Why a Stream write breaks the app's rules (see GUARD_VIOLATIONS), or undefined when it's fine. */
+  private guard(g: FakeStreamGroup, method: string, rest: string, body: string | undefined): string | undefined {
+    if (method === 'GET') return undefined;
+    const parsed = (): Record<string, any> => JSON.parse(body ?? '{}');
+    const im = rest.match(/^\/system\/inputs\/([^/]+)$/);
+    if (im && decodeURIComponent(im[1]) !== 'in_cribl_http') return 'changed a Source other than in_cribl_http';
+    if (im && (parsed().disabled !== false || Object.keys(parsed()).length < Object.keys(g.inputs.get('in_cribl_http') ?? {}).length)) return 'changed in_cribl_http beyond turning it on';
+    if (rest === '/system/outputs' && method === 'POST' && !APP_ID.test(String(parsed().id))) return `created Destination ${parsed().id}`;
+    const om = rest.match(/^\/system\/outputs\/([^/]+)$/);
+    if (om && !APP_ID.test(decodeURIComponent(om[1]))) return `${method === 'DELETE' ? 'deleted' : 'changed'} Destination ${decodeURIComponent(om[1])}`;
+    if (rest === '/routes/default' && method === 'PATCH' && otherRoutes(parsed()) !== otherRoutes(g.routes)) return "changed another Route's content or order";
+    return undefined;
   }
 
   private isMeta(j: FakeJob) {
@@ -290,18 +335,49 @@ export class FakeCribl {
       this.notificationTargetList.push({ id: body.id, type: body.type });
       return json({ items: [body] });
     }
+    if (path === '/system/messages' && method === 'POST') {
+      const body = JSON.parse(String(init?.body));
+      this.systemMessages.push(body);
+      return json({ items: [body], count: 1 });
+    }
+    const tt = path.match(/^\/notification-targets\/([^/]+)\/test$/);
+    if (tt && method === 'POST') {
+      // Like Cribl's Test Target: sends now, and answers 400 with the SMTP error when delivery fails.
+      const id = decodeURIComponent(tt[1]);
+      const target = this.notificationTargetList.find((t) => t.id === id);
+      if (!target) return new Response(JSON.stringify({ message: `Notification target ${id} not found.` }), { status: 404 });
+      if (target.type !== 'smtp') return new Response(JSON.stringify({ message: 'Target does not support connection check' }), { status: 405 });
+      const to = String(JSON.parse(String(init?.body ?? '{}')).testEmails ?? '');
+      if (this.testEmailError) return new Response(JSON.stringify({ message: this.testEmailError }), { status: 400 });
+      this.testEmails.push({ id, to });
+      return json({ items: [target] });
+    }
     if (path === '/notification-targets' && method === 'GET') return json({ items: this.notificationTargetList, count: this.notificationTargetList.length });
+    if (path === '/m/default_search/search/saved' && method === 'GET') return json({ items: [...this.saved.values()], count: this.saved.size });
     if (path === '/m/default_search/search/saved' && method === 'POST') {
       const body = JSON.parse(String(init?.body));
       if (this.saved.has(body.id)) return new Response('exists', { status: 409 });
       this.saved.set(body.id, body);
       return json({ items: [body] });
     }
+    const nm = path.match(/^\/m\/default_search\/search\/saved\/([^/]+)\/notifications\/([^/]+)$/);
+    if (nm && method === 'PATCH') {
+      const nid = decodeURIComponent(nm[2]);
+      if (!this.notifications.has(nid)) return new Response('not found', { status: 404 });
+      const body = JSON.parse(String(init?.body));
+      this.notifications.set(nid, { ...this.notifications.get(nid), ...body });
+      return json({ items: [this.notifications.get(nid)] });
+    }
     const sm = path.match(/^\/m\/default_search\/search\/saved\/([^/]+)(\/notifications)?$/);
     if (sm) {
       const id = decodeURIComponent(sm[1]);
       const saved = this.saved.get(id);
       if (!saved) return new Response('not found', { status: 404 });
+      if (!sm[2] && method === 'DELETE') {
+        this.saved.delete(id);
+        for (const [nid, n] of this.notifications) if (n.conf?.savedQueryId === id) this.notifications.delete(nid);
+        return json({ items: [saved] });
+      }
       if (!sm[2] && method === 'GET') {
         const items = [...this.notifications.values()].filter((n) => n.conf?.savedQueryId === id);
         return json({ items: [{ ...saved, schedule: { ...saved.schedule, notifications: { ...saved.schedule?.notifications, items } } }] });
@@ -326,6 +402,11 @@ export class FakeCribl {
       if (!g) return json({ message: 'no such group' }, 404);
       const rest = gm[2];
       const dir = `groups/${decodeURIComponent(gm[1])}/local/cribl`;
+      const violation = this.guard(g, method, rest, body);
+      if (violation) {
+        GUARD_VIOLATIONS.push(`${method} ${path}: ${violation}`);
+        return json({ message: `guard: ${violation}` }, 403);
+      }
       const im2 = rest.match(/^\/system\/inputs\/([^/]+)$/);
       if (im2) {
         const id = decodeURIComponent(im2[1]);
@@ -353,25 +434,26 @@ export class FakeCribl {
         if (method !== 'GET') g.pending.add(`${dir}/outputs.yml`);
         return json({ count: 1, items: [g.outputs.get(id) ?? { id }] });
       }
+      if (rest === '/pipelines' && method === 'GET') return json({ count: g.pipelines.size, items: [...g.pipelines].map((id) => ({ id })) });
       const pm = rest.match(/^\/pipelines\/([^/]+)$/);
       if (pm && method === 'GET') return g.pipelines.has(decodeURIComponent(pm[1])) ? json({ count: 1, items: [{ id: decodeURIComponent(pm[1]) }] }) : json({ message: 'not found' }, 404);
       if (rest === '/routes/default' && method === 'GET') return json({ count: 1, items: [structuredClone(g.routes)] });
       if (rest === '/routes/default' && method === 'PATCH') {
         const next = JSON.parse(body ?? '{}');
         // Like git: saving an identical table leaves nothing to commit.
-        if (JSON.stringify(next) !== JSON.stringify(g.routes)) g.pending.add(`${dir}/routes.yml`);
+        if (JSON.stringify(next) !== JSON.stringify(g.routes)) g.pending.add(`${dir}/pipelines/route.yml`);
         g.routes = next;
+        this.afterRoutesPatch?.(g, decodeURIComponent(gm[1]));
         return json({ count: 1, items: [g.routes] });
       }
       if (rest.startsWith('/version/files') && method === 'GET') {
-        // Files changed since a commit: every commit after it (all of them when it is the initial
-        // version), plus the working tree, as git diff --name-status would report.
-        const since = url.searchParams.get('commit') ?? '';
-        const at = since ? g.commits.findIndex((c) => c.commit.startsWith(since) || since.startsWith(c.commit)) : -1;
-        const later = g.commits.slice(at + 1).flatMap((c) => c.files);
-        const names = [...new Set([...later, ...g.pending])];
-        return json({ count: 1, items: [{ count: names.length, items: names.map((name) => ({ name, state: 'M' })) }] });
+        // Like Cribl: the files of one commit (the working tree without ?commit=), as a tree of path segments.
+        const at = url.searchParams.get('commit') ?? '';
+        const c = at ? g.commits.find((x) => x.commit.startsWith(at) || at.startsWith(x.commit)) : undefined;
+        const names = at ? (c?.files ?? []) : [...g.pending];
+        return json({ count: 1, items: [{ count: names.length, items: pathTree(names), ...(at ? { commitMessage: `commit ${at}` } : {}) }] });
       }
+      if (rest === '/version' && method === 'GET') return json({ count: 0, items: this.groupLog(g) });
       if (rest === '/version/status' && method === 'GET') return json({ count: 1, items: [{ modified: [...g.pending], created: [], deleted: [], not_added: [], conflicted: [], renamed: [], staged: [], files: [] }] });
       if (rest === '/version/commit' && method === 'POST') {
         const b = JSON.parse(body ?? '{}');
@@ -379,6 +461,11 @@ export class FakeCribl {
         if (b.effective && !b.group) return json({ status: 'error', message: '"effective" param must be used with "group"' }, 400);
         return this.commitIn(g, b);
       }
+    }
+    if (path === '/version' && method === 'GET') {
+      const all = [...this.stream.values()].flatMap((g) => this.groupLog(g).slice(0, -1).map((e, i) => ({ e, at: [...g.commits].reverse()[i]?.at ?? 0 })));
+      const initial = [...this.stream.values()].map((g) => ({ e: this.groupLog(g).at(-1)!, at: 0 }));
+      return json({ count: 0, items: [...all, ...initial].sort((a, b) => b.at - a.at).map((x) => ({ ...x.e, refs: '' })) });
     }
     if (path === '/version/commit' && method === 'POST') {
       const b = JSON.parse(body ?? '{}');
@@ -456,4 +543,24 @@ export class FakeCribl {
     }
     return JSON.stringify({ isFinished: true, job: {}, totalEventCount: job.plan.count ?? 0 });
   }
+}
+
+/** A git log date for a fake commit (one minute apart). */
+function gitLogDate(at: number): string {
+  return new Date(Date.UTC(2026, 0, 1) + at * 60_000).toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' +0000');
+}
+
+/** File paths as Cribl's /version/files tree of path segments. */
+function pathTree(paths: string[]): { name: string; children?: unknown[] }[] {
+  const root: Map<string, Map<string, unknown>> = new Map();
+  for (const p of paths) {
+    let node = root as Map<string, unknown>;
+    for (const part of p.split('/')) {
+      if (!node.has(part)) node.set(part, new Map());
+      node = node.get(part) as Map<string, unknown>;
+    }
+  }
+  const out = (m: Map<string, unknown>): { name: string; children?: unknown[] }[] =>
+    [...m].map(([name, kids]) => ((kids as Map<string, unknown>).size ? { name, children: out(kids as Map<string, unknown>) } : { name }));
+  return out(root as Map<string, unknown>);
 }

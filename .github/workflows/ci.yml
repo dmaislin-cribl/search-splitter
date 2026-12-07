@@ -1,0 +1,39 @@
+# Lint, type-check, test, leak-check and package on every push and pull request.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: node scripts/check-leaks.mjs
+      - name: Package (same version as package.json)
+        run: npm run package -- --version "$(node -p "require('./package.json').version")"
+      - name: Verify package
+        run: node scripts/verify-package.mjs "build/search-splitter-$(node -p "require('./package.json').version").tgz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: search-splitter-package
+          path: build/*.tgz
+          retention-days: 14

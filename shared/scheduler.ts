@@ -1,8 +1,8 @@
 // Starts due schedules. Called by the server-side engine at the top of every tick, before it drives
 // runs, so a run a schedule starts is driven in the same tick.
 
-import { nextAfter, runFor, validateSchedule, type Schedule } from './schedules.js';
-import { needsEngine, type RunStore } from './store.js';
+import { lastGoodEnd, nextAfter, runFor, validateSchedule, type Schedule } from './schedules.js';
+import { LATE_WAKE_PREFIX, needsEngine, type RunStore } from './store.js';
 
 export interface FireResult {
   started: string[];
@@ -19,6 +19,17 @@ export async function fireDueSchedules(store: RunStore, opts: { now: number; hol
   const due = await store.dueSchedules(Math.floor(opts.now / 1000));
   for (const d of due) {
     if (!opts.canSpend()) break;
+    if (d.id.startsWith(LATE_WAKE_PREFIX)) {
+      // A finished run's late recount is due: hand it to the engine, then drop the marker.
+      try {
+        const run = await store.getRun(d.id.slice(LATE_WAKE_PREFIX.length));
+        if (run?.lateCheck?.state === 'pending') await store.kv.put(`active/${run.engine}/${run.id}`, run.updatedAt);
+        await store.kv.delete(d.key);
+      } catch (e) {
+        out.errors.push(`${d.id}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      continue;
+    }
     const lease = `schedule-${d.id}`;
     if (!(await store.acquireLease(lease, opts.holder, opts.leaseMs, opts.now))) continue;
     try {
@@ -40,7 +51,18 @@ export async function fireDueSchedules(store: RunStore, opts: { now: number; hol
         out.errors.push(`${s.id}: ${problems.join(' ')}`);
         continue;
       }
-      const run = runFor(s, d.at);
+      // continueFromLastGood: start where the previous run stopped completing chunks, once it has finished.
+      let from: number | undefined;
+      if (s.mode === 'repeat' && s.continueFromLastGood && s.lastRunId) {
+        const prevRun = await store.getRun(s.lastRunId);
+        const until = prevRun ? lastGoodEnd(prevRun) : undefined;
+        if (prevRun && until !== undefined) {
+          next.lastGood = { runId: prevRun.id, until };
+          // Never so far back that the run would pass Settings' chunk limit.
+          if (until < prevRun.config.latest) from = Math.max(until, d.at - (s.lagSeconds ?? 0) - (await store.settings()).maxChunks * s.config.chunkSeconds);
+        }
+      }
+      const run = runFor(s, d.at, from);
       const existing = await store.getRun(run.id);
       if (!existing) await store.saveRun(run);
       // Saved on an earlier tick that failed part-way: make sure the engine can find it.

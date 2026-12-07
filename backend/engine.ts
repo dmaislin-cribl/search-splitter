@@ -12,7 +12,9 @@
 
 import { CallBudget, CriblApi } from '../shared/api.js';
 import { driveRun } from '../shared/driver.js';
+import { ApiStats, HEALTH_KEY, nextHealth, waitingReason, type EngineHealth, type WaitingRun } from '../shared/health.js';
 import { fireDueSchedules } from '../shared/scheduler.js';
+import { ALERT_CLEANUP_EVERY_MIN, cleanupAlertSearches } from '../shared/alertCleanup.js';
 import { KvStore, RunStore } from '../shared/store.js';
 import { API_BASE, APP_ID, CALL_BUDGET_PER_TICK, ENGINE_VERSION, LEASE_TTL_MS, TICK_WORK_MS } from './env.js';
 
@@ -33,8 +35,10 @@ export async function onRequest(request: Request, context: Context): Promise<Res
 
   const started = Date.now();
   const budget = new CallBudget(CALL_BUDGET_PER_TICK);
-  const api = new CriblApi((u, i) => fetch(u, i), API_BASE, budget);
-  const store = new RunStore(new KvStore((u, i) => fetch(u, i), API_BASE, budget));
+  const stats = new ApiStats();
+  const counted = stats.wrap((u, i) => fetch(u, i));
+  const api = new CriblApi(counted, API_BASE, budget);
+  const store = new RunStore(new KvStore(counted, API_BASE, budget));
   const holder = context.invocationId ?? `tick-${started}-${Math.random().toString(36).slice(2, 8)}`;
 
   // Scheduled runs first (one KV list call when nothing is due), so a run a schedule starts is
@@ -44,6 +48,14 @@ export async function onRequest(request: Request, context: Context): Promise<Res
     errors: [`schedules: ${e instanceof Error ? e.message : String(e)}`],
   }));
   if (fired.started.length || fired.errors.length) console.info('schedules', fired);
+
+  // Every 10 minutes: delete the app's alert saved searches that no alert used for 30 minutes, so
+  // they don't keep searching every 5 minutes (they are created again when an alert needs one).
+  if (Math.floor(started / 60_000) % ALERT_CLEANUP_EVERY_MIN === 0) {
+    await cleanupAlertSearches(api, store.kv, started)
+      .then((r) => (r.deleted.length || r.errors.length) && console.info('alert searches cleanup', r))
+      .catch((e) => console.warn('alert searches cleanup failed', { error: e instanceof Error ? e.message : String(e) }));
+  }
 
   // Cheap idle path: one KV list call per minute when nothing is running.
   if (!(await store.activeRunIds('backend')).length) return json({ ok: true, idle: true, scheduled: fired.started, calls: budget.used });
@@ -55,6 +67,7 @@ export async function onRequest(request: Request, context: Context): Promise<Res
   let passes = 0;
   let driven = 0;
   const errors: string[] = [];
+  const waiting = new Map<string, WaitingRun>();
   try {
     const settings = await store.settings();
     const pollMs = Math.max(5, settings.backendPollSeconds) * 1000;
@@ -68,8 +81,11 @@ export async function onRequest(request: Request, context: Context): Promise<Res
       for (const id of [...ids.slice(offset), ...ids.slice(0, offset)]) {
         if (budget.remaining < 6) break;
         try {
-          await driveRun(id, { api, store, engine: 'backend', canSpend: (n) => budget.remaining - n >= 4 });
+          const run = await driveRun(id, { api, store, engine: 'backend', canSpend: (n) => budget.remaining - n >= 4 });
           driven++;
+          const why = run && waitingReason(run, Date.now());
+          if (why) waiting.set(run.id, { id: run.id, name: run.config.name, why });
+          else waiting.delete(id);
         } catch (e) {
           const msg = e instanceof Error ? e.message : String(e);
           errors.push(`${id}: ${msg}`);
@@ -82,6 +98,17 @@ export async function onRequest(request: Request, context: Context): Promise<Res
   } finally {
     await store.releaseLease('backend', holder).catch(() => undefined);
   }
-  console.info('tick complete', { passes, driven, calls: budget.used, ms: Date.now() - started });
+  const tick = { passes, driven, calls: budget.used, ms: Date.now() - started, scheduled: fired.started.length };
+  // One structured line per tick, searchable in the app's logs.
+  console.info('tick complete', { ...tick, errors: errors.length, api: stats.byClass });
+  if (driven) {
+    // The Health page's document: two KV calls, only on ticks that drove runs.
+    try {
+      const prev = await store.kv.get<EngineHealth>(HEALTH_KEY);
+      await store.kv.put(HEALTH_KEY, nextHealth(prev, { at: Date.now(), tick, api: stats.byClass, waiting: [...waiting.values()], engineVersion: ENGINE_VERSION, newErrors: [...fired.errors, ...errors] }));
+    } catch (e) {
+      console.error('health write failed', { error: e instanceof Error ? e.message : String(e) });
+    }
+  }
   return json({ ok: errors.length === 0 && !fired.errors.length, passes, driven, scheduled: fired.started, calls: budget.used, errors: [...fired.errors, ...errors] });
 }

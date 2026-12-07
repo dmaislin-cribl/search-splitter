@@ -38,20 +38,38 @@ policies:
   # Run alerts through Cribl notification targets (shared/notify.ts). List the targets for the Alerts
   # picker; the engine creates one scheduled saved search per chosen target
   # (search_splitter_alert_<target>) and its notification the first time a run alerts to that target.
-  # It never edits or deletes saved searches it didn't create, and never deletes its own.
+  # It never edits or deletes saved searches it didn't create. DELETE: it deletes its own alert
+  # searches 30 minutes after their last alert (they search every 5 minutes; an alert creates them
+  # again), or when you choose Delete on the Health page. The code refuses any other id.
   # POST creates a new target, only when a user fills in New target… and confirms. The app never
-  # edits or deletes targets.
+  # edits or deletes targets. Runs can also notify Cribl's built-in System Messages target
+  # (system_notifications) and, on Cribl.Cloud Enterprise, the managed system_email target.
   - object: '/notification-targets'
     actions: ['GET', 'POST']
   - object: '/m/default_search/search/saved'
     actions: ['GET', 'POST']
   - object: '/m/default_search/search/saved/:id'
-    actions: ['GET']
+    actions: ['GET', 'DELETE']
   - object: '/m/default_search/search/saved/*'
-    actions: ['GET', 'POST']
+    actions: ['GET', 'POST', 'DELETE']
   - object: '/m/default_search/search/saved/:id/notifications'
     actions: ['POST']
   - object: '/m/default_search/search/saved/*/notifications'
+    actions: ['POST']
+  # PATCH updates only the app's own alert notifications (search_splitter_alert_*_notify) when an
+  # older version made them with a different message (1.3.5 dropped Cribl's results link, which
+  # opens "Pack … not found" for app-owned saved searches).
+  - object: '/m/default_search/search/saved/:id/notifications/:notificationId'
+    actions: ['PATCH']
+  - object: '/m/default_search/search/saved/*/notifications/*'
+    actions: ['PATCH']
+  # Test email: Cribl's Test Target (POST /notification-targets/<id>/test) sends its standard test
+  # message to the addresses you type, only when you press Send test email.
+  - object: '/notification-targets/*/test'
+    actions: ['POST']
+  # Send test message: one Cribl System Message (the notification bell) saying it is a test from
+  # this app, only when you press it. Send test alert uses the alert grants above.
+  - object: '/system/messages'
     actions: ['POST']
 
   # Worker Groups for the "Send to" drop-down
@@ -60,14 +78,14 @@ policies:
 
   # Stream routing (shared/streamRouting.ts), for runs that choose "Route to Destinations".
   # Read: the group's Cribl HTTP Source (is it on, does it send to Routes), its Destinations (the
-  # picker), the passthru Pipeline, the Routing table, uncommitted changes and the deployed version.
+  # picker), its Pipelines (the Route sends through passthru unless the run picks another), the Routing table, uncommitted changes and the deployed version.
   # Write, only for runs that chose routing and after the user confirmed at Start:
   #   - inputs PATCH: turns in_cribl_http on, only when the user ticked "Turn it on".
   #   - outputs POST/PATCH/DELETE: one Output Router per run, id search_splitter_<run>_<dest>; the
   #     app refuses to delete any other id (shared/api.ts deleteStreamOutput).
-  #   - routes PATCH: adds one passthru Route search_splitter_<run>_<dest> at the top of the table
+  #   - routes PATCH: adds one Route search_splitter_<run>_<dest> (passthru or the chosen Pipeline) at the top of the table
   #     and later removes or disables only that Route; every other Route is sent back unchanged.
-  #   - version/commit: commits only routes.yml (plus outputs.yml / inputs.yml when changed), never
+  #   - version/commit: commits only pipelines/route.yml (plus outputs.yml / inputs.yml when changed), never
   #     other pending changes; setup and cleanup stop if those files hold someone else's edits.
   #   - deploy: deploys that commit to the group, unless the group also has other people's
   #     committed, undeployed changes (then the run waits for someone to deploy in Stream), or the
@@ -80,14 +98,24 @@ policies:
     actions: ['GET', 'POST']
   - object: '/m/*/system/outputs/*'
     actions: ['GET', 'PATCH', 'DELETE']
+  # Pipelines: the list for the Route's Pipeline picker, and one Pipeline to check it exists.
+  - object: '/m/*/pipelines'
+    actions: ['GET']
   - object: '/m/*/pipelines/*'
     actions: ['GET']
   - object: '/m/*/routes/default'
     actions: ['GET', 'PATCH']
   - object: '/m/*/version/status'
     actions: ['GET']
-  # Pre-flight: files changed since the version a group runs, to find other people's committed but
-  # undeployed changes that a deploy would make live too (read-only; shown before Start).
+  # Pre-flight: other people's committed but undeployed changes, which a deploy would make live too
+  # (read-only; shown before Start). The group's git log (/m/*/version, newest first) gives the
+  # commits newer than the version the group runs; /m/*/version/files?commit= lists each one's
+  # files. The Leader log (/version) is read only when the deployed commit doesn't touch the group,
+  # to get its date.
+  - object: '/m/*/version'
+    actions: ['GET']
+  - object: '/version'
+    actions: ['GET']
   - object: '/m/*/version/files'
     actions: ['GET']
   # Commits go to the Leader with the group named in the body ({message, group, effective, files});

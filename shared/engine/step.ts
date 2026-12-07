@@ -1,0 +1,139 @@
+// stepRun: one pass over a run, picking the next piece of work from its status.
+import { leafChunks } from '../chunking.js';
+import { newEngineDestinations } from '../deliver.js';
+import { waitingToStart } from '../stagger.js';
+import type { Run, RunStatus } from '../types.js';
+import { raiseAlert } from './alerts.js';
+import { createCache, finalize, verifyCache } from './cache.js';
+import { TERMINAL, adaptChunks, launchChunks, pollChunks, retryCancels } from './chunks.js';
+import { type EngineDeps, clone, errMessage, isChunkTerminal, log } from './core.js';
+import { checkCounts } from './counts.js';
+import { deliverAll, requestDestinationEngines, sendAndCleanup } from './delivery.js';
+import { createExportDataset, verifyExport } from './exports.js';
+import { lateRecountDue, runLateRecount, scheduleLateRecount } from './late.js';
+import { cleanupStreamRouting, routingCleanupDue, routingPending, setupStreamRouting } from './stream.js';
+
+export interface StepResult {
+  run: Run;
+  /** Something changed and should be saved. */
+  changed: boolean;
+}
+
+/** Advances a run by one step. Safe to call repeatedly; returns unchanged runs untouched. */
+export async function stepRun(input: Run, deps: EngineDeps): Promise<StepResult> {
+  const sendPending = input.status === 'waiting_to_send' && !!input.cache?.sendRequested;
+  const paused = input.status === 'paused';
+  const cancels = !!input.pendingCancels?.length;
+  // A run that just ended (stopped, or failed at a create step) still owes its alert.
+  const alertDue = TERMINAL.has(input.status) && !!input.config.alert && !input.alerted;
+  const cleanupDue = TERMINAL.has(input.status) && routingCleanupDue(input, deps.now());
+  const lateDue = TERMINAL.has(input.status) && lateRecountDue(input, deps.now());
+  if (input.status !== 'running' && !paused && !sendPending && !cancels && !alertDue && !cleanupDue && !lateDue) return { run: input, changed: false };
+
+  const run = clone(input);
+  const before = JSON.stringify(run);
+  const now = deps.now();
+  run.startedAt ??= now;
+
+  try {
+    await retryCancels(run, deps);
+    if ((run.status === 'running' || (run.status === 'waiting_to_send' && run.cache?.sendRequested)) && routingPending(run).length && !waitingToStart(run, now)) {
+      // Stream Routes go live before any chunk or delivery sends.
+      const ready = await setupStreamRouting(run, deps);
+      if (!ready) return finishAfterAlert(run, before, now, deps);
+    }
+    if (run.status === 'running' && waitingToStart(run, now)) {
+      // Staggered or delayed start: nothing to do until then.
+      if (!run.log.some((l) => l.message.startsWith('Starts at'))) log(run, now, 'info', `Starts at ${new Date(run.startAt!).toISOString().replace('T', ' ').slice(0, 16)} UTC.`);
+      return finish(run, before, now, deps);
+    }
+    if (run.status === 'running' || run.status === 'paused') {
+      if (run.status === 'running' && run.cache && run.config.lake && run.cache.create !== 'completed') {
+        const ok = await createCache(run, deps);
+        if (!ok) return finishAfterAlert(run, before, now, deps);
+      }
+      if (run.status === 'running' && run.cache && run.config.export?.create && run.cache.create === 'pending') {
+        const ok = await createExportDataset(run, deps);
+        if (!ok) return finishAfterAlert(run, before, now, deps);
+      }
+      if (run.status === 'running' && run.cache && newEngineDestinations(run.config.lake?.destinations).length) await requestDestinationEngines(run, deps);
+      await pollChunks(run, deps);
+      if (run.config.adaptive) adaptChunks(run, now);
+      // Paused: running chunks are checked until they finish, but nothing new starts.
+      if (run.engine === deps.engine && run.status === 'running') await launchChunks(run, deps);
+      const leaves = leafChunks(run.chunks);
+      if (leaves.every(isChunkTerminal)) {
+        const anyFailed = leaves.some((c) => c.status !== 'completed');
+        if (run.countCheck && (run.countCheck.state === 'pending' || run.countCheck.state === 'running')) {
+          await checkCounts(run, deps);
+        } else if (anyFailed) {
+          setFinal(run, 'completed_with_errors', now);
+          log(run, now, 'warn', 'Some chunks did not complete. Use Retry to run them again.');
+        } else if (run.config.delivery === 'export' && run.cache?.verify !== 'skipped') {
+          await verifyExport(run, deps);
+        } else if (!run.config.lake) {
+          log(run, now, 'info', 'All chunks completed.');
+          finalize(run, 'completed', now);
+        } else {
+          await verifyCache(run, deps);
+        }
+      }
+    }
+    if (run.status === 'waiting_to_send' && run.cache?.sendRequested) {
+      if (run.config.lake?.destinations?.length) await deliverAll(run, deps);
+      else await sendAndCleanup(run, deps);
+    }
+    if (TERMINAL.has(run.status) && routingCleanupDue(run, deps.now())) await cleanupStreamRouting(run, deps);
+    if (TERMINAL.has(run.status) && run.config.alert && !run.alerted) await raiseAlert(run, deps);
+    if (TERMINAL.has(run.status) && lateRecountDue(run, deps.now())) await runLateRecount(run, deps);
+  } catch (e) {
+    // Unexpected error: keep the run alive; the next step retries. Log once per distinct message.
+    const msg = errMessage(e);
+    const last = run.log[run.log.length - 1];
+    if (last?.message !== `Engine error: ${msg}`) log(run, now, 'error', `Engine error: ${msg}`);
+  }
+  return finish(run, before, now, deps);
+}
+
+async function finishAfterAlert(run: Run, before: string, now: number, deps: EngineDeps): Promise<StepResult> {
+  if (TERMINAL.has(run.status) && routingCleanupDue(run, deps.now())) await cleanupStreamRouting(run, deps).catch(() => undefined);
+  if (TERMINAL.has(run.status) && run.config.alert && !run.alerted) await raiseAlert(run, deps).catch(() => undefined);
+  return finish(run, before, now, deps);
+}
+
+export function finish(run: Run, before: string, now: number, deps: EngineDeps): StepResult {
+  const changed = JSON.stringify(run) !== before;
+  run.heartbeat = { by: deps.engine, at: now };
+  if (changed) run.updatedAt = now;
+  return { run, changed };
+}
+
+export function setFinal(run: Run, status: RunStatus, now: number): void {
+  run.status = status;
+  run.finishedAt = now;
+  scheduleLateRecount(run, status, now);
+}
+
+/** How long create steps keep retrying 429, 5xx and network errors before the run fails. */
+export async function cleanupAndFinish(run: Run, deps: EngineDeps, now: number): Promise<void> {
+  const cache = run.cache!;
+  const lake = run.config.lake!;
+  if (lake.deleteAfterSend && cache.cleanup !== 'completed') {
+    try {
+      await deps.api.deleteDataset(lake.lakeId, lake.datasetId);
+      cache.cleanup = 'completed';
+      log(run, now, 'info', `Deleted cache dataset ${lake.datasetId}.`);
+    } catch (e) {
+      cache.cleanup = 'failed';
+      cache.error = `The data was delivered, but the cache dataset could not be deleted: ${errMessage(e)}`;
+      log(run, now, 'error', cache.error);
+      cache.sendRequested = false;
+      setFinal(run, 'completed_with_errors', now);
+      return;
+    }
+  } else if (!lake.deleteAfterSend) {
+    cache.cleanup = 'skipped';
+  }
+  cache.sendRequested = false;
+  setFinal(run, cache.sendDropped ? 'completed_with_errors' : 'completed', now);
+}

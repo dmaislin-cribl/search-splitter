@@ -96,7 +96,7 @@ export default function WelcomePage({ onAsk }: { onAsk: () => void }) {
           </Card.Header>
           <Card.Content>
             <div className="stack-lg">
-              <FlowDemo controls />
+              <FlowDemo controls collapseKey="flow:welcome" />
               <ol className="welcome-steps">
                 {WELCOME_STEPS.map((s, i) => (
                   <li key={s.title} className="stack-sm">

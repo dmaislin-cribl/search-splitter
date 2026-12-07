@@ -24,13 +24,16 @@ import {
   ToggleButtonGroup,
   type Key,
 } from '@capra/core';
-import { ClockOutlined, Copilot, Database, Lakehouse, Lightbulb, Play, Plus, Search, Stream, Table as TableIcon, Trash, Upload } from '@capra/icons';
+import { Bookmark, ClockOutlined, Copilot, Database, Lakehouse, Lightbulb, Play, Plus, Search, Stream, Table as TableIcon, Trash, Upload } from '@capra/icons';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { isTerminalJobStatus, type LakeDataset, type LakehouseEngine, type SearchDataset, type WorkerGroup } from '../../shared/api';
+import type { LakeDataset, LakehouseEngine, SearchDataset, WorkerGroup } from '../../shared/api';
 import { chunkLabel, countChunks, planChunks, toSeconds, type ChunkUnit } from '../../shared/chunking';
-import { CUSTOM_URL_GROUP, checkQuery, countQuery, previewQuery, sizeQuery, trimTrailingPipe, validateExportTarget, validateSendTarget, withDatasets, datasetsInQuery } from '../../shared/query';
+import { CUSTOM_URL_GROUP, checkQuery, previewQuery, trimTrailingPipe, validateExportTarget, validateSendTarget, withDatasets, datasetsInQuery } from '../../shared/query';
 import { DEFAULT_WRITE_FACTOR, FULL_COUNT_MAX_SECONDS, chunkOptions, chunkPresets, estimateFromSamples, fmtBytes, sizeForEvents, fmtEstimate, sampleWindows, sizeAdjective, stepChunkSize, suggestChunking, type Estimate, type PresetId, type Sample, type SuggestInput } from '../../shared/suggest';
+import { measureWindow } from '../lib/measure';
+import StreamChangesList from '../components/newrun/StreamChangesList';
+import { LATE_RECOUNT_MAX_MINUTES } from '../../shared/countCheck';
 import { rowLimitApplies } from '../../shared/limits';
 import { lakeNameConflict } from '../../shared/datasets';
 import { cacheDatasetId, newRunId, validateConfig, withDatasetSuffix } from '../../shared/runs';
@@ -39,6 +42,8 @@ import EngineBanner from '../components/EngineBanner';
 import LakehouseTarget, { NEW_ENGINE } from '../components/LakehouseTarget';
 import FieldsDrawer from '../components/FieldsDrawer';
 import ScheduleModal from '../components/ScheduleModal';
+import SaveTemplateModal from '../components/SaveTemplateModal';
+import type { RunTemplate } from '../../shared/templates';
 import ResultsLimitPanel from '../components/ResultsLimitPanel';
 import EventTagsPanel from '../components/EventTagsPanel';
 import RunAlertPanel, { alertFrom, type AlertWhen } from '../components/RunAlertPanel';
@@ -46,17 +51,18 @@ import { describeTarget } from '../../shared/notify';
 import ChunkQueriesDrawer from '../components/ChunkQueriesDrawer';
 import DestinationsPanel from '../components/newrun/DestinationsPanel';
 import { describeDestination, validateDestinations } from '../../shared/deliver';
-import { cleanupLabel, plannedSetups, routedTargets, routingSummary } from '../../shared/streamRouting';
+import { plannedSetups, planStreamChanges, routedTargets, type StreamChangePlan } from '../../shared/streamRouting';
 import StreamTargetPanel, { DEFAULT_ROUTING } from '../components/newrun/StreamTargetPanel';
 import { OverlapWarning, SecretFindings } from '../components/newrun/Safeguards';
 import { scanConfig } from '../../shared/secrets';
-import { approvalReasons, costPreview, fmtHours, fmtTB } from '../../shared/cost';
+import { approvalReasons, costPreview, fmtHours, fmtTB, streamCopies } from '../../shared/cost';
 import { findOverlaps, splitIntoParts } from '../../shared/runs';
 import { deliveryTarget } from '../../shared/store';
 import { describeObjects, objectsQuery, parseObjects, type ObjectsSummary } from '../../shared/objects';
 import type { RunSummary } from '../../shared/types';
 import type { Schedule } from '../../shared/schedules';
 import { DEFAULT_TAG_FIELD, suggestTags } from '../../shared/tags';
+import { capacityOf } from '../../shared/stagger';
 import { effectiveResultsLimit, groupFor, type UsageGroup } from '../../shared/usageGroups';
 import BillyDrawer from '../components/BillyDrawer';
 import { cachedFieldNames } from '../components/FieldsDrawer';
@@ -72,7 +78,7 @@ import ApproachAdvice from '../components/newrun/ApproachAdvice';
 import { DEFAULT_LAUNCH_GAP_SECONDS, DEFAULT_STALL_MINUTES, flowStartLimit } from '../../shared/flow';
 import { floorToHour, fmtDuration, fmtNum, fromInputValue, toInputValue, tzLabel } from '../lib/format';
 import { useAppState } from '../lib/hooks';
-import { TEMPLATES, choiceFor, type NewRunState } from '../lib/templates';
+import { TEMPLATES, choiceFor, templateRunState, type NewRunState } from '../lib/templates';
 import HelpTip, { HelpHeading, WithHelp } from '../components/HelpTip';
 import DraftPreview from '../components/flow/DraftPreview';
 import type { FlowStepId } from '../../shared/flowModel';
@@ -80,6 +86,8 @@ import StartOptions, { DEFAULT_START, runStartOf, startLine, type StartChoice } 
 import { PlanRow, EstimateSummary, ChunkOptionsTable, destinationText, LakeVersionField, QueryTips, DELIVERY_LABEL, type DeliveryChoice } from '../components/newrun/parts';
 
 const nowSec = () => Math.floor(Date.now() / 1000);
+/** A range ending closer to now than this gets a late-data warning. */
+const SETTLE_SECONDS = 5 * 60;
 
 /** Expresses a saved chunk size in the largest unit that divides it evenly. */
 function splitChunkSize(seconds: number): { amount: number; unit: ChunkUnit } {
@@ -163,7 +171,7 @@ export default function NewRunPage() {
   const [group, setGroup] = useState<string>(from?.send?.group ?? settings.sendGroup);
   const [url, setUrl] = useState(from?.send?.url ?? '');
   // How Stream handles a direct run's events (shared/streamRouting.ts). Copied runs keep their choice.
-  const [routing, setRouting] = useState<StreamRouting>(() => ({ ...DEFAULT_ROUTING, ...(from?.send?.routing ?? {}) }));
+  const [routing, setRouting] = useState<StreamRouting>(() => ({ ...DEFAULT_ROUTING, ...from?.send?.routing }));
   const [tee, setTee] = useState(from?.send?.tee ?? true);
   const [deleteAfter, setDeleteAfter] = useState(from?.lake?.deleteAfterSend ?? true);
   const [autoSend, setAutoSend] = useState(from?.lake?.autoSend ?? false);
@@ -176,6 +184,7 @@ export default function NewRunPage() {
   const [retries, setRetries] = useState(from?.retries ?? settings.retries);
   const [timeoutMin, setTimeoutMin] = useState(from?.jobTimeoutMinutes ?? settings.jobTimeoutMinutes);
   const [verifyCounts, setVerifyCounts] = useState(!!from?.verifyCounts);
+  const [lateRecount, setLateRecount] = useState(from?.lateRecountMinutes ?? 0);
   const [fields, setFields] = useState<ExtraField[]>(from?.extraFields ?? []);
   // Event tags (off unless Run again had them) and the run's own results limit.
   const [tagsOn, setTagsOn] = useState(!!from?.tags?.templates.length);
@@ -197,7 +206,7 @@ export default function NewRunPage() {
   const [queriesOpen, setQueriesOpen] = useState(false);
   const [storage, setStorage] = useState<{ key: string; s?: ObjectsSummary; error?: string }>();
   const [editing, setEditing] = useState<Schedule>();
-  const [approve, setApprove] = useState<{ lines: string[]; typed: string }>();
+  const [approve, setApprove] = useState<{ lines: string[]; changes: StreamChangePlan[]; splitParts: boolean; typed: string }>();
   const [usageGroups, setUsageGroups] = useState<UsageGroup[]>();
   const [usageError, setUsageError] = useState<string>();
   const [rowLimitTouched, setRowLimitTouched] = useState(!!from);
@@ -219,6 +228,8 @@ export default function NewRunPage() {
   const sizeGen = useRef(0);
   const [fieldsOpen, setFieldsOpen] = useState(false);
   const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [templateOpen, setTemplateOpen] = useState(false);
+  const [saved, setSaved] = useState<RunTemplate[]>([]);
   const [billyOpen, setBillyOpen] = useState(false);
   const [allTips, setAllTips] = useState(false);
   // Step by step (the default) or every setting on one page.
@@ -226,6 +237,14 @@ export default function NewRunPage() {
   const [wstep, setWstep] = useState(0);
   const wizardTop = useRef<HTMLDivElement>(null);
   const fresh = !from && !initial.template && !initial.exportTo && !initial.query;
+  useEffect(() => {
+    if (!fresh) return;
+    let live = true;
+    store.templates().then((t) => live && setSaved(t), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [fresh]);
 
 
   // Search datasets feed the Dataset picker (and the Lakehouse export targets).
@@ -270,6 +289,8 @@ export default function NewRunPage() {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The row limit follows the results limit chunks really run under, until you set it yourself.
+  // Concurrent-search limit from the Usage Group, when it is a plain count (shared/stagger.ts).
+  const searchCap = useMemo(() => (usageGroups ? capacityOf(usageGroups, [window.CRIBL_APP_ID ?? 'search-splitter']) : undefined), [usageGroups]);
   const usageLimit = usageGroups ? effectiveResultsLimit(usageGroups, groupFor(usageGroups, [window.CRIBL_APP_ID ?? 'search-splitter'])).effective : undefined;
   useEffect(() => {
     if (rowLimitTouched) return;
@@ -353,6 +374,7 @@ export default function NewRunPage() {
     launchGapSeconds: launchGap > 0 ? launchGap : undefined,
     alert: alertFrom(alertWhen, alertNotify),
     verifyCounts: verifyCounts || undefined,
+    lateRecountMinutes: lateRecount > 0 ? lateRecount : undefined,
   };
 
   const issues = checkQuery(query, delivery);
@@ -452,17 +474,10 @@ export default function NewRunPage() {
       const q = previewQuery(query, 'first', 20);
       const id = await api.createJob(q, first.earliest, first.latest);
       await store.trackJob({ id, query: q, source: 'New run · Test on the first chunk', at: Date.now(), earliest: first.earliest, latest: first.latest }).catch(() => undefined);
-      for (;;) {
-        const s = await api.jobStatus(id);
-        if (isTerminalJobStatus(s)) {
-          if (s !== 'completed') throw new Error((await api.jobFailureReason(id)) ?? `The search ${s}.`);
-          break;
-        }
-        if (Date.now() - t0 > 120_000) {
-          throw new Error(`The test search is taking longer than 2 minutes. It keeps running in the background as job ${id}; open it from Search jobs.`);
-        }
-        await new Promise((r) => setTimeout(r, 1000));
-      }
+      await api.waitForJob(id, {
+        timeoutMs: 120_000,
+        timeoutMessage: `The test search is taking longer than 2 minutes. It keeps running in the background as job ${id}; open it from Search jobs.`,
+      });
       const res = await api.results(id, 20);
       setTest({ state: 'done', rows: res.rows, total: res.total, ms: Date.now() - t0 });
     } catch (e) {
@@ -470,40 +485,7 @@ export default function NewRunPage() {
     }
   }
 
-  /** Runs one count search over [e, l] and measures it. Falls back to a plain count if adding up
-   * _raw lengths fails (some sources have no _raw). Throws if the search fails or is superseded. */
-  async function measure(e: number, l: number, my: number): Promise<Sample> {
-    let q = sizeQuery(query);
-    for (let attempt = 0; ; attempt++) {
-      const t0 = Date.now();
-      const id = await api.createJob(q, e, l);
-      try {
-        for (;;) {
-          if (my !== sizeGen.current) throw new Error('superseded');
-          const st = await api.jobStatus(id);
-          if (isTerminalJobStatus(st)) {
-            if (st !== 'completed') throw new Error((await api.jobFailureReason(id)) ?? `The count search ${st}.`);
-            break;
-          }
-          if (Date.now() - t0 > 90_000) throw new Error('Counting took longer than 90 seconds.');
-          await new Promise((r) => setTimeout(r, 1000));
-        }
-        const res = await api.results(id, 1);
-        const info = (await api.listJobs({ ids: [id], limit: 1 }).catch(() => undefined))?.items[0];
-        const ran = info?.started && info.completed ? info.completed - info.started : Date.now() - t0;
-        const events = Number(res.rows[0]?.events ?? 0);
-        const bytes = Number(res.rows[0]?.bytes);
-        return { seconds: l - e, events: Number.isFinite(events) ? events : 0, bytes: Number.isFinite(bytes) && bytes > 0 ? bytes : undefined, searchSeconds: ran / 1000 };
-      } catch (err) {
-        await api.cancelJob(id).catch(() => undefined);
-        if (attempt === 0 && my === sizeGen.current && q !== countQuery(query) && !/longer than/.test(String(err))) {
-          q = countQuery(query);
-          continue;
-        }
-        throw err;
-      }
-    }
-  }
+  const measure = (e: number, l: number, my: number): Promise<Sample> => measureWindow(api, query, e, l, () => my === sizeGen.current);
 
   /**
    * Estimates the data cheaply. Ranges up to a day are counted in full (one search). Longer ranges are
@@ -664,9 +646,9 @@ export default function NewRunPage() {
     }
     const sec = rec.chunk ? chunkToSeconds(rec.chunk) : undefined;
     if (sec) {
-      if (sec % 86_400 === 0) useSize(sec / 86_400, 'days');
-      else if (sec % 3600 === 0) useSize(sec / 3600, 'hours');
-      else useSize(Math.max(1, Math.round(sec / 60)), 'minutes');
+      if (sec % 86_400 === 0) applySize(sec / 86_400, 'days');
+      else if (sec % 3600 === 0) applySize(sec / 3600, 'hours');
+      else applySize(Math.max(1, Math.round(sec / 60)), 'minutes');
       changed.push('chunk size');
     }
     if (rec.tee !== undefined) {
@@ -686,7 +668,7 @@ export default function NewRunPage() {
     setAutoSize(false);
   }
 
-  function useSize(amount: number, u: ChunkUnit) {
+  function applySize(amount: number, u: ChunkUnit) {
     manualSize();
     setChunkAmount(amount);
     setUnit(u);
@@ -699,6 +681,8 @@ export default function NewRunPage() {
     searchCost: estimate?.est?.cost,
     writeFactor: writes ? DEFAULT_WRITE_FACTOR : 1,
     chunks: n,
+    streamCopies: streamCopies(config),
+    extraFields: config.extraFields,
     totalSeconds: suggestion && suggestion.seconds === chunkSeconds ? suggestion.totalSeconds : options.find((o) => o.seconds === chunkSeconds)?.totalSeconds,
   });
   const approval = approvalReasons(cost, settings);
@@ -729,7 +713,9 @@ export default function NewRunPage() {
   const costLine = [
     cost.events !== undefined ? `about ${fmtNum(cost.events)} events` : undefined,
     cost.bytes !== undefined ? `${fmtTB(cost.bytes)} read` : undefined,
-    cost.searchSeconds !== undefined ? `${fmtHours(cost.searchSeconds)} of searching in total` : undefined,
+    cost.chunks ? `${fmtNum(cost.chunks)} ${cost.chunks === 1 ? 'search' : 'searches'}` : undefined,
+    cost.searchSeconds !== undefined ? `${fmtHours(cost.searchSeconds)} of search time in total` : undefined,
+    cost.streamBytes !== undefined ? `about ${fmtTB(cost.streamBytes)} sent to Stream (estimate)` : undefined,
     cost.totalSeconds !== undefined ? `about ${fmtEstimate(cost.totalSeconds)} start to finish` : undefined,
   ].filter(Boolean).join(', ');
 
@@ -737,7 +723,7 @@ export default function NewRunPage() {
     setStarting(true);
     try {
       const extras = {
-        estimate: { totalSeconds: cost.totalSeconds, events: cost.events, bytes: cost.bytes, searchSeconds: cost.searchSeconds },
+        estimate: { totalSeconds: cost.totalSeconds, events: cost.events, bytes: cost.bytes, searchSeconds: cost.searchSeconds, searches: cost.chunks, streamBytes: cost.streamBytes },
         approval: approval.length ? { by: approvedBy, at: Date.now(), reasons: approval } : undefined,
         start: parts ? undefined : runStartOf(startChoice),
         partsMode: startChoice.partsMode,
@@ -795,24 +781,25 @@ export default function NewRunPage() {
       lines.push(`Each chunk writes its events to the ${exportKind === 'lake' ? 'Lake' : 'Search'} dataset "${created ? newDatasetName : exportDataset}"${created ? `, which is created first${c?.engineId ? ` on engine ${c.engineId}` : ''} with ${exportRetention} days retention if it does not exist` : ''}. Written events are not removed if you stop the run.`);
       if (exportTag) lines.push('Every event gets sc_run and sc_try fields, so the app can count each chunk exactly afterwards.');
     }
-    const setups = plannedSetups(runIdPreview, config);
-    if (setups.length) {
-      lines.push(...(splitParts ? routingSummary(setups, (x) => routedTargets(config).find((t) => t.key === x.key)?.send.routing).map((l) => l.replaceAll(runIdPreview, '<each part>')) : routingSummary(setups, (x) => routedTargets(config).find((t) => t.key === x.key)?.send.routing)));
-      const perRun = routedTargets(config).filter((t) => t.send.routing?.mode === 'route' && !t.send.routing.reuse);
-      if (perRun.length) lines.push(`When the run ends, ${setups.some((x) => x.shared) ? 'its own ' : 'the '}Route is ${[...new Set(perRun.map((t) => cleanupLabel(t.send.routing!.cleanup)))].join(' or ')}${splitParts ? ' (each part adds and cleans up its own)' : ''}${perRun.some((t) => t.send.routing?.deploy === 'manual') ? '; you commit and deploy that change in Stream too' : ''}.`);
-      if (setups.some((x) => x.shared)) lines.push(`The reusable Route stays in Stream after the run${splitParts ? '; every part uses the same one' : ''}.`);
-    }
+    const changes = planStreamChanges(plannedSetups(runIdPreview, config), (x) => routedTargets(config).find((t) => t.key === x.key)?.send.routing);
+    if (changes.length && splitParts) lines.push('Each part adds and cleans up its own Route; a reusable Route is shared by every part.');
     if (verifyCounts) lines.push(`Afterwards it counts the source for each chunk (${fmtNum(n)} count searches) and compares with what was delivered.`);
+    if (lateRecount > 0) lines.push(`${lateRecount} minutes after it finishes, it counts each chunk again (${fmtNum(n)} more count searches) and reports any data that arrived late. Nothing is resent.`);
     if (delivery === 'export') {
       lines.push(exportTee ? 'Each chunk keeps its events in its search job (tee=true), so you can open them in the job viewer or Cribl Search.' : 'Each chunk keeps only export statistics in its search job (tee=false).');
     }
     if (approval.length) {
-      setApprove({ lines, typed: '' });
+      setApprove({ lines, changes, splitParts, typed: '' });
       return;
     }
     Modal.confirm({
       title: splitParts ? `Start ${parts?.length} runs?` : 'Start this run?',
-      content: lines.join(' '),
+      content: (
+        <div className="stack-sm">
+          <Text variant="body-md-normal">{lines.join(' ')}</Text>
+          <StreamChangesList plans={changes} runId={runIdPreview} placeholder={splitParts ? '<each part>' : undefined} />
+        </div>
+      ),
       confirmButtonText: splitParts ? 'Start runs' : 'Start run',
       onConfirm: () => doStart(),
     });
@@ -917,6 +904,14 @@ export default function NewRunPage() {
                 </Button>
               ))}
             </div>
+            {latest !== undefined && earliest !== undefined && latest > earliest && latest > nowSec() - SETTLE_SECONDS && (
+              <Alert appearance="warning" layout="inline" title="The range ends at or near now">
+                {`Events indexed after a chunk runs are missed, and the newest minutes are often still arriving. Ending the range ${SETTLE_SECONDS / 60} minutes ago avoids most of that; Recount late data (Delivery and checks) reports what was missed.`}
+                <div className="row-tight">
+                  <Button size="sm" variant="secondary" onClick={() => setEndText(toInputValue(nowSec() - SETTLE_SECONDS, tz))}>{`End ${SETTLE_SECONDS / 60} minutes ago`}</Button>
+                </div>
+              </Alert>
+            )}
             <div className="row">
               <Checkbox checked={autoSize} onChange={(e) => { setAutoSize(e.target.checked); if (!e.target.checked) { sizeGen.current++; setSuggesting(false); } }}>
                 Recommended chunks
@@ -1006,7 +1001,10 @@ export default function NewRunPage() {
               max={settings.maxConcurrency}
               value={concurrency}
               onChange={(v) => { const n = Number.isFinite(v) ? v : 1; if (n !== concurrency) manualSize(); setConcurrency(n); }}
-              helperText={`Up to ${settings.maxConcurrency}. Lower this if Cribl Search throttles new searches.`}
+              appearance={searchCap !== undefined && concurrency > searchCap ? 'warning' : 'default'}
+              helperText={searchCap !== undefined && concurrency > searchCap
+                ? `Your Usage Group allows ${searchCap} searches at a time, so Cribl queues or refuses the rest and the run slows down to match. ${searchCap} or fewer is better.`
+                : `Up to ${settings.maxConcurrency}${searchCap !== undefined ? ` (your Usage Group allows ${searchCap} searches at a time)` : ''}. Lower this if Cribl Search throttles new searches.`}
             />
             <StartOptions
               value={startChoice}
@@ -1023,12 +1021,12 @@ export default function NewRunPage() {
   const timeB = (
     <>
             <div className="row">
-              <Button size="sm" variant="secondary" disabled={chunkSeconds <= 60} onClick={() => { const x = stepChunkSize(chunkSeconds, -1); useSize(x.amount, x.unit); }}>Smaller chunks</Button>
-              <Button size="sm" variant="secondary" onClick={() => { const x = stepChunkSize(chunkSeconds, 1); useSize(x.amount, x.unit); }}>Larger chunks</Button>
+              <Button size="sm" variant="secondary" disabled={chunkSeconds <= 60} onClick={() => { const x = stepChunkSize(chunkSeconds, -1); applySize(x.amount, x.unit); }}>Smaller chunks</Button>
+              <Button size="sm" variant="secondary" onClick={() => { const x = stepChunkSize(chunkSeconds, 1); applySize(x.amount, x.unit); }}>Larger chunks</Button>
               <Text variant="body-sm-normal" color="subtle">{`${fmtNum(n)} ${n === 1 ? 'search' : 'searches'}${perChunkNow !== undefined ? `, about ${fmtNum(perChunkNow)} events each` : ''}${estimate?.est?.cost ? `, about ${fmtEstimate(chunkSeconds * estimate.est.cost * (writes ? DEFAULT_WRITE_FACTOR : 1))} per search` : ''}.`}</Text>
             </div>
             {options.length > 1 && (
-              <ChunkOptionsTable options={options} selected={chunkSeconds} onUse={(o) => useSize(o.amount, o.unit)} />
+              <ChunkOptionsTable options={options} selected={chunkSeconds} onUse={(o) => applySize(o.amount, o.unit)} />
             )}
             <ResultsLimitPanel
               groups={usageGroups}
@@ -1221,6 +1219,18 @@ export default function NewRunPage() {
                       delivery === 'direct' ? 'sent to Stream' : delivery === 'lake' ? 'saved in the cache' : delivery === 'export' ? (exportTag ? 'wrote to the dataset (exact, from the event tags)' : 'reported writing (turn on event tags for an exact count from the dataset)') : 'returned'
                     }. Adds one count search per chunk (${fmtNum(n)}), run ${concurrency} at a time.${delivery === 'lake' ? ' It runs before delivery, and a mismatch stops automatic delivery.' : ''} Results are on the Validation tab and in the chunk table.`}
                   </Text>
+                  <div className="field-pair">
+                    <NumberField
+                      label="Recount late data after (minutes)"
+                      min={0}
+                      max={LATE_RECOUNT_MAX_MINUTES}
+                      value={lateRecount}
+                      onChange={(v) => setLateRecount(Number.isFinite(v) ? Math.max(0, Math.min(LATE_RECOUNT_MAX_MINUTES, Math.round(v))) : 0)}
+                      helperText={lateRecount > 0
+                        ? `${lateRecount} minutes after the run finishes, each chunk is counted again (${fmtNum(n)} count searches). Chunks that gained events are listed on the run page; nothing is resent.`
+                        : '0 = off. Data indexed after a chunk ran is missed; a recount later says which windows gained events.'}
+                    />
+                  </div>
                 </div>
   );
   const limitsPanel = (
@@ -1334,7 +1344,7 @@ export default function NewRunPage() {
     { step: 0, label: 'Data', value: `${queryDatasets.length ? queryDatasets.join(', ') : 'Your query'}: ${query.trim().slice(0, 140)}${query.trim().length > 140 ? '…' : ''}` },
     { step: 1, label: 'Time and chunks', value: timeOk ? `${fmtNum(n)} chunks of ${config.chunkLabel}, ${tzLabel(tz)}${costLine ? `; ${costLine}` : ''}` : 'Not set yet' },
     { step: 2, label: 'How it runs', value: `${concurrency} at a time${tune ? ', throughput tuning on' : ''}, ${retries} ${retries === 1 ? 'retry' : 'retries'} per chunk, timeout ${timeoutMin} minutes${stallMin > 0 ? `, restart after ${stallMin} minutes without progress` : ''}` },
-    { step: 3, label: 'Delivery and checks', value: `${destinationText(config)}${verifyCounts ? '; counts verified against the source' : ''}${tagsOn ? `; tags in ${tagField}` : ''}` },
+    { step: 3, label: 'Delivery and checks', value: `${destinationText(config)}${verifyCounts ? '; counts verified against the source' : ''}${lateRecount > 0 ? `; late data recounted after ${lateRecount} minutes` : ''}${tagsOn ? `; tags in ${tagField}` : ''}` },
     { step: 4, label: 'Notify', value: config.alert ? `${config.alert.on === 'always' ? 'When it finishes' : 'If it fails'}, ${config.alert.notify?.length ? `in the app and to ${config.alert.notify.map(describeTarget).join(', ')}` : 'in the app'}` : 'In the app only' },
   ];
   const wizardBody = (
@@ -1401,6 +1411,7 @@ export default function NewRunPage() {
             <Button variant="primary" onClick={() => goStep(wstep + 1)}>{`Next: ${WIZARD[wstep + 1].title}`}</Button>
           ) : (
             <>
+              <Button variant="tertiary" leadingIcon={Bookmark} onClick={() => setTemplateOpen(true)} disabled={!query.trim()}>Save as template</Button>
               <Button variant="secondary" leadingIcon={ClockOutlined} onClick={() => setScheduleOpen(true)} disabled={!query.trim()}>{editing ? 'Update schedule…' : 'Schedule…'}</Button>
               <Button id="start-run" variant="primary" leadingIcon={Play} onClick={() => onStart()} pending={starting}>Start run</Button>
             </>
@@ -1445,6 +1456,15 @@ export default function NewRunPage() {
                   }}
                 />
               ))}
+            </div>
+          )}
+          {fresh && saved.length > 0 && (
+            <div className="row">
+              <WithHelp label="Start from a template" help="Templates you saved with Save as template (see Templates). Picking one fills in every setting; the range becomes the same length of time, ending now."><Text variant="body-sm-semibold" color="subtle">Start from a template</Text></WithHelp>
+              {saved.slice(0, 8).map((t) => (
+                <Button key={t.id} size="sm" variant="secondary" leadingIcon={Bookmark} onClick={() => navigate('/runs/new', { replace: true, state: templateRunState(t, Math.floor(Date.now() / 1000)) })}>{t.name}</Button>
+              ))}
+              {saved.length > 8 && <Button size="sm" variant="tertiary" onClick={() => navigate('/templates')}>{`All ${saved.length} templates`}</Button>}
             </div>
           )}
           {from && <Alert appearance="info" layout="inline">{`Settings copied from "${from.name.replace(/ \(again\)$/, '')}". Change anything before starting.`}</Alert>}
@@ -1557,7 +1577,8 @@ export default function NewRunPage() {
                 {view === 'form' && (
                 <div className="row-end">
                   <Button variant="secondary" onClick={() => navigate('/')}>Cancel</Button>
-                  <Button variant="secondary" leadingIcon={ClockOutlined} onClick={() => setScheduleOpen(true)} disabled={!query.trim()}>{editing ? 'Update schedule…' : 'Schedule…'}</Button>
+                  <Button variant="tertiary" leadingIcon={Bookmark} onClick={() => setTemplateOpen(true)} disabled={!query.trim()}>Save as template</Button>
+              <Button variant="secondary" leadingIcon={ClockOutlined} onClick={() => setScheduleOpen(true)} disabled={!query.trim()}>{editing ? 'Update schedule…' : 'Schedule…'}</Button>
                   <Button id="start-run" variant="primary" leadingIcon={Play} onClick={() => onStart()} pending={starting}>Start run</Button>
                 </div>
                 )}
@@ -1584,10 +1605,12 @@ export default function NewRunPage() {
                       <ul className="tight-list">{approval.map((a) => <li key={a}>{a}</li>)}</ul>
                     </Alert>
                     <Text variant="body-sm-normal">{approve?.lines.join(' ')}</Text>
+                    {approve && <StreamChangesList plans={approve.changes} runId={runIdPreview} placeholder={approve.splitParts ? '<each part>' : undefined} />}
                     <TextField label={`Type the run name to approve: ${config.name}`} value={approve?.typed ?? ''} onChange={(v) => setApprove((a) => (a ? { ...a, typed: v } : a))} />
                     <Text variant="body-sm-normal" color="subtle">Your name, the time and these reasons are saved with the run and shown in its report.</Text>
                   </div>
                 </Modal>
+                <SaveTemplateModal isOpen={templateOpen} config={config} onClose={() => setTemplateOpen(false)} />
                 <ScheduleModal
                   isOpen={scheduleOpen}
                   onClose={() => setScheduleOpen(false)}

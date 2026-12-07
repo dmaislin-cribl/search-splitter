@@ -5,6 +5,7 @@ import { runStats } from '../../../shared/stats';
 import type { Run } from '../../../shared/types';
 import { fmtDuration, fmtNum } from '../../lib/format';
 import FlowDiagram from './FlowDiagram';
+import { usePanelView } from '../../lib/collapse';
 
 const STATUS: Record<Run['status'], { text: string; appearance: 'info' | 'success' | 'warning' | 'danger' | 'default' }> = {
   running: { text: 'Live', appearance: 'info' },
@@ -22,6 +23,7 @@ const STATUS: Record<Run['status'], { text: string; appearance: 'info' | 'succes
  * Clicking a step opens the tab with its detail.
  */
 export default function LiveFlow({ run, onOpen }: { run: Run; onOpen: (step: FlowStepId) => void }) {
+  const view = usePanelView('flow:run');
   const model = useMemo(() => modelFromRun(run, flowLabels(run.config)), [run]);
   const stats = runStats(run, Date.now());
   const s = STATUS[run.status];
@@ -49,7 +51,7 @@ export default function LiveFlow({ run, onOpen }: { run: Run; onOpen: (step: Flo
         </div>
       </Card.Header>
       <Card.Content>
-        <FlowDiagram model={model} onSelect={onOpen} showSteps />
+        <FlowDiagram model={model} onSelect={onOpen} showSteps collapsed={view.collapsed} onToggleCollapsed={view.toggle} size={view.size} onSizeChange={view.setSize} title="How this run moves data" />
       </Card.Content>
     </Card>
   );

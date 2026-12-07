@@ -68,11 +68,12 @@ Nothing can be deleted through the endpoint: no runs, datasets, caches or schedu
 |---|---|---|
 | `describe_app` | no | How the app works, delivery modes, query rules, limits. Call first. |
 | `list_runs`, `get_run`, `chunk_queries` | no | Runs, progress, time left, failures, the run report, each chunk's exact KQL |
-| `list_datasets`, `list_worker_groups`, `list_stream_destinations`, `list_lakehouse_engines`, `list_notification_targets`, `list_schedules`, `get_settings` | no | What exists |
+| `list_datasets`, `list_worker_groups`, `list_stream_destinations`, `list_lakehouse_engines`, `list_notification_targets`, `list_schedules`, `list_templates`, `get_settings` | no | What exists |
 | `create_notification_target` | yes | Create a Slack, Webhook, PagerDuty, Amazon SNS or Email target for run alerts. Shared across the org; never edited or deleted by the app. Ask the user for URLs, keys and passwords |
-| `plan_run` | no (runs small count searches) | Errors, estimate, recommended chunk size, cost, approval, overlaps, possible secrets, engine sizing; returns `startRunArgs` |
+| `plan_run` | no (runs small count searches) | Errors, estimate, recommended chunk size, cost (searches, search time, bytes sent to Stream), approval, overlaps, possible secrets, engine sizing, and `streamChanges` (what each Worker Group gets); returns `startRunArgs` |
 | `engine_sizing_guide` | no | Engine sizes and a recommended size |
 | `start_run` | yes | Start a run from `plan_run`'s `startRunArgs` |
+| `start_from_template` | yes | Start a run with a saved template's settings (`list_templates`); the range defaults to the template's length ending at the last whole hour |
 | `pause_run`, `resume_run`, `stop_run`, `retry_failed_chunks`, `retry_run`, `send_cache` | yes | Control a run |
 | `resize_run` | yes | New chunk size for unstarted chunks (pause first), or chunks at a time |
 | `create_engine` | yes (billed) | Create a Lakehouse engine of a chosen size |
@@ -92,8 +93,9 @@ Nothing can be deleted through the endpoint: no runs, datasets, caches or schedu
   - `export-lake` / `export-search`: write to a `dataset` you keep. Add `createDataset`; for a new Lakehouse dataset also set `engine` and `newEngineSize` to create the engine.
 - **chunk** (`15m`, `1h`, `1d`) or **targetEvents:** leave both out to use the recommendation.
 - **verifyCounts:** `true` counts the source for each chunk afterwards and compares it with what was delivered. The results are in `get_run`'s validation.
+- **lateRecountMinutes:** count each chunk again this many minutes after the run ends (up to 7 days) and report windows that gained events, which arrived late. It only reports; offer a new run over those windows if the user wants them delivered (that delivers every event in them again). A range that ends at or near now is likely to miss late events: suggest ending it a few minutes earlier.
 - **plan_run** may return `recommendedApproach` (for example Direct to Stream for a big export). Show the user each item's why, what gets better and the trade-offs, and change the spec only if they agree.
-- **Optional:** `concurrency`, `tuneConcurrency` (default true), `launchGapSeconds` (default 10), `stallMinutes` (default 15, 0 = off), `tee`, `adaptive`, `alert` (`failure`/`always`), `alertTargets` (from `list_notification_targets`; email targets need `to`; delivered within about 10 minutes), `extraFields`, `tags`, `maxResults`, `retries`, `timeoutMinutes`.
+- **Optional:** `concurrency`, `tuneConcurrency` (default true), `launchGapSeconds` (default 10), `stallMinutes` (default 15, 0 = off), `tee`, `adaptive`, `alert` (`failure`/`always`), `alertTargets` (from `list_notification_targets`, which lists System Messages (`system_notifications`, the Cribl bell) first; email targets need `to`; delivered within about 10 minutes; if an email doesn't arrive, tell the user to use **Send test email** under Alerts > Notify (for `system_email` an OK doesn't prove delivery; Cribl Support can check), **Send test alert** for the whole path, **Send test message** for System Messages, check spam for `criblcloud.email`, and open the app's **Logs** page to see the alert searches and notifications; the app deletes its alert saved searches 30 minutes after their last alert and recreates them when needed), `extraFields`, `tags`, `maxResults`, `retries`, `timeoutMinutes`.
 
 ## Workflows
 
@@ -106,14 +108,14 @@ Nothing can be deleted through the endpoint: no runs, datasets, caches or schedu
 
 **Route to Stream Destinations:** `send` delivers to the Worker Group's Cribl HTTP Source (`in_cribl_http`, port 10200); Stream's Routes decide what happens next. To land the events in specific Destinations:
 1. `list_stream_destinations` with the group. If `criblHttpSource.state` is not `ok`, tell the user why. If it is `disabled`, offer `enableSource: true` only if they agree.
-2. Add `routeTo: ["<destination id>", ...]` to the spec (or to a `stream` destination of a `lake` run). The run adds **one** passthru Route at the top of the group's Routing table that matches only its own events (they carry `sc_route`), to that Destination or, with several, through one Output Router. It commits only the Routes (and Destinations) file and deploys the group before any chunk sends.
+2. Add `routeTo: ["<destination id>", ...]` to the spec (or to a `stream` destination of a `lake` run). The run adds **one** Route at the top of the group's Routing table that matches only its own events (they carry `sc_route`), to that Destination or, with several, through one Output Router. It commits only the Routes (and Destinations) file and deploys the group before any chunk sends. The Route uses the passthru Pipeline (events unchanged) unless `routePipeline` names another from `list_stream_destinations`' `pipelines`. Only one run changes a group's Routing table at a time, and each write is read back and re-applied if someone else saved Routes at the same moment.
 3. `routeCleanup` says what happens when the run ends: `remove` (default), `disable` or `keep`. Cleanup also runs when a run fails or is stopped.
    For repeated or scheduled runs to the same Destinations, offer `routeReuse: true`: one reusable Route per Worker Group and Destination set. The first run adds it (one commit and deploy); later runs find it in place and start without changing Stream. It is never removed by the app, and `routeCleanup` does not apply.
-4. `start_run`'s confirmation lists exactly what changes in Stream. Read it to the user.
+4. `plan_run`'s `streamChanges` and `start_run`'s confirmation list exactly what changes in Stream. Read them to the user.
 
 **Commit and deploy.** `list_stream_destinations` returns `preflight`: `uncommitted` files and `undeployed` changes (committed in the group but not live). Tell the user what it found.
 - Default (`routeDeploy: "auto"`): the app commits only its files and deploys. If `undeployed` is not empty, it commits and then waits for someone to deploy in Stream, because a deploy would make those changes live too. Offer `deployOthers: true` only if the user agrees to deploy them.
-- If `uncommitted` lists `routes.yml` (or `outputs.yml` with an Output Router), an auto commit would stop. Offer `routeDeploy: "manual"`.
+- If `uncommitted` lists `pipelines/route.yml` (or `outputs.yml` with an Output Router), an auto commit would stop. Offer `routeDeploy: "manual"`.
 - `routeDeploy: "manual"`, for change-controlled groups: the app adds the Route, commits and deploys nothing, and the run waits until the user commits and deploys in Stream. Cleanup also leaves the commit and deploy to them.
 
 **Cribl Lake and Lakehouse.** `routeToLake: [{"dataset": "fw_replay", "createDataset": true, "retentionDays": 30}]` makes the run create the Lake dataset (if asked), add a Cribl Lake Destination `search_splitter_lake_<dataset>` and route to it alongside `routeTo`. That Destination stays after the run. For a Lakehouse dataset, use `routeTo` with the group's existing Destination of type `cribl_search_engine`; the app doesn't create Lakehouse Destinations.
@@ -152,7 +154,9 @@ To change speed without pausing, use `resize_run` with `concurrency`.
    - A set time: `startAt`.
 5. For schedules that fire at the same time, set `jitterMinutes` on each. It spreads their starts by a stable 0 to N minutes; the time range each run covers doesn't move.
 
-**Every day, yesterday's data:** use `create_schedule` with `mode: "repeat"`, `everyAmount: 1`, `everyUnit: "days"`, `lagMinutes: 15`, and a `spec` that includes `chunk`.
+**Every day, yesterday's data:** use `create_schedule` with `mode: "repeat"`, `everyAmount: 1`, `everyUnit: "days"`, `lagMinutes: 15`, and a `spec` that includes `chunk`. Add `continueFromLastGood: true` so a run that fails part-way is made up by the next one: it starts where the completed chunks stop (at most 7 periods back). Chunks after the gap are searched again, so their events can arrive twice; say so.
+
+**Same job again:** `list_templates`, then `start_from_template` with `templateId` (and `earliest`/`latest` for another range). It runs the same checks as `start_run`. Templates are saved in the app (Save as template).
 
 **Why did it fail?** Use `get_run`, look at `failures` and `log`, then `retry_failed_chunks` (confirm).
 

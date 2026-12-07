@@ -3,7 +3,7 @@ import { FakeCribl } from './fakeCribl.ts';
 import { config } from './helpers.ts';
 import { KvStore, RunStore } from '../shared/store.ts';
 import { fireDueSchedules } from '../shared/scheduler.ts';
-import { describeSchedule, scheduledRunId, validateSchedule, windowFor, type Schedule } from '../shared/schedules.ts';
+import { CONTINUE_MAX_PERIODS, describeSchedule, lastGoodEnd, scheduledRunId, validateSchedule, windowFor, type Schedule } from '../shared/schedules.ts';
 import { DEFAULT_SETTINGS } from '../shared/types.ts';
 
 const T0 = Date.UTC(2026, 11, 1) / 1000; // 2026-12-01 00:00 UTC
@@ -131,5 +131,52 @@ describe('firing schedules', () => {
     await store.deleteSchedule('abc');
     expect(await store.dueSchedules(T0 + 10 ** 7)).toEqual([]);
     expect(await store.getSchedule('abc')).toBeUndefined();
+  });
+});
+
+describe('continue from the last good chunk', () => {
+  const chunk = (earliest: number, latest: number, status: string) => ({ earliest, latest, status }) as never;
+  const finished = (status: string, chunks: unknown[], delivery = 'search') =>
+    ({ status, config: { earliest: 0, latest: 400, delivery }, chunks }) as never;
+
+  it('finds where a finished run stopped completing chunks', () => {
+    expect(lastGoodEnd(finished('completed', []))).toBe(400);
+    expect(lastGoodEnd(finished('failed', [chunk(0, 100, 'completed'), chunk(100, 200, 'failed'), chunk(200, 300, 'completed')]))).toBe(100);
+    expect(lastGoodEnd(finished('failed', [chunk(100, 200, 'completed'), chunk(0, 50, 'split'), chunk(0, 25, 'completed'), chunk(25, 50, 'completed'), chunk(50, 100, 'completed')]))).toBe(200);
+    expect(lastGoodEnd(finished('completed_with_errors', [chunk(0, 400, 'completed')], 'lake'))).toBe(0);
+    expect(lastGoodEnd({ status: 'running', config: { earliest: 0, latest: 1 }, chunks: [] } as never)).toBeUndefined();
+  });
+
+  it('moves the window back, never later than normal and at most 7 periods', () => {
+    const s = schedule();
+    const normal = windowFor(s, T0);
+    expect(windowFor(s, T0, normal.earliest - 3600)).toEqual({ earliest: normal.earliest - 3600, latest: normal.latest });
+    expect(windowFor(s, T0, normal.earliest + 3600)).toEqual(normal);
+    expect(windowFor(s, T0, 0).earliest).toBe(normal.latest - CONTINUE_MAX_PERIODS * 86_400);
+    expect(describeSchedule(schedule({ continueFromLastGood: true }))).toMatch(/continues from the last good chunk/);
+  });
+
+  it('the next run starts where the failed one stopped; without the option it does not', async () => {
+    for (const on of [true, false]) {
+      const store = newStore();
+      await store.saveSchedule(schedule({ continueFromLastGood: on || undefined }));
+      await fire(store, T0 + 60);
+      const firstId = scheduledRunId('abc', T0);
+      const first = (await store.getRun(firstId))!;
+      // The first run fails after its first 5 hourly chunks.
+      first.status = 'failed';
+      first.chunks = first.chunks.map((c, i) => ({ ...c, status: i < 5 ? 'completed' : 'failed' }));
+      await store.saveRun(first);
+      await fire(store, T0 + 86_400 + 60);
+      const second = (await store.getRun(scheduledRunId('abc', T0 + 86_400)))!;
+      const normal = windowFor(schedule(), T0 + 86_400);
+      if (on) {
+        expect(second.config.earliest).toBe(first.config.earliest + 5 * 3600);
+        expect((await store.getSchedule('abc'))!.lastGood).toEqual({ runId: firstId, until: first.config.earliest + 5 * 3600 });
+      } else {
+        expect(second.config.earliest).toBe(normal.earliest);
+      }
+      expect(second.config.latest).toBe(normal.latest);
+    }
   });
 });

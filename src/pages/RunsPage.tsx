@@ -106,7 +106,7 @@ export default function RunsPage() {
     await store.saveUserPrefs(u, { ...p, dismissedAlerts: next }).catch(() => undefined);
   };
 
-  const all = data ?? [];
+  const all = useMemo(() => data ?? [], [data]);
   const counts = useMemo(() => Object.fromEntries(FILTERS.map((f) => [f.id, all.filter(f.test).length])) as Record<Filter, number>, [all]);
   const moved = useMemo(() => all.reduce((s, r) => s + (r.events ?? 0), 0), [all]);
   const serverSide = all.filter((s) => s.status === 'running' && s.engine === 'backend').length;

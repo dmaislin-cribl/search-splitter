@@ -393,7 +393,7 @@ export function suggestMappings(fields: Record<string, string[]>): MappingSugges
     }
     for (const [k, ns] of byMeaning) {
       if (ns.length !== 1) continue;
-      groups.set(k, { ...(groups.get(k) ?? {}), [d]: ns[0] });
+      groups.set(k, { ...groups.get(k), [d]: ns[0] });
     }
   }
   const out: MappingSuggestion[] = [];

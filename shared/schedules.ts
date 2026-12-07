@@ -5,6 +5,8 @@
 //   repeat  every N hours/days/weeks, start a run over the period that just ended, minus a lag
 //           for late data: a run fired at T covers [T - every - lag, T - lag). Periods sit back to
 //           back, so repeated runs leave no gaps or overlaps, and missed periods catch up one per tick.
+//           With `continueFromLastGood`, a run whose chunks didn't all complete moves the next run's
+//           start back to where the last one stopped (at most CONTINUE_MAX_PERIODS periods back).
 //
 // KV layout:
 //   schedules/doc/<id>          the Schedule
@@ -33,6 +35,11 @@ export interface Schedule {
   /** Spread each start by a stable 0 to N minutes, so schedules due at the same time don't all
    * launch their searches together. The time range each run covers does not move. */
   jitterMinutes?: number;
+  /** Repeat only: start each run where the previous one stopped completing chunks, so a period a
+   * failed run missed is searched again by the next run. */
+  continueFromLastGood?: boolean;
+  /** With continueFromLastGood: where the last finished run stopped (epoch seconds), and which run. */
+  lastGood?: { runId: string; until: number };
   /** Epoch seconds of the next start; absent once a schedule has nothing left to start. */
   nextAt?: number;
   lastAt?: number;
@@ -61,16 +68,42 @@ export function scheduledRunId(scheduleId: string, at: number): string {
   return `s${scheduleId}${at.toString(36)}`;
 }
 
-/** The time range a start at `at` covers. */
-export function windowFor(s: Schedule, at: number): { earliest: number; latest: number } {
+/** How far back continueFromLastGood reaches, in periods, so one long outage can't make a run huge. */
+export const CONTINUE_MAX_PERIODS = 7;
+
+/**
+ * The time range a start at `at` covers. `from` (continueFromLastGood) moves the start back to
+ * where the previous run stopped, never later than the normal start, at most CONTINUE_MAX_PERIODS back.
+ */
+export function windowFor(s: Schedule, at: number, from?: number): { earliest: number; latest: number } {
   if (s.mode === 'once') return { earliest: s.config.earliest, latest: s.config.latest };
   const latest = at - (s.lagSeconds ?? 0);
-  return { earliest: latest - periodSeconds(s), latest };
+  const normal = latest - periodSeconds(s);
+  const earliest = from !== undefined && from < normal ? Math.max(from, latest - CONTINUE_MAX_PERIODS * periodSeconds(s)) : normal;
+  return { earliest, latest };
+}
+
+/**
+ * Where a finished run stopped covering its range: the end of the unbroken run of completed chunks
+ * from its start (its end when every chunk completed). Undefined while it is still going.
+ */
+export function lastGoodEnd(run: Pick<Run, 'status' | 'config' | 'chunks'>): number | undefined {
+  if (!['completed', 'completed_with_errors', 'failed', 'canceled'].includes(run.status)) return undefined;
+  if (run.status === 'completed') return run.config.latest;
+  // Lake delivery sends the whole cache at the end: unless the run completed, count none of it as delivered.
+  if (run.config.delivery === 'lake') return run.config.earliest;
+  let until = run.config.earliest;
+  for (const c of [...run.chunks].sort((a, b) => a.earliest - b.earliest)) {
+    if (c.status === 'split') continue; // its smaller chunks cover the same range
+    if (c.status !== 'completed' || c.earliest > until) break;
+    until = Math.max(until, c.latest);
+  }
+  return Math.min(until, run.config.latest);
 }
 
 /** The run a start at `at` creates (not yet saved). */
-export function runFor(s: Schedule, at: number): Run {
-  const config: RunConfig = { ...s.config, ...windowFor(s, at), name: `${s.name} · ${new Date(at * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC` };
+export function runFor(s: Schedule, at: number, from?: number): Run {
+  const config: RunConfig = { ...s.config, ...windowFor(s, at, from), name: `${s.name} · ${new Date(at * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC` };
   const now = Date.now();
   const run = createRun(config, 'backend', scheduledRunId(s.id, at), now, `schedule "${s.name}"`);
   const offset = jitterOffsetMs(`${s.id}@${at}`, s.jitterMinutes);
@@ -109,9 +142,10 @@ export function nextAfter(s: Schedule, at: number): number | undefined {
 }
 
 /** Plain-language description, e.g. "Every day, covering the day before, starting 15 min after it ends". */
-export function describeSchedule(s: Pick<Schedule, 'mode' | 'every' | 'lagSeconds' | 'jitterMinutes'>): string {
+export function describeSchedule(s: Pick<Schedule, 'mode' | 'every' | 'lagSeconds' | 'jitterMinutes' | 'continueFromLastGood'>): string {
   const spread = s.jitterMinutes ? `; each start spread by up to ${s.jitterMinutes} min` : '';
-  return describeBase(s) + spread;
+  const cont = s.mode === 'repeat' && s.continueFromLastGood ? '; continues from the last good chunk' : '';
+  return describeBase(s) + spread + cont;
 }
 
 function describeBase(s: Pick<Schedule, 'mode' | 'every' | 'lagSeconds'>): string {

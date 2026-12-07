@@ -1,5 +1,6 @@
 // Starting points for New run: goal templates and "Run again" from an existing run.
 
+import { defaultRange, type RunTemplate } from '../../shared/templates';
 import type { ExportKind, Run, RunConfig } from '../../shared/types';
 
 export type TemplateId = 'backfill' | 'stage' | 'migrate' | 'export-lake' | 'summarize' | 'search';
@@ -42,8 +43,34 @@ export function runAgainState(run: Run): NewRunState {
   return { from: { ...run.config, name: `${base} (again)` } };
 }
 
+/**
+ * New run over the windows a late recount found data in: the same settings, from the first such
+ * window's start to the last one's end (windows in between are searched again too, so the summary
+ * says so). It delivers every event in those windows again, not only the late ones.
+ */
+export function lateDataState(run: Run): NewRunState | undefined {
+  const grew = run.lateCheck?.grew;
+  if (!grew?.length) return undefined;
+  const base = run.config.name.replace(/ \(late data(?: \d+)?\)$/, '');
+  return {
+    from: {
+      ...run.config,
+      name: `${base} (late data)`,
+      earliest: Math.min(...grew.map((g) => g.earliest)),
+      latest: Math.max(...grew.map((g) => g.latest)),
+      lateRecountMinutes: undefined,
+    },
+  };
+}
+
 /** Delivery choice for a saved config. */
 export function choiceFor(config: RunConfig): Template['delivery'] {
   if (config.delivery === 'export') return config.export?.kind === 'search' ? 'export-search' : 'export-lake';
   return config.delivery;
+}
+
+/** New run from a saved template: its settings over the same length of time, ending at the last whole hour. */
+export function templateRunState(t: RunTemplate, nowSec: number): NewRunState {
+  const range = defaultRange(t, nowSec - (nowSec % 3600));
+  return { from: { ...t.config, name: t.name, ...range } };
 }

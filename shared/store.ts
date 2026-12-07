@@ -6,18 +6,22 @@
 //   runs/sum/<runId>                 RunSummary (small; for the Runs list)
 //   active/<engine>/<runId>          marker: run still needs an engine (removed when it finishes)
 //   cmd/<runId>/<commandId>          Command queued by the UI, consumed by the engine
-//   lease/<name>                     { holder, until } — one engine pass at a time
+//   lease/<name>                     { holder, until } — one engine pass at a time; lease/stream/<group> for Routing table writes
+//   health/engine                    EngineHealth (shared/health.ts), written by ticks that drove a run
 //   jobs/<jobId>                     TrackedJob: a search started from a query panel or the job viewer
 //   prefs/<user>                     UserPrefs
 //   diag/<runId>                     Diagnosis: the latest Diagnose slowness result for the run
 //   schedules/doc/<id>               Schedule
 //   schedules/next/<id>/<epoch s>    marker: the schedule's next start (listed by every engine tick)
+//   templates/<id>                   RunTemplate (shared/templates.ts)
 
 import type { Diagnosis } from './flow.js';
 import { ApiError, type CallBudget, type FetchFn } from './api.js';
 import { leafChunks } from './chunking.js';
 import { destinationKey } from './deliver.js';
 import type { AuditEntry } from './audit.js';
+import { migrateRun } from './migrate.js';
+import type { RunTemplate } from './templates.js';
 import { nextKey, parseNextKey, type Schedule } from './schedules.js';
 import {
   DEFAULT_SETTINGS,
@@ -159,6 +163,13 @@ export function summarize(run: Run): RunSummary {
 }
 
 /** Run states that still need an engine to do something without user input. */
+/**
+ * Wake-up markers share the schedules' `schedules/next/<id>/<epoch>` keys, so the backend's one
+ * list call per tick finds them; this prefix (never a schedule id) tells them apart.
+ */
+export const LATE_WAKE_PREFIX = 'late~';
+export const lateWakeId = (runId: string): string => `${LATE_WAKE_PREFIX}${runId}`;
+
 export function needsEngine(run: Run): boolean {
   if (run.status === 'running') return true;
   // Searches whose cancel failed: the engine keeps trying, whatever the run's status.
@@ -167,6 +178,10 @@ export function needsEngine(run: Run): boolean {
   if (run.status === 'paused') return run.chunks.some((c) => c.status === 'running' || c.status === 'launching');
   // A finished run still owes the cleanup of the Stream Routes it added (shared/streamRouting.ts).
   if (run.streamSetup?.some((s) => s.cleanup === 'pending' || s.cleanup === 'running') && FINISHED.has(run.status)) return true;
+  // A late recount in progress. A pending one waits idle: the backend wakes it from its marker
+  // (lateWakeKey), so a long wait costs nothing per tick; the browser engine has no markers.
+  if (run.lateCheck?.state === 'running' && FINISHED.has(run.status)) return true;
+  if (run.lateCheck?.state === 'pending' && FINISHED.has(run.status) && run.engine === 'browser') return true;
   // A Lake run waiting for the user only needs the engine once Send is requested.
   return run.status === 'waiting_to_send' && !!run.cache?.sendRequested;
 }
@@ -194,6 +209,10 @@ export interface UserPrefs {
   welcomeAtStart?: boolean;
   /** Run alerts this user dismissed on the Runs page (run ids, newest last, at most 200). */
   dismissedAlerts?: string[];
+  /** Panels this user minimized, by place (for example the flow diagram on New run: "flow:newrun"). */
+  collapsed?: Record<string, boolean>;
+  /** Diagram sizes this user picked, by place ("small", "medium", "large" or "full"). */
+  sizes?: Record<string, string>;
 }
 
 /** Whether the welcome page opens by itself: the first time, then only if the user asked for it. */
@@ -213,7 +232,7 @@ export class RunStore {
   }
 
   async settings(): Promise<Settings> {
-    return { ...DEFAULT_SETTINGS, ...((await this.kv.get<Partial<Settings>>('settings')) ?? {}) };
+    return { ...DEFAULT_SETTINGS, ...(await this.kv.get<Partial<Settings>>('settings')) };
   }
 
   saveSettings(s: Settings): Promise<void> {
@@ -229,8 +248,10 @@ export class RunStore {
     return this.kv.put(`prefs/${user}`, prefs);
   }
 
-  getRun(id: string): Promise<Run | undefined> {
-    return this.kv.get<Run>(`runs/doc/${id}`);
+  /** The run, migrated to the current schema (shared/migrate.ts). */
+  async getRun(id: string): Promise<Run | undefined> {
+    const raw = await this.kv.get<Run>(`runs/doc/${id}`);
+    return raw && migrateRun(raw).doc;
   }
 
   /**
@@ -248,6 +269,10 @@ export class RunStore {
     await this.kv.put(`runs/doc/${run.id}`, run);
     await this.kv.put(`runs/sum/${run.id}`, summarize(run));
     if (markerChange && !active) await this.kv.delete(`active/${run.engine}/${run.id}`);
+    // A pending late recount: a wake-up marker the backend's schedule check already lists.
+    if (run.lateCheck?.state === 'pending' && run.engine === 'backend' && !active) {
+      await this.kv.put(nextKey(lateWakeId(run.id), Math.ceil(run.lateCheck.dueAt / 1000)), run.lateCheck.dueAt);
+    }
     if (opts.engineChanged) {
       const other: EngineKind = run.engine === 'backend' ? 'browser' : 'backend';
       await this.kv.delete(`active/${other}/${run.id}`);
@@ -381,6 +406,24 @@ export class RunStore {
   /** Makes sure an enabled schedule has the marker for its next start (repairs a lost marker). */
   async ensureScheduleMarker(s: Schedule): Promise<void> {
     if (s.enabled && s.nextAt !== undefined) await this.kv.put(nextKey(s.id, s.nextAt), s.nextAt);
+  }
+
+  async templates(): Promise<RunTemplate[]> {
+    const keys = await this.kv.keys('templates/');
+    const all = await Promise.all(keys.map((k) => this.kv.get<RunTemplate>(k).catch(() => undefined)));
+    return all.filter((t): t is RunTemplate => !!t?.id).sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  getTemplate(id: string): Promise<RunTemplate | undefined> {
+    return this.kv.get<RunTemplate>(`templates/${id}`);
+  }
+
+  async saveTemplate(t: RunTemplate): Promise<void> {
+    await this.kv.put(`templates/${t.id}`, t);
+  }
+
+  async deleteTemplate(id: string): Promise<void> {
+    await this.kv.delete(`templates/${id}`);
   }
 
   async deleteSchedule(id: string): Promise<void> {
