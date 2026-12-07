@@ -116,6 +116,9 @@ export function slowStep(run: Run, now = Date.now()): ProgressStep | undefined {
   return undefined;
 }
 
+/** Seconds before a progress dialog closes itself (not ones asking you to act in Stream). */
+export const AUTO_CLOSE_S = 15;
+
 /** Each step's dialog opens once per page load (no browser storage). */
 const shown = new Set<string>();
 
@@ -139,6 +142,19 @@ export default function RunProgressDialog({ run }: { run: Run }) {
     }
   }, [step?.key]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Waits (not steps you must act on) close themselves after AUTO_CLOSE_S; the run carries on.
+  const auto = !!open && (!open.action || done);
+  const [left, setLeft] = useState(AUTO_CLOSE_S);
+  useEffect(() => {
+    if (!auto) return;
+    setLeft(AUTO_CLOSE_S);
+    const t = setInterval(() => setLeft((n) => n - 1), 1000);
+    return () => clearInterval(t);
+  }, [auto, open?.key, done]);
+  useEffect(() => {
+    if (auto && left <= 0) setOpen(undefined);
+  }, [auto, left]);
+
   if (!open) return null;
   const close = () => setOpen(undefined);
   return (
@@ -150,6 +166,7 @@ export default function RunProgressDialog({ run }: { run: Run }) {
       onClose={close}
       footer={
         <Modal.FooterActions>
+          {auto && <Text variant="body-sm-normal" color="subtle" aria-live="off">{`Closes in ${Math.max(0, left)} s; the run keeps going`}</Text>}
           <Button variant={done || open.action ? 'primary' : 'secondary'} onClick={close}>{done || open.action ? (done ? 'Close' : 'OK') : 'Keep it running in the background'}</Button>
         </Modal.FooterActions>
       }

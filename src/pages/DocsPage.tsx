@@ -640,7 +640,8 @@ export default function DocsPage() {
           <li>
             <strong>Dialogs.</strong> The run page shows <em>Commit and deploy in Stream to start sending</em> while the run is on hold, and
             <em>Commit and deploy in Stream to finish the cleanup</em> for an hour after the run ends. It also shows <em>Checking the
-            counts</em> while count checks run. Close them any time; the run keeps going.
+            counts</em> and <em>Checking the Lake cache</em> while those run. Close them any time; the run keeps going. The waiting
+            dialogs close by themselves after 15 seconds (the footer counts down); the commit-and-deploy ones stay until you close them.
           </li>
           <li>
             <strong>Lake data arrives about 5 minutes later.</strong> A Cribl Lake Destination stages events in files on the Worker

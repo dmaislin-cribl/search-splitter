@@ -34,6 +34,8 @@ body { background: token('color.background.application'); }
 .stack-lg { display: flex; flex-direction: column; gap: token('spacing.lg'); }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: token('spacing.md'); }
 .row-end { display: flex; justify-content: flex-end; gap: token('spacing.md'); }
+/* A row whose fields have labels above them: buttons line up with the input, not the label. */
+.row.align-end { align-items: flex-end; }
 .row-between { display: flex; justify-content: space-between; align-items: center; gap: token('spacing.md'); flex-wrap: wrap; }
 .grow { flex: 1 1 0; min-width: 0; }
 

@@ -99,7 +99,7 @@ export default function QueryPanel({
         appearance={writes ? 'danger' : 'default'}
         helperText={writes ? 'This panel only reads data. Remove export or send.' : (note ?? 'Ctrl+Enter (Cmd+Enter) runs the query. Results show up to 200 rows.')}
       />
-      <div className="row">
+      <div className="row align-end">
         <div className="grow">
           <SelectField label="Time range" items={ranges.map((r) => ({ id: r.id, label: r.label }))} value={range?.id ?? null}
             onChange={(k: Key | null) => k && setRangeId(String(k))} />

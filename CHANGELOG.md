@@ -3,6 +3,14 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.14
+
+- **Progress dialogs close themselves.** *Checking the Lake cache*, *Checking the counts* and the
+  other "working on it" dialogs close after 15 seconds (the footer counts down) and the run keeps
+  going in the background. Dialogs that ask you to commit and deploy in Stream stay open.
+- **Run query and Copy line up with the Time range box** on the Results tab and wherever the query
+  panel appears.
+
 ## 1.3.13
 
 - **Alert emails show the message.** Notifications now use `{{resultSet[0].message}}`, so email,

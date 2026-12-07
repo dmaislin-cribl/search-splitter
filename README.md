@@ -19,10 +19,10 @@ There are three ways to install. All three give you the same app, and upgrading 
 Choose **Import from URL** and paste:
 
 ```
-https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.13/search-splitter-1.3.13.tgz
+https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.14/search-splitter-1.3.14.tgz
 ```
 
-That link installs version 1.3.13. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
+That link installs version 1.3.14. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
 
 ### Option 2: Import from Git
 
@@ -37,10 +37,10 @@ Leave the branch or tag empty. [search-splitter-app](https://github.com/dmaislin
 ### Option 3: Download the release and import from file
 
 1. Open the [latest release](https://github.com/dmaislin-cribl/search-splitter/releases/latest).
-2. Under **Assets**, download `search-splitter-1.3.13.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
+2. Under **Assets**, download `search-splitter-1.3.14.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
 3. In Cribl, choose **Import from file** and select the downloaded `.tgz`.
 
-To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.13.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
+To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.14.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
 
 ### After installing
 
@@ -281,7 +281,7 @@ Open **Datasets** and choose a dataset.
 
 Before Start, the confirmation lists exactly what the run changes in each Worker Group. Only one run changes a group's Routing table at a time; another run shows "Waiting for another Search Splitter run to finish changing …" until it is done. Each write is read back, and if someone saved Routes at the same moment, the app applies its Route again on top of their table.
 
-Whenever you need to act in Stream, the app shows numbered steps: **1. Open Worker Group G in Stream** (a link to the group's Routes page, where Commit & Deploy is), **2. Commit** the listed files (with **Copy commit message**), **3. Deploy G**, then the app carries on by itself. They are on the Start confirmation (as a preview), in the dialog, on the run page's Stream routing card and on the Cleanup page. A banner at the top of every page, **Stream needs you: commit and deploy**, names each group and the runs waiting on it. The run page shows a dialog when you need to act in Stream (**Commit and deploy in Stream to start sending**, and **… to finish the cleanup**), and the Runs list marks the run **On hold**. Close the dialog any time; the run keeps waiting. Count checks show a **Checking the counts** dialog the same way (also **Recounting late data** and **Checking the Lake cache**).
+Dialogs that only say the app is working (such as **Checking the Lake cache**) close by themselves after 15 seconds and the run carries on; ones that ask you to commit and deploy stay open. Whenever you need to act in Stream, the app shows numbered steps: **1. Open Worker Group G in Stream** (a link to the group's Routes page, where Commit & Deploy is), **2. Commit** the listed files (with **Copy commit message**), **3. Deploy G**, then the app carries on by itself. They are on the Start confirmation (as a preview), in the dialog, on the run page's Stream routing card and on the Cleanup page. A banner at the top of every page, **Stream needs you: commit and deploy**, names each group and the runs waiting on it. The run page shows a dialog when you need to act in Stream (**Commit and deploy in Stream to start sending**, and **… to finish the cleanup**), and the Runs list marks the run **On hold**. Close the dialog any time; the run keeps waiting. Count checks show a **Checking the counts** dialog the same way (also **Recounting late data** and **Checking the Lake cache**).
 
 **Lake data arrives about 5 minutes later.** A Cribl Lake Destination stages events in files on the Worker Nodes and writes each file to Lake when it closes, after 300 seconds by default (**Max file open time** on the Destination). So events sent through Stream to a Lake Destination (one the app creates, or an existing `cribl_lake` one you pick) can take about 5 minutes to appear in the Lake dataset, and a little longer to be searchable. New run, the Start confirmation, the dialog and the run's Stream routing card say so. The run's own counts use what `send` reported, so they don't wait for it.
 
@@ -604,7 +604,7 @@ npm run package    # build and pack build/search-splitter-<version>.tgz (bumps t
 |---|---|
 | App Name | Search Splitter |
 | App ID | search-splitter |
-| Version | 1.3.13 |
+| Version | 1.3.14 |
 | Author | David Maislin & Kevin Morris |
 | Support Model | community-built |
 | Support Label | Community Built |
