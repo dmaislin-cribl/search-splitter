@@ -61,7 +61,7 @@ export const TOUR_STEPS: TourStep[] = [
   {
     title: 'Following a run',
     body: [
-      'How the data is moving shows the same diagram live: chunks pulse while they run, data moves into the step that is working, and a progress bar under each step shows how far it has got. Click a step for its detail. The timeline shows every chunk, so failures stand out. The Chunks tab has each chunk\'s status, events and search job. Results searches what the run wrote, Validation checks coverage and counts, and Activity has the log.',
+      'How the data is moving shows the same diagram live: chunks pulse while they run, data moves into the step that is working, and a progress bar under each step shows how far it has got. Click a step for its detail; the Notify box lists each alert target and what it gets. The timeline shows every chunk, so failures stand out. The Chunks tab has each chunk\'s status, events and search job. Results searches what the run wrote, Validation checks coverage and counts, and Activity has the log.',
       'Pause lets running chunks finish and starts no more until you Resume. Stop cancels running searches. Retry unfinished runs the failed or stopped chunks again and keeps the finished ones. Run again copies the settings to a new run. If a run is slow, Diagnose slowness in its … menu tells you whether reading or delivering the data is the slow part.',
     ],
   },

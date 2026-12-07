@@ -3,6 +3,15 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.11
+
+- **The Notify box says who gets what.** In the flow diagram (Welcome, Help, New run and every run
+  page), step 6 now names each alert target and what it gets, for example *If it fails, send email
+  someuser@co.com via system_email; a Slack message via slack_soc*. Email shows its recipients
+  (the first, then +N), and Slack, PagerDuty, webhook, Amazon SNS and System Messages each say what
+  they send. After the alert it starts with *Sent*, or shows the notification problem. When the
+  targets don't fit on one line it ends in *+N more*, and hovering shows them all.
+
 ## 1.3.10
 
 - **New runs to Stream use a reusable Route by default.** *A reusable Route for every run to these

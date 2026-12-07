@@ -9,7 +9,8 @@
 import { leafChunks, planChunks } from './chunking.js';
 import { deliveryProgress, runDestinations } from './deliver.js';
 import { datasetsInQuery } from './query.js';
-import type { CacheDestination, Chunk, DeliveryBatch, Run, RunConfig, SendTarget } from './types.js';
+import { normalizeRecipients, SYSTEM_MESSAGES_TARGET } from './notify.js';
+import type { CacheDestination, Chunk, DeliveryBatch, NotifyTarget, Run, RunConfig, SendTarget } from './types.js';
 
 export type FlowMethod = 'direct' | 'lake' | 'export-lake' | 'export-search' | 'search';
 export const FLOW_STEPS = ['data', 'plan', 'run', 'check', 'deliver', 'notify'] as const;
@@ -56,6 +57,10 @@ export interface FlowModel {
   destinations: FlowDest[];
   moreDestinations: number;
   notify: string[];
+  /** The Notify box: when, and what each target gets ("email a@co.com via system_email"). */
+  notifyLine: string;
+  /** Every target in full, for the box's tooltip (notifyLine may end in "+N more"). */
+  notifyAll: string[];
   steps: Record<FlowStepId, FlowStep>;
   events?: number;
   status?: Run['status'];
@@ -90,6 +95,40 @@ const MAX_DESTS = 4;
 
 const clamp = (x: number) => Math.min(1, Math.max(0, x));
 const short = (s: string, n = 20) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+/** What one notification target does, in a few words: "email a@co.com via system_email". */
+export function notifyPhrase(t: NotifyTarget): string {
+  const id = short(t.id, 24);
+  if (t.id === SYSTEM_MESSAGES_TARGET || t.type === 'bulletin_message') return 'a message in the Cribl bell (System Messages)';
+  switch (t.type) {
+    case 'smtp': {
+      const to = normalizeRecipients(t.to).split(',').filter(Boolean);
+      const who = !to.length ? '(no recipient yet)' : `${short(to[0], 32)}${to.length > 1 ? ` +${to.length - 1}` : ''}`;
+      return `email ${who} via ${id}`;
+    }
+    case 'slack': return `a Slack message via ${id}`;
+    case 'pager_duty': return `a PagerDuty incident via ${id}`;
+    case 'webhook': return `a webhook call via ${id}`;
+    case 'sns': return `an Amazon SNS message via ${id}`;
+    default: return `target ${id}`;
+  }
+}
+
+/** Longest Notify box text that fits on its one line (13px, about 830px wide; checked in a browser). */
+export const NOTIFY_LINE_MAX = 130;
+
+/** Joins as many phrases as fit after the prefix, then "+N more". */
+export function fitNotifyLine(prefix: string, parts: string[], max = NOTIFY_LINE_MAX): string {
+  let line = prefix;
+  for (let i = 0; i < parts.length; i++) {
+    const rest = parts.length - i - 1;
+    const next = `${line}${i ? '; ' : ' '}${parts[i]}`;
+    const tail = rest ? `; +${rest} more` : '';
+    if (i && `${next}${tail}`.length > max) return `${line}; +${parts.length - i} more`;
+    line = next;
+  }
+  return line;
+}
 
 /** Groups chunks into at most MAX_CELLS cells; a cell shows the "worst" state of its chunks. */
 export function chunkCells(chunks: Chunk[]): { cells: FlowCell[]; perCell: number } {
@@ -268,6 +307,15 @@ export function modelFromRun(run: Run, opts: ModelOptions): FlowModel {
     : run.alerted
       ? { state: run.alerted.error ? 'warning' : 'done', progress: 1, detail: run.alerted.error ? `Notification problem: ${short(run.alerted.error, 60)}` : `Notified ${notify.join(', ')}` }
       : { state: ended ? 'active' : 'idle', detail: `${alert.on === 'always' ? 'When it finishes' : 'If it fails'}: ${notify.join(', ')}` };
+  const notifyAll = (alert?.notify ?? []).filter((t) => t.id).map(notifyPhrase);
+  const when = alert?.on === 'always' ? 'When it finishes (success or failure), send' : 'If it fails, send';
+  const notifyLine = !alert
+    ? 'Notify: off for this run (in-app status only)'
+    : run.alerted?.error
+      ? `Notification problem: ${short(run.alerted.error, 90)}`
+      : !notifyAll.length
+        ? `${alert.on === 'always' ? 'When it finishes' : 'If it fails'}: a banner on the Runs page only (no Cribl notification target chosen)`
+        : fitNotifyLine(run.alerted ? 'Sent' : when, notifyAll);
 
   const steps: Record<FlowStepId, FlowStep> = {
     data: { state: started ? 'done' : 'idle', progress: started ? 1 : undefined, detail: ds.length ? `${ds.length === 1 ? ds[0] : `${ds.length} datasets`}${cfg.query.includes('|') ? ', with your query' : ''}` : 'Your KQL query' },
@@ -293,6 +341,8 @@ export function modelFromRun(run: Run, opts: ModelOptions): FlowModel {
     destinations: destinations.slice(0, MAX_DESTS).map((d) => ({ ...d, label: short(d.label, 24) })),
     moreDestinations: Math.max(0, destinations.length - MAX_DESTS),
     notify,
+    notifyLine,
+    notifyAll,
     steps,
     events: started ? events : undefined,
     status: run.status,
@@ -432,7 +482,7 @@ export function demoConfig(c: DemoChoices): RunConfig {
     timeZone: 'utc',
     extraFields: [],
     verifyCounts: c.verify || undefined,
-    alert: c.notify ? { on: 'always', notify: [{ id: 'slack_soc' }, { id: 'email_team', to: 'team@example.com' }] } : undefined,
+    alert: c.notify ? { on: 'always', notify: [{ id: 'slack_soc', type: 'slack' }, { id: 'system_email', type: 'smtp', to: 'someuser@example.com' }] } : undefined,
   };
 }
 
@@ -483,7 +533,7 @@ export function stepExplanation(step: FlowStepId, method: FlowMethod): string {
               ? 'Each chunk writes its events into a Lakehouse dataset, on an existing engine or one the run creates. Use it to migrate Lake or S3 data into Lakehouse.'
               : 'Results stay in Cribl Search history, so you can open every chunk\'s job, or summarize a long range without sending anything.';
     case 'notify':
-      return 'When the run ends (or only if it fails), a Cribl notification target is told: Slack, email, PagerDuty, a webhook or Amazon SNS. The run page and its report always show the outcome.';
+      return 'When the run ends (or only if it fails), each chosen Cribl notification target is told, and the box says what each one gets: email to its recipients, a Slack message, a PagerDuty incident, a webhook call, an Amazon SNS message or a message in the Cribl bell. The run page and its report always show the outcome.';
   }
 }
 

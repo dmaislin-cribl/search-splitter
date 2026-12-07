@@ -81,7 +81,9 @@ export default function DocsPage() {
           Every run goes through the same six steps: pick the data, plan the chunks, run the searches, check the counts, deliver,
           and notify. What happens at the check and delivery steps depends on the delivery you choose. Each diagram below plays an
           example run with made-up data (nothing touches your Cribl data); click a step to read what it does. New run shows the
-          same diagram for the run you are setting up, and every run page shows it live.
+          same diagram for the run you are setting up, and every run page shows it live. The Notify box says when the run notifies and
+          what each target gets: email to its recipients, a Slack message, a PagerDuty incident, a webhook call, an Amazon SNS message
+          or a message in the Cribl bell.
         </p>
         <h3 id="flow-lake">Cribl Lake cache: collect, check, then deliver</h3>
         <p>Best when the totals must be proven before anything lands, or when one read should feed several destinations.</p>

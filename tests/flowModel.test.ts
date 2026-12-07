@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { planChunks } from '../shared/chunking.ts';
 import {
-  chunkCells, DEMO_DEFAULTS, flowLabels, demoConfig, demoModel, exampleRows, FLOW_STEPS, MAX_CELLS, methodOf, modelFromRun, SIM, simulatedRun, stepExplanation, type FlowMethod,
+  chunkCells, DEMO_DEFAULTS, fitNotifyLine, notifyPhrase, NOTIFY_LINE_MAX, flowLabels, demoConfig, demoModel, exampleRows, FLOW_STEPS, MAX_CELLS, methodOf, modelFromRun, SIM, simulatedRun, stepExplanation, type FlowMethod,
 } from '../shared/flowModel.ts';
 import { createRun } from '../shared/runs.ts';
 import type { Chunk, Run } from '../shared/types.ts';
@@ -122,5 +122,36 @@ describe('flow model', () => {
     expect(h.rangeLabel).toBe('Nov 1, 24 hours');
     const y = flowLabels({ earliest: Date.UTC(2025, 11, 1) / 1000, latest: Date.UTC(2026, 1, 1) / 1000, chunkSeconds: 86_400, timeZone: 'utc' });
     expect(y.rangeLabel).toBe('Dec 1 2025 – Jan 31 2026');
+  });
+
+  it('says what each alert target gets in the Notify box', () => {
+    expect(notifyPhrase({ id: 'system_email', type: 'smtp', to: 'someuser@co.com' })).toBe('email someuser@co.com via system_email');
+    expect(notifyPhrase({ id: 'ops', type: 'smtp', to: 'a@co.com; b@co.com, c@co.com' })).toBe('email a@co.com +2 via ops');
+    expect(notifyPhrase({ id: 'ops', type: 'smtp' })).toBe('email (no recipient yet) via ops');
+    expect(notifyPhrase({ id: 'slack_soc', type: 'slack' })).toBe('a Slack message via slack_soc');
+    expect(notifyPhrase({ id: 'pd', type: 'pager_duty' })).toBe('a PagerDuty incident via pd');
+    expect(notifyPhrase({ id: 'hook', type: 'webhook' })).toBe('a webhook call via hook');
+    expect(notifyPhrase({ id: 'topic', type: 'sns' })).toBe('an Amazon SNS message via topic');
+    expect(notifyPhrase({ id: 'system_notifications', type: 'bulletin_message' })).toBe('a message in the Cribl bell (System Messages)');
+    expect(notifyPhrase({ id: 'old' })).toBe('target old');
+
+    const run = createRun(config({ alert: { on: 'failure', notify: [{ id: 'system_email', type: 'smtp', to: 'someuser@co.com' }, { id: 'slack_soc', type: 'slack' }] } }), 'backend', 'r1', 0);
+    let m = modelFromRun(run, opts);
+    expect(m.notifyLine).toBe('If it fails, send email someuser@co.com via system_email; a Slack message via slack_soc');
+    run.alerted = { at: 1, sent: true };
+    expect(modelFromRun(run, opts).notifyLine).toMatch(/^Sent email someuser@co\.com/);
+    run.alerted = { at: 1, sent: false, error: 'HTTP 403' };
+    expect(modelFromRun(run, opts).notifyLine).toBe('Notification problem: HTTP 403');
+    m = modelFromRun(createRun(config({ alert: { on: 'always' } }), 'backend', 'r2', 0), opts);
+    expect(m.notifyLine).toMatch(/banner on the Runs page only/);
+    expect(modelFromRun(createRun(config(), 'backend', 'r3', 0), opts).notifyLine).toMatch(/off for this run/);
+  });
+
+  it('keeps the Notify line to one line, ending in +N more', () => {
+    const parts = Array.from({ length: 8 }, (_, i) => `a Slack message via channel_number_${i}`);
+    const line = fitNotifyLine('When it finishes (success or failure), send', parts);
+    expect(line.length).toBeLessThanOrEqual(NOTIFY_LINE_MAX);
+    expect(line).toMatch(/; \+\d+ more$/);
+    expect(fitNotifyLine('Send', ['x'.repeat(200)])).toBe(`Send ${'x'.repeat(200)}`);
   });
 });

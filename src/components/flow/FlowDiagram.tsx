@@ -271,11 +271,8 @@ export default function FlowDiagram({ model, selected, onSelect, showSteps, badg
               <rect className="flow-box" x={BOX.plan.x} y={NOTIFY_Y} width={BOX.deliver.x + BOX.deliver.w - BOX.plan.x} height={44} rx={10} />
               <circle className="flow-badge" cx={BOX.plan.x + 24} cy={NOTIFY_Y + 22} r={12} />
               <text className="flow-badge-n" x={BOX.plan.x + 24} y={NOTIFY_Y + 26.5} textAnchor="middle">{BADGE_MARK[m.steps.notify.state] ?? 6}</text>
-              <text className="flow-pill-text" x={BOX.plan.x + 46} y={NOTIFY_Y + 27}>
-                {m.steps.notify.state === 'skipped'
-                  ? 'Notify: off for this run (in-app status only)'
-                  : `Notify ${m.notify.join(', ')} through Cribl notification targets: Slack, email, PagerDuty, webhook or SNS`}
-              </text>
+              {m.notifyAll.length > 0 && <title>{`Notify: ${m.notifyAll.join('; ')}`}</title>}
+              <text className="flow-pill-text" x={BOX.plan.x + 46} y={NOTIFY_Y + 27}>{m.notifyLine}</text>
             </g>
           </svg>
         </div>
