@@ -448,7 +448,7 @@ export default function DocsPage() {
           Under <em>Alerts</em> in New run (and in a schedule), choose to alert if a run fails or finishes with errors, or whenever it
           finishes. The Runs page shows a banner for those runs until you dismiss it. Under <em>Notify</em>, also pick any of the
           notification targets set up in Cribl (System Messages, which is the Cribl notification bell; Webhook, Slack, PagerDuty, Amazon SNS,
-          Email), the same ones Cribl Search alerts use. Email targets need recipients; <em>Send test email</em> sends one now and shows
+          Email), the same ones Cribl Search alerts use. Email targets need recipients. Under <em>Test before the run</em>, <em>Send test email</em> sends one now and shows
           Cribl&apos;s error if it can&apos;t. <em>Send test message</em> puts a test message in System Messages now, and <em>Send test alert</em>
           sends a test through the same path as a run&apos;s alert to every picked target, within about 10 minutes. Notifications have
           <em>Include search results</em> on, so the alert rows are in the message. No target yet? Choose <em>New target…</em> to create a Slack, Webhook, PagerDuty, Amazon

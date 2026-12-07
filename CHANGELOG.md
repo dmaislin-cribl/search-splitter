@@ -3,6 +3,11 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## Unreleased
+
+- **Alerts:** Send test email, Send test message and Send test alert are grouped under Test before the
+  run, with their buttons in one column and each result under its description.
+
 ## 1.3.5
 
 - **Fixed: macOS junk in the package.** Packages built on a Mac held hidden `._*` files (AppleDouble)

@@ -58,6 +58,9 @@ body { background: token('color.background.application'); }
 .success-text { color: token('color.foreground.success.default'); }
 
 .field-pair { display: grid; grid-template-columns: 1fr 1fr; gap: token('spacing.lg'); }
+.test-list { display: grid; grid-template-columns: max-content 1fr; column-gap: token('spacing.lg'); row-gap: token('spacing.md'); align-items: baseline; }
+.test-list-action { display: flex; }
+.test-list-action > * { flex: 1; }
 .field-triple { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: token('spacing.lg'); }
 
 .log-line { display: grid; grid-template-columns: 150px 70px 1fr; gap: token('spacing.md'); padding-block: token('spacing.xs'); border-bottom: token('border.default'); }

@@ -40,8 +40,8 @@ export default function RunAlertPanel({ when, setWhen, notify, setNotify, legacy
     try {
       await api.testNotificationTarget(id, to);
       setTests((t) => ({ ...t, [id]: { ok: id === SYSTEM_EMAIL_TARGET
-        ? `Cribl accepted the test email to ${to}. For system_email, Cribl also answers this way when its managed email is turned off or not ready, so this doesn't prove it was sent. If nothing arrives in about 10 minutes (check spam), open a Cribl Support case with your organization ID, the address and the time: delivery happens outside your workspace.`
-        : `Cribl sent a test email to ${to}. If it doesn't arrive in a few minutes, check spam.` } }));
+        ? 'Cribl accepted it, which for system_email does not prove it was sent. If nothing arrives in about 10 minutes (check spam), open a Cribl Support case with your organization ID, the address and the time.'
+        : 'Cribl sent it. If it does not arrive in a few minutes, check spam.' } }));
     } catch (e) {
       setTests((t) => ({ ...t, [id]: { error: e instanceof Error ? e.message : String(e) } }));
     }
@@ -52,7 +52,7 @@ export default function RunAlertPanel({ when, setWhen, notify, setNotify, legacy
     setTests((t) => ({ ...t, [SYSTEM_MESSAGES_TARGET]: { busy: true } }));
     try {
       await api.postSystemMessage(systemTestMessage(Date.now()));
-      setTests((t) => ({ ...t, [SYSTEM_MESSAGES_TARGET]: { ok: 'Cribl added a test message to System Messages. Open the bell (Messages) in Cribl to see it.' } }));
+      setTests((t) => ({ ...t, [SYSTEM_MESSAGES_TARGET]: { ok: 'Added. Open the bell (Messages) in Cribl to see it.' } }));
     } catch (e) {
       setTests((t) => ({ ...t, [SYSTEM_MESSAGES_TARGET]: { error: e instanceof Error ? e.message : String(e) } }));
     }
@@ -66,7 +66,7 @@ export default function RunAlertPanel({ when, setWhen, notify, setNotify, legacy
       const r = await sendTestAlert(api, notify.filter((n) => n.id), Date.now(), (ids, at) => markAlertSearches(store.kv, ids, at));
       if (!r.ready.length) throw new Error(r.problems.join('; ') || 'No target was ready');
       setPathTest({
-        ok: `Test alert queued for ${r.ready.map((t) => t.id).join(', ')}. Cribl notifies ${r.ready.length === 1 ? 'it' : 'them'} ${ALERT_DELAY_TEXT}, exactly as it would after a run. Logs shows "Cribl sent the test alert notification …" when it fires.${r.problems.length ? ` Not queued: ${r.problems.join('; ')}.` : ''}`,
+        ok: `Queued for ${r.ready.map((t) => t.id).join(', ')}. Logs shows "Cribl sent the test alert notification …" when Cribl sends it.${r.problems.length ? ` Not queued: ${r.problems.join('; ')}.` : ''}`,
       });
     } catch (e) {
       setPathTest({ error: e instanceof Error ? e.message : String(e) });
@@ -132,50 +132,38 @@ export default function RunAlertPanel({ when, setWhen, notify, setNotify, legacy
               {targets && !targets.length && !error ? 'No targets yet: create a Slack, Webhook, PagerDuty, Amazon SNS or Email target here.' : 'Create a Slack, Webhook, PagerDuty, Amazon SNS or Email target without leaving the app.'}
             </Text>
           </div>
-          {emails.map((n) => {
-            const to = normalizeRecipients(n.to);
-            const bad = validateNotify([n]).length > 0;
-            const t = tests[n.id];
-            return (
-              <div key={n.id} className="stack-sm">
-                <div className="field-pair">
-                  <TextField label={`Email recipients for ${n.id}`} value={n.to ?? ''} onChange={(v) => setTo(n.id, v)} placeholder="ops@example.com, oncall@example.com" />
-                  <div className="row-tight">
-                    <Button size="sm" variant="secondary" disabled={bad} pending={t?.busy} onClick={() => void sendTest(n.id, to)}>Send test email</Button>
-                    <Text variant="body-sm-normal" color="subtle">Sends Cribl&apos;s test message now, so you know email works before the run ends.</Text>
-                  </div>
-                </div>
-                {n.id === SYSTEM_EMAIL_TARGET && (
-                  <Text variant="body-sm-normal" color="subtle">
-                    system_email is Cribl.Cloud&apos;s managed email (Enterprise plans). It sends from do-not-reply@&lt;workspace&gt;-&lt;org&gt;.criblcloud.email: allow the criblcloud.email domain, or the message may land in spam or be blocked.
-                  </Text>
-                )}
-                {t?.ok && <Alert appearance="success" layout="inline">{t.ok}</Alert>}
-                {t?.error && <Alert appearance="danger" layout="inline" title="Cribl could not send the test email">{t.error}</Alert>}
-              </div>
-            );
-          })}
-          {notify.some((n) => n.type === 'bulletin_message') && (() => {
-            const t = tests[SYSTEM_MESSAGES_TARGET];
-            return (
-              <div className="stack-sm">
-                <div className="row-tight">
-                  <Button size="sm" variant="secondary" pending={t?.busy} onClick={() => void sendSystemTest()}>Send test message</Button>
-                  <Text variant="body-sm-normal" color="subtle">System Messages shows the alert in Cribl&apos;s notification bell (Messages) for everyone in the workspace; Cribl also copies every notification there. This adds one test message there now.</Text>
-                </div>
-                {t?.ok && <Alert appearance="success" layout="inline">{t.ok}</Alert>}
-                {t?.error && <Alert appearance="danger" layout="inline" title="Cribl could not add the test message">{t.error}</Alert>}
-              </div>
-            );
-          })()}
+          {emails.map((n) => (
+            <div key={n.id} className="field-pair">
+              <TextField label={`Email recipients for ${n.id}`} value={n.to ?? ''} onChange={(v) => setTo(n.id, v)} placeholder="ops@example.com, oncall@example.com" />
+              {n.id === SYSTEM_EMAIL_TARGET && (
+                <Text variant="body-sm-normal" color="subtle">
+                  system_email is Cribl.Cloud&apos;s managed email (Enterprise plans). It sends from do-not-reply@&lt;workspace&gt;-&lt;org&gt;.criblcloud.email: allow the criblcloud.email domain, or the message may land in spam or be blocked.
+                </Text>
+              )}
+            </div>
+          ))}
           {notify.length > 0 && (
             <div className="stack-sm">
-              <div className="row-tight">
-                <Button size="sm" variant="secondary" pending={pathTest?.busy} disabled={validateNotify(notify).length > 0} onClick={() => void sendPathTest()}>Send test alert</Button>
-                <Text variant="body-sm-normal" color="subtle">{`Sends a test through the same path as a run's alert (alert event, saved search, notification) to every target above. It arrives ${ALERT_DELAY_TEXT}.`}</Text>
+              <Text variant="body-md-semibold">Test before the run</Text>
+              <div className="test-list">
+                {emails.map((n) => {
+                  const to = normalizeRecipients(n.to);
+                  const t = tests[n.id];
+                  return (
+                    <TestRow key={n.id} label="Send test email" busy={t?.busy} disabled={validateNotify([n]).length > 0} onPress={() => void sendTest(n.id, to)}
+                      text={`Sends Cribl's test email through ${n.id} to ${to || 'the recipients above'} now.`}
+                      ok={t?.ok} error={t?.error} errorTitle="Cribl could not send the test email" />
+                  );
+                })}
+                {notify.some((n) => n.type === 'bulletin_message') && (
+                  <TestRow label="Send test message" busy={tests[SYSTEM_MESSAGES_TARGET]?.busy} onPress={() => void sendSystemTest()}
+                    text="Adds one test message to System Messages (the Cribl bell, seen by everyone in the workspace) now."
+                    ok={tests[SYSTEM_MESSAGES_TARGET]?.ok} error={tests[SYSTEM_MESSAGES_TARGET]?.error} errorTitle="Cribl could not add the test message" />
+                )}
+                <TestRow label="Send test alert" busy={pathTest?.busy} disabled={validateNotify(notify).length > 0} onPress={() => void sendPathTest()}
+                  text={`Sends a test alert to every target above through the same path as a run's alert (alert event, saved search, notification). It arrives ${ALERT_DELAY_TEXT}.`}
+                  ok={pathTest?.ok} error={pathTest?.error} errorTitle="Could not queue the test alert" />
               </div>
-              {pathTest?.ok && <Alert appearance="success" layout="inline">{pathTest.ok}</Alert>}
-              {pathTest?.error && <Alert appearance="danger" layout="inline" title="Could not queue the test alert">{pathTest.error}</Alert>}
             </div>
           )}
         </div>
@@ -190,5 +178,23 @@ export default function RunAlertPanel({ when, setWhen, notify, setNotify, legacy
         }}
       />
     </div>
+  );
+}
+
+/** One test: the button in the first column; what it does and its result in the second. */
+function TestRow({ label, text, busy, disabled, onPress, ok, error, errorTitle }: {
+  label: string; text: string; busy?: boolean; disabled?: boolean; onPress: () => void; ok?: string; error?: string; errorTitle: string;
+}) {
+  return (
+    <>
+      <div className="test-list-action">
+        <Button size="sm" variant="secondary" pending={busy} disabled={disabled} onClick={onPress}>{label}</Button>
+      </div>
+      <div className="stack-xs">
+        <Text variant="body-sm-normal" color="subtle">{text}</Text>
+        {ok && <Alert appearance="success" layout="inline">{ok}</Alert>}
+        {error && <Alert appearance="danger" layout="inline" title={errorTitle}>{error}</Alert>}
+      </div>
+    </>
   );
 }
