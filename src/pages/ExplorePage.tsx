@@ -1,4 +1,4 @@
-import { Alert, Breadcrumb, Breadcrumbs, Button, EmptyState, IconButton, Link, PageHeader, Pill, Table, Text, defineColumns, Spinner } from '@capra/core';
+import { Alert, Breadcrumb, Breadcrumbs, Button, EmptyState, IconButton, Link, PageHeader, Table, Text, defineColumns, Spinner } from '@capra/core';
 import { Lakehouse, Reload, Trash } from '@capra/icons';
 import { useDatasetDelete } from '../components/DeleteDatasetModal';
 import { useMemo, useState } from 'react';
@@ -18,7 +18,6 @@ type Row = {
   id: string;
   kind: string;
   type: string;
-  intelligence: 'on' | 'off' | 'unknown';
   description: string;
   migratable: boolean;
 };
@@ -39,17 +38,10 @@ export function migrateState(datasetId: string): NewRunState {
   };
 }
 
-const INTEL: Record<Row['intelligence'], ['success' | 'default', string]> = {
-  on: ['success', 'On'],
-  off: ['default', 'Off'],
-  unknown: ['default', 'Unknown'],
-};
-
 const columns = defineColumns<Row>([
   { id: 'id', label: 'Dataset', allowsHiding: false, allowsSorting: true, render: (v) => <Link href={`/explore/${encodeURIComponent(String(v))}`}>{String(v)}</Link> },
   { id: 'kind', label: 'Kind', allowsSorting: true },
   { id: 'type', label: 'Type', allowsSorting: true },
-  { id: 'intelligence', label: 'Dataset Intelligence', allowsSorting: true, render: (v) => <Pill variant="muted" appearance={INTEL[v as Row['intelligence']][0]}>{INTEL[v as Row['intelligence']][1]}</Pill> },
   { id: 'description', label: 'Description', allowsSorting: true },
 ]);
 
@@ -68,7 +60,6 @@ export default function ExplorePage() {
           id: d.id,
           kind: kindOf(d),
           type: d.type ?? '—',
-          intelligence: d.intelligenceEnabled === undefined ? 'unknown' : d.intelligenceEnabled ? 'on' : 'off',
           description: d.description || '—',
           migratable: d.migratable,
         })),
@@ -78,7 +69,7 @@ export default function ExplorePage() {
   const [engineOpen, setEngineOpen] = useState(false);
   const kindRows = useMemo(() => (kind === 'all' ? rows : rows.filter((r) => r.kind === kind)), [rows, kind]);
   const view = useTableView(kindRows, {
-    text: (r) => `${r.id} ${r.kind} ${r.type} ${r.description} intelligence ${r.intelligence}`,
+    text: (r) => `${r.id} ${r.kind} ${r.type} ${r.description}`,
     initialSort: { column: 'id', direction: 'ascending' },
   });
   const pills = [{ id: 'all', label: 'All', count: rows.length }, ...KINDS.map((k) => ({ id: k, label: k, count: rows.filter((r) => r.kind === k).length }))];
@@ -115,7 +106,7 @@ export default function ExplorePage() {
                 items={view.items}
                 sortDescriptor={view.sortDescriptor}
                 onSortChange={view.onSortChange}
-                visibleColumns={['id', 'kind', 'type', 'intelligence', 'description']}
+                visibleColumns={['id', 'kind', 'type', 'description']}
                 density="compact"
                 renderActionColumn={(r) => {
                   const ds = data?.find((d) => d.id === r.id);

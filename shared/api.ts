@@ -658,16 +658,6 @@ export class CriblApi {
     return true;
   }
 
-  /** Replaces a saved search's notification (PATCH /search/saved/:id/notifications/:notificationId). */
-  async updateSavedSearchNotification(savedId: string, notificationId: string, body: { id: string } & Record<string, unknown>): Promise<void> {
-    const res = await this.call(`/m/${SEARCH_GROUP}/search/saved/${encodeURIComponent(savedId)}/notifications/${encodeURIComponent(notificationId)}`, {
-      method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    if (!res.ok) return toError(res);
-  }
-
   /**
    * Sends Cribl's test message through a notification target, like Test Target in Cribl
    * (POST /notification-targets/:id/test). For email targets Cribl sends right away and answers

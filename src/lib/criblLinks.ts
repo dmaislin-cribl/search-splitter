@@ -25,3 +25,11 @@ export function searchHistoryUrl(filter?: string): string {
   if (filter) q.set('filter', filter);
   return `${criblOrigin()}/search/history?${q.toString()}`;
 }
+
+/**
+ * A Worker Group's Routes in Cribl Stream (route `/stream/m/<group>/routes`), where Commit & Deploy
+ * sits at the top of the page.
+ */
+export function streamGroupUrl(group: string): string {
+  return `${criblOrigin()}/stream/m/${encodeURIComponent(group)}/routes`;
+}

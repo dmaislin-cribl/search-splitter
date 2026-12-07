@@ -19,10 +19,10 @@ There are three ways to install. All three give you the same app, and upgrading 
 Choose **Import from URL** and paste:
 
 ```
-https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.8/search-splitter-1.3.8.tgz
+https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.9/search-splitter-1.3.9.tgz
 ```
 
-That link installs version 1.3.8. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
+That link installs version 1.3.9. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
 
 ### Option 2: Import from Git
 
@@ -37,10 +37,10 @@ Leave the branch or tag empty. [search-splitter-app](https://github.com/dmaislin
 ### Option 3: Download the release and import from file
 
 1. Open the [latest release](https://github.com/dmaislin-cribl/search-splitter/releases/latest).
-2. Under **Assets**, download `search-splitter-1.3.8.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
+2. Under **Assets**, download `search-splitter-1.3.9.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
 3. In Cribl, choose **Import from file** and select the downloaded `.tgz`.
 
-To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.8.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
+To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.9.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
 
 ### After installing
 
@@ -114,7 +114,7 @@ Search Splitter is a Cribl app for pulling back more data than a single search m
   * Health page. Shows when the server-side engine last did work, its Cribl API calls, errors and throttles by area (Search, Stream, Lake, KV and others), its recent errors, and every run that is waiting and why (on hold for your commit and deploy, another run changing the same Worker Group, throttling, or a run saved by a newer version of the app).
   * Duplicate guard. Before a Direct to Stream, Lake cache or export run delivers a time range an earlier run already delivered to the same destination, Start asks you to confirm.
   * Secret and personal data checks on extra fields, tags and send URLs, before they are copied into every event.
-  * Alerts. Alert if a run fails, or whenever it finishes: a banner on the Runs page, and optionally a notification to any Cribl notification target (System Messages, the Cribl notification bell; Webhook, Slack, PagerDuty, Amazon SNS, Email), the same targets Cribl Search alerts use. Under **Test before the run**, **Send test email** sends one email through an Email target right away and shows Cribl's delivery error if it fails. **Send test message** puts one test message in System Messages now. **Send test alert** sends a test through the same path as a run's alert (alert event, saved search, notification) to every picked target, within about 10 minutes. Notifications have **Include search results** on, so the alert rows arrive in the message (and as a table in email). **New target…** creates a Slack, Webhook, PagerDuty, Amazon SNS or Email target from the app, after you review it. The app writes one alert event to the Lake dataset `search_splitter_alerts`, and a scheduled saved search per target (`search_splitter_alert_<target>`, created on first use) sends the notification within about 10 minutes.
+  * Alerts. Alert if a run fails, or whenever it finishes: a banner on the Runs page, and optionally a notification to any Cribl notification target (System Messages, the Cribl notification bell; Webhook, Slack, PagerDuty, Amazon SNS, Email), the same targets Cribl Search alerts use. Under **Test before the run**, **Send test email** sends one email through an Email target right away and shows Cribl's delivery error if it fails. **Send test message** puts one test message in System Messages now. **Send test alert** sends a test through the same path as a run's alert (alert event, saved search, notification) to every picked target, within about 1 to 3 minutes. Notifications have **Include search results** on, so the alert rows arrive in the message (and as a table in email). **New target…** creates a Slack, Webhook, PagerDuty, Amazon SNS or Email target from the app, after you review it. The app writes one alert event to the Lake dataset `search_splitter_alerts`, and a scheduled saved search per target (`search_splitter_alert_<target>`, created on first use) sends the notification within about 10 minutes.
   * Run report and chunk queries. Download a Markdown report of any run, and see the exact query each chunk runs, before or after starting.
   * Continue from the last good chunk (schedule option). When a repeated run ends without completing every chunk, the next run starts where its completed chunks stop, so the period it missed is searched again (at most 7 periods back).
   * Scheduled runs. From New run, choose **Schedule…** to start the run once at a set time, or repeat it every N hours, days or weeks over the period that just ended (with an optional wait for late data), so repeated runs leave no gaps or overlaps. Keep as many schedules as you need on the **Schedules** page; missed starts catch up one a minute. **Edit** changes a schedule's name, timing and alert in place; **Edit run settings** opens it in New run, where **Update schedule…** saves into the same schedule.
@@ -130,7 +130,7 @@ Search Splitter is a Cribl app for pulling back more data than a single search m
   * Start from a goal. The Runs page and New run offer six starting points (Backfill to Stream, Collect, check, then deliver, Migrate to Lakehouse, Export to a Lake dataset, Summarize a long range, Search a long range) that preselect the delivery.
   * Run again. Copy any run's settings into a new run in one click.
   * Live run page: a timeline strip of every chunk across the time range (select a segment to filter the chunk table), percent done, events per minute, time left, and failures grouped by cause with a one-click retry, even while the run is still going (only the failed chunks are retried). The browser tab title shows progress, and a notice appears when the run finishes.
-  * Filters everywhere. Filter runs by name and status (Running, Needs attention, Ready to send), and chunks by status, retries or row limit. Datasets, Search jobs and Cache datasets have a filter box, kind or status pills, and sortable column headers.
+  * Filters everywhere. Filter runs by name and status (Running, Needs attention, Ready to send), and chunks by status, retries or row limit. Datasets, Search jobs and the Cleanup tabs have a filter box, kind or status pills, and sortable column headers.
   * Fields panel. Open **Fields** to choose exactly what the destination receives. Each row is one field: type the name to send it as and pick which field of each dataset fills it, so `src_ip` from one dataset and `source_ip` from another can both arrive as `source_ip` (the panel suggests such pairs). The first field you add brings `_time` with it, listed first, so events keep their original time; remove it if you really don't want it. The footer shows how the query will end (`| extend … case(dataset==…) | project _time, …`) before you apply it. You can also add a `summarize count() by` a field in one click.
   * Background searches and a Search jobs page. Every search you start in the app (a run's Results tab, a dataset's Search tab, the job viewer, the first-chunk test) runs as a Cribl Search background job: leaving the page or closing the app never cancels it. Choose **Run in background** to stop waiting; a search still running after 2 minutes moves to the background on its own. **Search jobs** lists those searches, or your whole Cribl Search history, with **Open**, **Cancel** and **Delete** for each job, each after a confirmation.
   * Search job viewer. Select a chunk's search job to open it inside the app (Cribl Search can't be shown in the app's frame). See the job's query, time range, status and results as a table (choose the columns), as events, or as a field summary, page through them, and filter a page. **Rerun read-only** runs the query again without its `export` or `send` stage, so nothing is written twice. **Search these results** queries the job's stored results with `dataset="$vt_results" jobId="…"` without rerunning it.
@@ -140,7 +140,8 @@ Search Splitter is a Cribl app for pulling back more data than a single search m
   * Pause, Resume, Stop, Retry unfinished, and Deliver (Send to Stream on older Lake cache runs) from any browser, at any time.
   * Validation tab: one verdict for the run (**No dropped data found**, **Some evidence needs review** or **Not fully verified**) with chunks verified and events counted, sent and dropped; the run-wide checks (coverage, completion, row limit, dropped events, and the source and late-data recounts when on); a **Chunk by chunk** table with each chunk's verdict and reason; **First and last events** for any chunk (two read-only searches of its window that check its events fall inside it); and **Refresh counts from Cribl**, which reads missing figures from the chunks' search jobs again.
   * Activity log for every run.
-  * A Cache datasets page that lists every cache dataset, including ones the older Search Chunker app left (`SearchChunker_RunCache_…`), with when it was created and when Lake retention removes it. Its status is In use, Waiting to send, Run stopped (the run ended before sending), Kept, Orphaned (no run owns it, or it should have been deleted after sending and wasn't, with the reason) or Deleting. Delete one or all orphans from there.
+  * A Cleanup page (menu **Cleanup**) for everything the app may leave behind, in tabs: **Stream items** (its Routes, Output Routers and Cribl Lake Destinations in every Worker Group, with the run that added each and whether anything still uses it; delete a left-over one after a confirm, then commit and deploy), **Lake datasets** (the ones it created, each with **Open in Datasets to delete**; the app never deletes them), **Cache datasets**, **Alert searches** and **Other** (Cribl HTTP Sources a run turned on). See [Cleaning up](#cleaning-up).
+  * Its Cache datasets tab lists every cache dataset, including ones the older Search Chunker app left (`SearchChunker_RunCache_…`), with when it was created and when Lake retention removes it. Its status is In use, Waiting to send, Run stopped (the run ended before sending), Kept, Orphaned (no run owns it, or it should have been deleted after sending and wasn't, with the reason) or Deleting. Delete one or all orphans from there.
   * Built-in help: a Welcome page with an architecture diagram on first start, a Help page, a one-minute tour, and fast ? tips on every major area.
 * Intended users: Analysts and platform owners moving data out of Cribl Search, and anyone running a backfill.
 * Works with: Cribl Search, and Cribl Stream through `send`. The Lake cache needs Cribl Lake on Cribl.Cloud. Background execution needs Cribl 4.20 or later with App backend functions enabled.
@@ -274,16 +275,26 @@ Open **Datasets** and choose a dataset.
    * **A reusable Route** is one per Worker Group and Destination set. The first run adds it, later runs reuse it with nothing to commit, and it is never removed by the app.
 6. **You commit and deploy.** The app never commits or deploys in Stream, and its policies don't grant it. New run first checks the group, read-only, and warns when the files you will commit already hold someone else's uncommitted edits, or when the group has committed changes nobody deployed yet (your deploy makes them live too).
    * **Start:** the app adds the Route (and any Output Router, Lake dataset, Lake Destination or Source change), then the run is **on hold**. The dialog **Commit and deploy in Stream to start sending** and the run page list the files to commit (only the ones that changed: `pipelines/route.yml`, plus `outputs.yml` or `inputs.yml` when needed) and the group to deploy. The run checks every 30 seconds and starts sending by itself once the group runs that version. **Stop** ends the wait. If the Route was already committed (by hand, say), there is nothing to commit and the run starts at once.
-   * **After the run:** with **Remove everything the run added** (the default), the app removes the Route, the Output Router and the Cribl Lake Destinations it created, unless another Route or Output Router still sends to one. Lake datasets and their events stay, and so does the Cribl HTTP Source if the run turned it on. Or choose to only disable the Route, or keep everything. Stream keeps running the old version until you commit and deploy again: the dialog **Commit and deploy in Stream to finish the cleanup** (for an hour after the run ends) and the run page's alert list what.
+   * **After the run:** with **Remove everything the run added** (the default), the app removes the Route, the Output Router and the Cribl Lake Destinations it created, unless another Route or Output Router still sends to one. Lake datasets and their events stay, and so does the Cribl HTTP Source if the run turned it on. Or choose to only disable the Route, or keep everything. Stream keeps running the old version until you commit and deploy again: the dialog **Commit and deploy in Stream to finish the cleanup** (for an hour after the run ends) and the run page list the steps. The app checks every 30 seconds, for up to a day, and marks the cleanup **live** once the group runs a new version (**Check again** after that). The Runs list shows **Cleanup: commit and deploy in Stream** until then, under **Needs attention**.
 7. **Manual.** **I'll set up Stream myself** changes nothing in Stream and shows a copy-ready filter for your own Route.
 
 Before Start, the confirmation lists exactly what the run changes in each Worker Group. Only one run changes a group's Routing table at a time; another run shows "Waiting for another Search Splitter run to finish changing …" until it is done. Each write is read back, and if someone saved Routes at the same moment, the app applies its Route again on top of their table.
 
-The run page shows a dialog when you need to act in Stream (**Commit and deploy in Stream to start sending**, and **… to finish the cleanup**), and the Runs list marks the run **On hold**. Close the dialog any time; the run keeps waiting. Count checks show a **Checking the counts** dialog the same way (also **Recounting late data** and **Checking the Lake cache**).
+Whenever you need to act in Stream, the app shows numbered steps: **1. Open Worker Group G in Stream** (a link to the group's Routes page, where Commit & Deploy is), **2. Commit** the listed files (with **Copy commit message**), **3. Deploy G**, then the app carries on by itself. They are on the Start confirmation (as a preview), in the dialog, on the run page's Stream routing card and on the Cleanup page. A banner at the top of every page, **Stream needs you: commit and deploy**, names each group and the runs waiting on it. The run page shows a dialog when you need to act in Stream (**Commit and deploy in Stream to start sending**, and **… to finish the cleanup**), and the Runs list marks the run **On hold**. Close the dialog any time; the run keeps waiting. Count checks show a **Checking the counts** dialog the same way (also **Recounting late data** and **Checking the Lake cache**).
 
 **Lake data arrives about 5 minutes later.** A Cribl Lake Destination stages events in files on the Worker Nodes and writes each file to Lake when it closes, after 300 seconds by default (**Max file open time** on the Destination). So events sent through Stream to a Lake Destination (one the app creates, or an existing `cribl_lake` one you pick) can take about 5 minutes to appear in the Lake dataset, and a little longer to be searchable. New run, the Start confirmation, the dialog and the run's Stream routing card say so. The run's own counts use what `send` reported, so they don't wait for it.
 
-The run page's **Stream routing** card shows the Route, Output Router, Lake Destinations, what you need to commit and deploy, and its cleanup, with **Clean up now** when a cleanup failed or a Route was kept. QuickConnect is never used, because on `in_cribl_http` it would catch every sender's events.
+The run page's **Stream routing** card shows the Route, Output Router, Lake Destinations, what you need to commit and deploy, and its cleanup, with **Clean up now** when a cleanup failed or a Route was kept. After the cleanup it lists what was removed (and whether that is live yet) and what was kept: for each Lake dataset the run created, **Kept: Lake dataset X holds the replayed events** with a link to open it in **Datasets**, where **Delete dataset** removes it after you type its name.
+
+### Cleaning up
+
+The **Cleanup** page gathers what the app may leave behind:
+
+* **Stream items.** Every `search_splitter_*` Route, Output Router and Cribl Lake Destination in each Worker Group: *In use* (a running run needs it, or another Route or Output Router sends to it), *Left over* (nothing needs it: a kept or disabled Route, a failed cleanup, an older version) or *Reusable Route*. Delete a left-over one with the bin icon: the app names it, re-checks nothing sends to it, and changes only Stream's working config, so the page then shows the commit and deploy steps for that group. It never deletes anything an active run uses, or anything not named `search_splitter_*`.
+* **Lake datasets.** The Lake datasets behind Cribl Lake Destinations (they hold the replayed events), datasets runs exported to, and `search_splitter_alerts`. The app never deletes them: **Open in Datasets to delete** takes you to the dataset, where **Delete dataset** asks you to type its name. Cribl refuses while a Lake Destination still writes to it; delete that on Stream items first.
+* **Cache datasets**, **Alert searches** (moved from Health) and **Other** (Cribl HTTP Sources a run turned on, shown only, because other senders may use them).
+
+The old `/datasets` address opens the Cache datasets tab. QuickConnect is never used, because on `in_cribl_http` it would catch every sender's events.
 
 ### Staging results in Cribl Lake
 
@@ -339,11 +350,10 @@ If an admin turns Strict mode on, the browser engine is limited to `policies.yml
 | PATCH | `/m/default_search/search/usage-groups/:id` | Raise a Usage Group's results limit, only after you confirm the group and its members (and Undo) |
 | POST | `/notification-targets/:id/test` | **Send test email**: Cribl sends one email through an Email target now and returns its delivery error |
 | POST | `/system/messages` | **Send test message**: one test message in System Messages (the Cribl bell) |
-| DELETE | `/m/default_search/search/saved/:id` | Delete the app's own alert saved searches (`search_splitter_alert_*` only): 30 minutes after their last alert, or **Delete** on Health |
-| PATCH | `/m/default_search/search/saved/:id/notifications/:notificationId` | Update the app's own alert notification (`search_splitter_alert_<target>_notify`) when its message changed in a newer version of the app |
+| DELETE | `/m/default_search/search/saved/:id` | Delete the app's own alert saved searches (`search_splitter_alert_*` only): 30 minutes after their last alert, or **Delete** on Cleanup > Alert searches |
 | GET, POST | `/notification-targets` | List Cribl notification targets for **Alerts > Notify**; create one when you choose **New target…** and confirm (never edited or deleted) |
-| GET, POST | `/m/default_search/search/saved`, `…/saved/:id` | Create one scheduled saved search per alert target (`search_splitter_alert_<target>`), once; check it exists |
-| POST | `/m/default_search/search/saved/:id/notifications` | Attach that target's notification to its saved search |
+| GET, POST | `/m/default_search/search/saved`, `…/saved/:id` | Create one saved search per alert (`search_splitter_alert_<alert>`), scheduled once for the next minute; list the app's alert searches for the cleanup and the Cleanup page |
+| POST | `/m/default_search/search/saved/:id/notifications` | Attach one notification per target to the alert's saved search |
 | GET, POST | `/m/default_search/search/jobs…` on `cribl_internal_logs` | **Logs** page: a search, as you, over Cribl's internal logs filtered to this app (`stats.appId`, `cid`, the alert channels) |
 | POST | `/ai/q/kql`, `/ai/q/agents/:agentId` | Ask Billy: write KQL from plain English, and chat with the Cribl AI Copilot |
 | GET | `/products/stream/groups` | List Worker Groups for delivery |
@@ -386,7 +396,7 @@ None. The app makes no calls outside Cribl.
 * Each user's own preferences (whether they have seen the Welcome page and want it at every start, which run alerts they dismissed, which diagrams they minimized and at what size) are kept under `prefs/<Cribl user ID>`.
 * Usage Group changes made from the app are kept under `audit/<id>`, with the group before and after, for the change log and Undo.
 * The app never stores search results. With the Lake cache, results go into a temporary Lake dataset in your own environment.
-* Alerts to notification targets create, in your own environment: the Lake dataset `search_splitter_alerts` (one small event per alert, kept 30 days) and one scheduled saved search per target, `search_splitter_alert_<target>`, which runs every 5 minutes. Each alert search searches every 5 minutes while it exists, so the app deletes it 30 minutes after its last alert (it checks every 10 minutes) and creates it again for the next alert. **Health > Alert searches** lists them, with **Delete**. The app updates its own notification when a newer version changes it, and never touches other saved searches. Each queued alert leaves a small KV marker `alertsearch/<saved search>/<time>`.
+* Alerts to notification targets create, in your own environment: the Lake dataset `search_splitter_alerts` (one small event per alert, kept 30 days) and one saved search per alert, `search_splitter_alert_<alert>`, which runs once, at the next minute, and notifies that alert's targets. The app deletes each one 30 minutes after its alert (it checks every 10 minutes), and also deletes the per-target alert searches earlier versions kept (`search_splitter_alert_<target>`, every 5 minutes). **Cleanup > Alert searches** lists them, with **Delete**. A search made by **Send test alert** belongs to you, so the app can't delete it by itself; that tab marks it and you delete it there. The app never touches other saved searches. Each queued alert leaves a small KV marker `alertsearch/<saved search>/<time>`.
 * Deleting a run removes it from the app only.
 
 ## Known Limitations
@@ -395,7 +405,7 @@ None. The app makes no calls outside Cribl.
 * Cribl Search does not always report a result count, for example for send-only queries. Those chunks can't be flagged for the row limit.
 * The Lake cache works on Cribl.Cloud only.
 * Several destinations: delivery counts come from each batch's search statistics, not a recount of the destination. A new engine stays if the run is stopped. Not yet verified on a live org.
-* Alert notifications arrive 5 to 10 minutes after a run finishes, because Cribl sends notifications only from scheduled saved searches. Notification targets need a Cribl license that includes notifications. On a live workspace the alert search ran and Cribl fired the notification (it shows in **Logs** and in System Messages). Email is delivered outside your workspace, so Cribl's logs can't show whether it reached the inbox; **Send test email** shows Cribl's error if sending fails. The Cribl.Cloud managed `system_email` target needs an Enterprise plan.
+* Alert notifications leave Cribl about 1 to 3 minutes after a run finishes, not instantly, because Cribl sends notifications only from scheduled saved searches: each alert's search runs at the first whole minute at least a minute after the run ends, with Cribl's random start delay turned off. These one-time searches haven't been checked on a live workspace yet. Notification targets need a Cribl license that includes notifications. On a live workspace the alert search ran and Cribl fired the notification (it shows in **Logs** and in System Messages). Email is delivered outside your workspace, so Cribl's logs can't show whether it reached the inbox; **Send test email** shows Cribl's error if sending fails. The Cribl.Cloud managed `system_email` target needs an Enterprise plan.
 * Stall detection relies on the job metrics Cribl Search reports while a search runs (`/search/jobs/{id}/metrics`: `totalMetrics.eventsIn`, `bytesIn`, `objectsSearched`, `sendMetrics.eventsOut`), read from Cribl's source code. If Cribl reports none for a job, that job is never called stalled and only the chunk timeout applies. Throughput tuning measures events from finished chunks, so it adjusts once every few chunk durations, not instantly. Neither has been checked on a live workspace yet, and the delivery batches of a Lake cache run aren't covered by stall detection.
 * Exported events are not removed when you stop or delete a run. The `sc_run` and `sc_try` tag fields stay in the target dataset.
 * Auto-split is off for exports, as for Direct to Stream, because a truncated chunk has already written its events.
@@ -466,6 +476,7 @@ Cribl Search's Datasets page never deletes Lake datasets and labels them "system
 The app adds the run's Stream Route before any chunk sends, but never commits or deploys it. The **Stream routing** card on the run page (and the Runs list) shows why it is waiting:
 
 * **On hold: commit and deploy.** Commit the listed files in Stream and deploy the group.
+* **Cleanup: commit and deploy.** The run finished and removed what it added, but Stream still runs the old version. Follow the steps on the run page; the app marks it live by itself (or choose **Check again** after a day).
 * **On hold: deploy.** The files are committed, but the group doesn't run that version yet. Deploy it in Stream.
 * **Trying again.** Stream answered with a temporary error, and the card shows it.
 
@@ -481,7 +492,7 @@ Another run is adding or removing its Route in the same Worker Group. Only one r
 Open **Logs** with **Warnings and errors only** off: a line "Cribl sent the alert notification …" means the app's side worked and the email left Cribl. Then:
 * In **Alerts > Notify**, choose **Send test email** for the target. If Cribl can't send, its error shows there. For `system_email` Cribl also answers OK when its managed email is turned off or not ready, so an OK doesn't prove it was sent; if nothing arrives, open a Cribl Support case with your organization ID, the address and the time.
 * **Send test alert** checks the whole path; **Logs** then shows "Cribl sent the test alert notification …".
-* An alert is sent 5 to 10 minutes after the run ends: each alert search looks at alerts from 10 to 5 minutes before it runs.
+* An alert leaves Cribl about 1 to 3 minutes after the run ends, from its own saved search `search_splitter_alert_<alert>` (Cleanup > Alert searches lists it until the app deletes it, about 30 minutes later). Email delivery can add more.
 * For `system_email` (Cribl.Cloud), mail comes from `do-not-reply@…criblcloud.email`. Check spam and ask your mail admin to allow that domain. It needs an Enterprise plan, and Cribl can turn it off for a workspace; that shows in Cribl's Notifications Service logs.
 * Every alert also goes to System Messages (the bell in Cribl), and you can pick System Messages as its own target.
 * The link in alerts from older builds opened "Pack … not found". Alerts now point to the app's Runs and Logs pages, and the app updates its existing alert notifications by itself on the next alert.
@@ -532,7 +543,7 @@ shared/       TypeScript shared by the UI, the backend and the tests
   driver.ts     One engine pass over a run
   datasets.ts   Delete rules and Lake name conflicts
 src/          React UI built with the Capra design system
-  pages/        Runs, New run, Run detail, Schedules, Datasets, Search jobs, Cache datasets, Settings, Help
+  pages/        Runs, New run, Run detail, Schedules, Datasets, Search jobs, Cleanup, Settings, Help
   components/   Job viewer, timeline, Tour, HelpTip and other shared pieces; flow/ has the animated diagrams
   lib/          API clients, app state, background searches, Cribl links
 tests/        Vitest suites, an in-memory Cribl (fakeCribl.ts), real Cribl responses (fixtures/), live tests (live/)
@@ -590,7 +601,7 @@ npm run package    # build and pack build/search-splitter-<version>.tgz (bumps t
 |---|---|
 | App Name | Search Splitter |
 | App ID | search-splitter |
-| Version | 1.3.8 |
+| Version | 1.3.9 |
 | Author | David Maislin & Kevin Morris |
 | Support Model | community-built |
 | Support Label | Community Built |

@@ -103,5 +103,5 @@ export function usePolled<T>(load: () => Promise<T>, ms: number, key: unknown[] 
   return { data, error, loading, refresh, setData };
 }
 
-export const useRuns = () => usePolled<RunSummary[]>(() => store.summaries(), 5000);
+export const useRuns = (ms = 5000) => usePolled<RunSummary[]>(() => store.summaries(), ms);
 export const useRun = (id: string) => usePolled<Run | undefined>(() => store.getRun(id), 2500, [id]);

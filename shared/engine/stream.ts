@@ -16,7 +16,66 @@ export function routingPending(run: Run): StreamSetup[] {
 }
 
 export function routingCleanupDue(run: Run, now: number): boolean {
-  return (run.streamSetup ?? []).some((s) => (s.cleanup === 'pending' || s.cleanup === 'running') && (s.retryAt ?? 0) <= now);
+  return (run.streamSetup ?? []).some((s) => ((s.cleanup === 'pending' || s.cleanup === 'running') && (s.retryAt ?? 0) <= now) || cleanupWatchDue(s, now));
+}
+
+/** How long the app checks for the commit and deploy that make a cleanup live. */
+export const CLEANUP_WATCH_MS = 24 * 3600_000;
+
+/** The app is checking for this setup's cleanup to go live (until checkCleanupLive stops the watch). */
+export function cleanupWatching(s: StreamSetup): boolean {
+  return !!s.cleanupUncommitted && s.cleanup === 'completed' && s.cleanupWatchUntil !== undefined;
+}
+
+function cleanupWatchDue(s: StreamSetup, now: number): boolean {
+  return cleanupWatching(s) && ((s.cleanupCheckAt ?? 0) <= now || (s.cleanupWatchUntil ?? 0) <= now);
+}
+
+/** Start (or restart, for Check again) checking for the cleanup's commit and deploy. */
+export function watchCleanup(s: StreamSetup, now: number, checkNow = false): void {
+  s.cleanupWatchUntil = now + CLEANUP_WATCH_MS;
+  s.cleanupCheckAt = checkNow ? now : now + AWAIT_POLL_MS;
+}
+
+/**
+ * A cleanup waiting for someone in Stream: live once none of its files are uncommitted and the
+ * group runs a newer version than cleanupBaseVersion (or, with no base known, once committed).
+ * Checks every AWAIT_POLL_MS for CLEANUP_WATCH_MS, then stops; the run page shows the steps either way.
+ */
+export async function checkCleanupLive(run: Run, deps: EngineDeps): Promise<void> {
+  for (const s of run.streamSetup ?? []) {
+    const now = deps.now();
+    if (!cleanupWatchDue(s, now)) continue;
+    if (s.cleanupWatchUntil! <= now) {
+      delete s.cleanupWatchUntil;
+      delete s.cleanupCheckAt;
+      log(run, now, 'info', `Stopped checking Worker Group ${s.group} for the cleanup's commit and deploy after a day. Commit and deploy it in Stream, then choose Check again on the run page.`);
+      continue;
+    }
+    s.cleanupCheckAt = now + AWAIT_POLL_MS;
+    const files = s.commitFiles ?? configFiles(s.group, { router: !!s.routerId || !!s.removedOutputs?.length });
+    let pending: string[];
+    let live: string | undefined;
+    try {
+      pending = pendingConflicts(await deps.api.versionStatus(s.group), files);
+      live = await deps.api.groupConfigVersion(s.group).catch(() => undefined);
+    } catch (e) {
+      if (isTransient(e)) continue;
+      throw e;
+    }
+    if (pending.length) continue;
+    if (s.cleanupBaseVersion && (!live || sameVersion(live, s.cleanupBaseVersion))) continue;
+    delete s.cleanupUncommitted;
+    delete s.commitFiles;
+    delete s.cleanupWatchUntil;
+    delete s.cleanupCheckAt;
+    s.cleanupLiveAt = now;
+    const gone = [s.written ? `Route ${s.routeId} is disabled` : `Route ${s.routeId}`, ...(s.written ? [] : [...(s.routerId ? [`Output Router ${s.routerId}`] : []), ...(s.removedOutputs ?? []).map((id) => `Cribl Lake Destination ${id}`)])];
+    const list = s.written ? gone[0] : `${gone.join(', ')} ${gone.length === 1 ? 'is' : 'are'} gone`;
+    log(run, now, 'info', s.cleanupBaseVersion
+      ? `Cleanup is live in Stream: ${list} in Worker Group ${s.group} (version ${live!.slice(0, 7)}).`
+      : `Cleanup is committed in Worker Group ${s.group}. The app can't read which version the group runs; make sure ${s.group} is deployed.`);
+  }
 }
 
 /** A transient error: wait and try again for up to CREATE_RETRY_MS. False when it's time to give up. */
@@ -137,7 +196,7 @@ export async function setupStreamRouting(run: Run, deps: EngineDeps): Promise<bo
             const out = buildLakeOutput(l.datasetId);
             await deps.api.putStreamOutput(s.group, out);
             (s.createdOutputs ??= []).push(String(out.id));
-            log(run, deps.now(), 'info', `Added Cribl Lake Destination ${out.id} in Worker Group ${s.group}, writing to Lake dataset ${l.datasetId}. It stays after the run.`);
+            log(run, deps.now(), 'info', `Added Cribl Lake Destination ${out.id} in Worker Group ${s.group}, writing to Lake dataset ${l.datasetId}. Cleanup removes it after the run unless something else sends to it; the Lake dataset stays (Cleanup page).`);
           }
           if (s.routerId) await deps.api.putStreamOutput(s.group, buildRouter(s));
           const route = buildRoute(s, run.config.name);
@@ -261,7 +320,7 @@ async function lockGroup(run: Run, s: StreamSetup, deps: EngineDeps, now: number
  * is missing. `landed` says whether a table already holds the change, which also makes a repeated
  * step a no-op.
  */
-export async function changeRoutingTable(deps: EngineDeps, group: string, change: (t: RoutesTable) => RoutesTable, landed: (t: RoutesTable) => boolean): Promise<void> {
+export async function changeRoutingTable(deps: Pick<EngineDeps, 'api'>, group: string, change: (t: RoutesTable) => RoutesTable, landed: (t: RoutesTable) => boolean): Promise<void> {
   for (let attempt = 1; ; attempt++) {
     const before = await deps.api.routesTable(group);
     if (landed(before)) return;
@@ -338,6 +397,9 @@ export async function cleanupStreamRouting(run: Run, deps: EngineDeps): Promise<
         const what = `Route ${s.routeId}${removed.length ? `, ${removed.join(', ')}` : s.routerId && mode !== 'remove' ? ` (Output Router ${s.routerId} kept, unused)` : ''} in Worker Group ${s.group}`;
         s.cleanupUncommitted = true;
         s.commitFiles = files;
+        s.cleanupBaseVersion = await deps.api.groupConfigVersion(s.group).catch(() => undefined);
+        delete s.cleanupLiveAt;
+        watchCleanup(s, deps.now());
         log(run, deps.now(), 'warn', `${verb} ${what}. To finish, commit ${shortFiles(files)} in Worker Group ${s.group} in Stream and deploy it; until then the group keeps running the old version.${keptLake.length ? ` Kept ${keptLake.join(', ')}: another Route or Output Router still sends to ${keptLake.length === 1 ? 'it' : 'them'}.` : ''}${s.createdDatasets?.length && mode === 'remove' ? ` The Lake ${s.createdDatasets.length === 1 ? 'dataset' : 'datasets'} ${s.createdDatasets.join(', ')} and ${s.createdDatasets.length === 1 ? 'its' : 'their'} events stay in Lake.` : ''}${s.enabledSource ? ` The Cribl HTTP Source ${CRIBL_HTTP_ID} stays on.` : ''}`);
         s.cleanup = 'completed';
         s.written = mode === 'disable';
@@ -360,7 +422,7 @@ export async function cleanupStreamRouting(run: Run, deps: EngineDeps): Promise<
 }
 
 /** Whether a Route (other than one being removed) or another Output Router still sends to a Destination. */
-function outputUsed(id: string, table: RoutesTable, outputs: Record<string, unknown>[], ownRouter?: string): boolean {
+export function outputUsed(id: string, table: RoutesTable, outputs: Record<string, unknown>[], ownRouter?: string): boolean {
   if ((table.routes ?? []).some((r) => r.output === id)) return true;
   return outputs.some((o) => o.id !== ownRouter && o.id !== id && JSON.stringify(o.rules ?? o.conf ?? '').includes(`"${id}"`));
 }
@@ -380,6 +442,10 @@ export function reactivateRouting(run: Run): void {
     delete s.baseVersion;
     delete s.othersUndeployed;
     delete s.cleanupUncommitted;
+    delete s.cleanupBaseVersion;
+    delete s.cleanupWatchUntil;
+    delete s.cleanupCheckAt;
+    delete s.cleanupLiveAt;
     delete s.removedOutputs;
     delete s.commitFiles;
     if (s.shared) delete s.written;

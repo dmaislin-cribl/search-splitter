@@ -69,7 +69,7 @@ const FILTERS: { id: Filter; label: string; test: (s: RunSummary) => boolean }[]
   { id: 'all', label: 'All runs', test: () => true },
   { id: 'active', label: 'Running', test: (s) => s.status === 'running' },
   { id: 'paused', label: 'Paused', test: (s) => s.status === 'paused' },
-  { id: 'attention', label: 'Needs attention', test: (s) => s.status === 'completed_with_errors' || s.status === 'failed' || (s.status === 'running' && (s.failed > 0 || !!s.streamHold?.length)) },
+  { id: 'attention', label: 'Needs attention', test: (s) => s.status === 'completed_with_errors' || s.status === 'failed' || (s.status === 'running' && (s.failed > 0 || !!s.streamHold?.length)) || !!s.streamCleanup?.length },
   { id: 'ready', label: 'Ready to send', test: (s) => s.status === 'waiting_to_send' },
   { id: 'done', label: 'Completed', test: (s) => s.status === 'completed' || s.status === 'canceled' },
 ];
@@ -139,7 +139,7 @@ export default function RunsPage() {
         done: s.done,
         total: s.total,
         failed: s.failed,
-        hold: s.streamHold?.length ? (s.streamHold.some((h) => h.awaiting === 'commit') ? 'On hold: commit and deploy in Stream' : 'On hold: deploy in Stream') : undefined,
+        hold: s.streamHold?.length ? (s.streamHold.some((h) => h.awaiting === 'commit') ? 'On hold: commit and deploy in Stream' : 'On hold: deploy in Stream') : s.streamCleanup?.length ? 'Cleanup: commit and deploy in Stream' : undefined,
       }));
   }, [all, filter, text]);
 

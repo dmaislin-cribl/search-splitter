@@ -6,14 +6,14 @@
 //                                      starts (run chunks, delivery, count checks, the alert saved
 //                                      searches); stats.id is the job id, stats.status the outcome
 //   app-backend.log                    cid == "app:search-splitter" (the app's server-side engine)
-//   notifications.log                  channel == "search_splitter_alert_<key>_notify": Cribl fired
+//   notifications.log                  channel == "search_splitter_alert_<alert>__<key>_notify": Cribl fired
 //                                      the alert notification (the message, with the alert rows)
 //   service/notifications/cribl.log    lines that mention search_splitter_alert_ (setting up the
 //                                      notification, and any send errors)
 // Email delivery itself happens outside the workspace, so it is not in these logs; Send test email
 // (POST /notification-targets/<id>/test) reports delivery errors.
 
-import { isTestAlertId } from './notify.js';
+import { isTestAlertId, targetOfChannel } from './notify.js';
 import { kqlString } from './query.js';
 import type { LogEntry, Run } from './types.js';
 
@@ -100,7 +100,7 @@ export function parseLogRow(r: Record<string, unknown>): AppLogRow {
     return { at, area, level, message: `${what}${facts ? ` (${facts})` : ''}${reason ? `: ${reason}` : ''}`, jobId: str(r.job) || undefined, runId: isTestAlertId(rid) ? undefined : rid, detail: q || undefined };
   }
   if (area === 'notification' && str(r.channel).startsWith('search_splitter_alert_') && !raw) {
-    const target = str(r.channel).replace(/^search_splitter_alert_/, '').replace(/_notify$/, '');
+    const target = targetOfChannel(str(r.channel));
     const id = runIdIn(message);
     // Send test alert: a pretend run, so there is no run page to link to.
     if (isTestAlertId(id)) return { at, area, level, message: `Cribl sent the test alert notification ${target}`, detail: message };

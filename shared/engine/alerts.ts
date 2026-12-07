@@ -1,7 +1,7 @@
 // Run-end notifications: saved search plus notification per target.
 import { ApiError } from '../api.js';
 import type { CriblApi } from '../api.js';
-import { ALERTS_DATASET, ALERTS_LAKE, ALERTS_RETENTION_DAYS, ALERT_DELAY_TEXT, type AlertSubject, type NotifyTarget, alertNotification, alertNotificationId, alertSavedSearch, alertSavedSearchId, describeTarget, notificationOutdated, notifyEventQuery, testAlertMessage, testAlertRun } from '../notify.js';
+import { ALERTS_DATASET, ALERTS_LAKE, ALERTS_RETENTION_DAYS, ALERT_DELAY_TEXT, type AlertSubject, type NotifyTarget, alertFireAt, alertId, alertNotification, alertSavedSearch, alertSavedSearchId, describeTarget, notifyEventQuery, testAlertMessage, testAlertRun } from '../notify.js';
 import { alertQuery } from '../query.js';
 import type { Run } from '../types.js';
 import { type EngineDeps, errMessage, log } from './core.js';
@@ -36,69 +36,59 @@ export async function raiseAlert(run: Run, deps: EngineDeps): Promise<void> {
   }
 }
 
-/** What alerts need from Cribl: the saved searches and the alert event. */
-type AlertApi = Pick<CriblApi, 'createDataset' | 'getSavedSearch' | 'createSavedSearch' | 'createSavedSearchNotification' | 'updateSavedSearchNotification' | 'createJob'>;
-
-/** Makes sure the target's scheduled saved search and its notification exist (created by the app,
- * never deleted). A notification an older version made is updated in place (PATCH) when its message,
- * subject, body or target differ from the current one. Safe to call again. */
-async function ensureAlertSearch(t: NotifyTarget, api: AlertApi): Promise<'created' | 'updated' | undefined> {
-  const id = alertSavedSearchId(t);
-  const existing = await api.getSavedSearch(id);
-  if (!existing) await api.createSavedSearch(alertSavedSearch(t));
-  const items = existing?.schedule?.notifications?.items ?? [];
-  const mine = items.find((n) => n.id === alertNotificationId(t));
-  if (!mine) {
-    await api.createSavedSearchNotification(id, alertNotification(t));
-    return 'created';
-  }
-  if (notificationOutdated(mine, t)) {
-    await api.updateSavedSearchNotification(id, alertNotificationId(t), alertNotification(t));
-    return 'updated';
-  }
-  return undefined;
-}
+/** What alerts need from Cribl: the alert event, its saved search and one notification per target. */
+type AlertApi = Pick<CriblApi, 'createDataset' | 'createSavedSearch' | 'createSavedSearchNotification' | 'createJob'>;
 
 export interface QueueResult {
-  /** Targets whose saved search is ready and whose alert event was written. */
+  /** Targets whose notification is set up on the alert's saved search. */
   ready: NotifyTarget[];
   /** One line per target or step that failed. */
   problems: string[];
-  /** Notifications updated in place to the current message. */
-  updated: string[];
+  /** The alert's saved search, and when Cribl runs it (ms). */
+  savedId?: string;
+  fireAt?: number;
 }
 
-/** Sets up each target's saved search, then writes one alert event addressed to the ready ones. */
+/**
+ * Writes the alert event, then creates its saved search (run once, at alertFireAt) with one
+ * notification per target. The search reads only this alert_id, so each target is notified once.
+ * Safe to repeat: an existing search or notification (409) counts as done.
+ */
 export async function queueAlert(api: AlertApi, run: AlertSubject, targets: NotifyTarget[], nowMs: number, override?: { status?: string; message?: string }, mark?: (savedIds: string[], at: number) => Promise<void>): Promise<QueueResult> {
+  const alert = alertId(run.id, nowMs);
+  const savedId = alertSavedSearchId(alert);
+  const fireAt = alertFireAt(nowMs);
+  const fail = (why: string): QueueResult => ({ ready: [], problems: [why], savedId, fireAt });
+  // Mark first, so the idle cleanup (shared/alertCleanup.ts) never deletes a search an alert is about to use.
+  await mark?.([savedId], nowMs).catch(() => undefined);
+  await api.createDataset(ALERTS_LAKE, ALERTS_DATASET, ALERTS_RETENTION_DAYS, 'Search Splitter run alerts, read by the search_splitter_alert_* saved searches.');
+  const nowSec = Math.floor(nowMs / 1000);
+  try {
+    await api.createJob(notifyEventQuery(run, alert, nowSec, override), nowSec - 60, nowSec);
+  } catch (e) {
+    return fail(`writing the alert event: ${errMessage(e)}`);
+  }
+  try {
+    await api.createSavedSearch(alertSavedSearch(alert, run.config.name, nowMs));
+  } catch (e) {
+    return fail(`creating the alert search ${savedId}: ${errMessage(e)}${notifyHint(e)}`);
+  }
   const ready: NotifyTarget[] = [];
   const problems: string[] = [];
-  const updated: string[] = [];
-  // Mark first, so the idle cleanup (shared/alertCleanup.ts) never deletes a search an alert is about to use.
-  await mark?.(targets.map(alertSavedSearchId), nowMs).catch(() => undefined);
-  await api.createDataset(ALERTS_LAKE, ALERTS_DATASET, ALERTS_RETENTION_DAYS, 'Search Splitter run alerts, read by the search_splitter_alert_* saved searches.');
   for (const t of targets) {
     try {
-      if ((await ensureAlertSearch(t, api)) === 'updated') updated.push(alertNotificationId(t));
+      await api.createSavedSearchNotification(savedId, alertNotification(t, alert));
       ready.push(t);
     } catch (e) {
       problems.push(`${describeTarget(t)}: ${errMessage(e)}${notifyHint(e)}`);
     }
   }
-  if (ready.length) {
-    try {
-      const nowSec = Math.floor(nowMs / 1000);
-      await api.createJob(notifyEventQuery(run, ready, nowSec, override), nowSec - 60, nowSec);
-    } catch (e) {
-      problems.push(`writing the alert event: ${errMessage(e)}`);
-      ready.length = 0;
-    }
-  }
-  return { ready, problems, updated };
+  return { ready, problems, savedId, fireAt };
 }
 
 /**
  * Send test alert: the same path a run's alert takes (alert event, saved search, notification), for
- * the targets picked, without a run. Cribl notifies them within about 10 minutes, and Logs shows it.
+ * the targets picked, without a run. Cribl notifies them within a few minutes, and Logs shows it.
  */
 export async function sendTestAlert(api: AlertApi, targets: NotifyTarget[], nowMs: number, mark?: (savedIds: string[], at: number) => Promise<void>): Promise<QueueResult & { runId: string }> {
   const run = testAlertRun(nowMs);
@@ -117,10 +107,9 @@ async function notifyTargets(run: Run, targets: NotifyTarget[], deps: EngineDeps
     log(run, now, 'warn', `Could not create the alerts dataset ${ALERTS_DATASET}: ${errMessage(e)}${notifyHint(e)}. The alert is still shown on the Runs page.`);
     return;
   }
-  const { ready, problems, updated } = r;
-  for (const id of updated) log(run, now, 'info', `Updated the alert notification ${id} to the current message.`);
+  const { ready, problems } = r;
   run.alerted = { at: now, notified: ready.map((t) => t.id), ...(problems.length ? { error: problems.join('; ') } : {}) };
-  if (ready.length) log(run, now, 'info', `Alert queued for ${ready.map(describeTarget).join(', ')}. Cribl notifies ${ready.length === 1 ? 'it' : 'them'} ${ALERT_DELAY_TEXT}, from the saved ${ready.length === 1 ? 'search' : 'searches'} ${ready.map(alertSavedSearchId).join(', ')}.`);
+  if (ready.length) log(run, now, 'info', `Alert queued for ${ready.map(describeTarget).join(', ')}. Cribl runs the alert search ${r.savedId} at ${new Date(r.fireAt!).toISOString().slice(11, 16)} UTC and notifies ${ready.length === 1 ? 'it' : 'them'} then (${ALERT_DELAY_TEXT}).`);
   if (problems.length) log(run, now, 'warn', `Could not alert ${problems.join('; ')}. The alert is still shown on the Runs page.`);
 }
 

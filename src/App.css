@@ -380,6 +380,8 @@ button.flow-steps-btn:focus-visible { outline: 2px solid token('color.border.foc
 /* Stream routing (StreamTargetPanel, StreamRoutingCard) */
 .route-filter { flex: 1; padding: token('spacing.sm') token('spacing.md'); }
 .routing-list { display: grid; grid-template-columns: auto 1fr; column-gap: token('spacing.lg'); row-gap: token('spacing.xs'); }
+.stream-steps { margin: 0; padding-inline-start: token('spacing.xl'); display: flex; flex-direction: column; gap: token('spacing.xs'); }
 
 /* Logs page: a log line's detail (query or notification text). */
 .log-detail { white-space: pre-wrap; word-break: break-word; max-block-size: 50vh; overflow: auto; margin: 0; padding: token('spacing.sm'); background: token('color.background.neutral.subtle'); border-radius: token('radius.md'); }
+.banner-wrap { padding: token('spacing.md') token('spacing.lg') 0; }

@@ -217,7 +217,7 @@ const SPEC_SCHEMA: Json = {
     lateRecountMinutes: { type: 'integer', minimum: 0, maximum: 10080, description: 'Minutes after the run finishes to count each chunk again and report chunks that gained events (late data). Reports only; nothing is resent. 0 = off.' },
     alertTargets: {
       type: 'array',
-      description: 'Cribl notification targets to alert (Webhook, Slack, PagerDuty, SNS, Email), from list_notification_targets. Email targets need to (comma-separated recipients). Delivered within about 10 minutes through a scheduled saved search per target. Omit for in-app only.',
+      description: 'Cribl notification targets to alert (Webhook, Slack, PagerDuty, SNS, Email), from list_notification_targets. Email targets need to (comma-separated recipients). Cribl sends it about 1 to 3 minutes after the run finishes, from a one-time saved search the app creates for each alert. Omit for in-app only.',
       items: { type: 'object', properties: { id: { type: 'string' }, type: { type: 'string' }, to: { type: 'string' } }, required: ['id'] },
     },
     timeZone: { type: 'string', enum: ['local', 'utc'] },

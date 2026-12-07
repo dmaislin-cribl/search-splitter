@@ -167,11 +167,45 @@ describe('stream routing: engine', () => {
     expect(t.g.routes.routes.map((x) => x.id)).toEqual(['r_fw', 'default']);
     expect(t.g.outputs.has('search_splitter_r1_send')).toBe(false);
     expect(t.g.commits).toHaveLength(1);
-    expect(needsEngine(done)).toBe(false);
+    // It keeps checking for the commit and deploy that make the cleanup live.
+    expect(needsEngine(done)).toBe(true);
+    expect(done.streamSetup![0].cleanupBaseVersion).toBeTruthy();
+    t.advance(30_000);
+    expect((await t.drive())!.streamSetup![0].cleanupUncommitted).toBe(true);
     // The app never called Stream's commit or deploy endpoints.
     expect(t.cribl.calls.some((c) => /\/version\/commit|\/deploy\b/.test(c))).toBe(false);
     t.user();
     expect(t.g.commits).toHaveLength(2);
+    t.advance(30_000);
+    const live = (await t.drive())!;
+    expect(live.streamSetup![0]).toMatchObject({ cleanup: 'completed', cleanupLiveAt: expect.any(Number) });
+    expect(live.streamSetup![0].cleanupUncommitted).toBeUndefined();
+    expect(live.log.at(-1)!.message).toMatch(/^Cleanup is live in Stream: Route search_splitter_r1_send, Output Router search_splitter_r1_send are gone in Worker Group default \(version \w{7}\)\.$/);
+    expect(needsEngine(live)).toBe(false);
+  });
+
+  it('cleanup not committed: checks for a day, then stops; Check again picks it up', async () => {
+    const t = setup(direct(routing()));
+    await t.store.saveRun(t.run);
+    const done = await t.until((x) => x.status !== 'running');
+    expect(done.streamSetup![0].cleanupUncommitted).toBe(true);
+    expect(needsEngine(done)).toBe(true);
+    t.advance(24 * 3600_000);
+    const stopped = (await t.drive())!;
+    expect(stopped.log.at(-1)!.message).toMatch(/^Stopped checking Worker Group default .* Check again/);
+    expect(stopped.streamSetup![0].cleanupUncommitted).toBe(true);
+    expect(needsEngine(stopped)).toBe(false);
+    const callsBefore = t.cribl.calls.length;
+    t.advance(60_000);
+    await t.drive();
+    expect(t.cribl.calls.slice(callsBefore).filter((c) => c.includes('/version/status'))).toEqual([]); // no more polling
+    t.user();
+    const again = await applyCommand(stopped, { id: 'c', runId: 'r1', type: 'checkCleanup', at: 1 }, { api: t.api, now: t.now, engine: 'backend' });
+    expect(needsEngine(again)).toBe(true);
+    await t.store.saveRun(again);
+    const live = (await t.drive())!;
+    expect(live.streamSetup![0].cleanupUncommitted).toBeUndefined();
+    expect(live.streamSetup![0].cleanupLiveAt).toBe(t.now());
   });
 
   it('the app has no permission to commit or deploy', async () => {

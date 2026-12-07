@@ -5,7 +5,7 @@ import type { Command, Run } from '../types.js';
 import { TERMINAL, rememberCancel } from './chunks.js';
 import { type EngineDeps, clone, isChunkTerminal, log, resetChunk } from './core.js';
 import { failBatch } from './delivery.js';
-import { reactivateRouting, routingRetryDone } from './stream.js';
+import { reactivateRouting, routingRetryDone, watchCleanup } from './stream.js';
 import { refreshCounts } from './refresh.js';
 
 /** A retried run counts again from scratch, including its late recount. */
@@ -196,6 +196,18 @@ export async function applyCommand(input: Run, cmd: Command, deps: EngineDeps): 
         }
       }
       if (n) log(run, now, 'info', `Stream Route cleanup requested by ${cmd.by ?? 'user'}.`);
+      break;
+    }
+    case 'checkCleanup': {
+      // Check again: look for the commit and deploy that make a cleanup live (after the 24 h watch).
+      if (!TERMINAL.has(run.status)) break;
+      let n = 0;
+      for (const x of run.streamSetup ?? []) {
+        if (!x.cleanupUncommitted || x.cleanup !== 'completed') continue;
+        watchCleanup(x, now, true);
+        n++;
+      }
+      if (n) log(run, now, 'info', `Check for the Stream cleanup's commit and deploy requested by ${cmd.by ?? 'user'}.`);
       break;
     }
     case 'refreshCounts': {

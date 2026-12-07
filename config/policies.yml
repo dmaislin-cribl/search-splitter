@@ -36,11 +36,11 @@ policies:
 
 
   # Run alerts through Cribl notification targets (shared/notify.ts). List the targets for the Alerts
-  # picker; the engine creates one scheduled saved search per chosen target
-  # (search_splitter_alert_<target>) and its notification the first time a run alerts to that target.
+  # picker; for each alert the engine creates one saved search (search_splitter_alert_<alert>),
+  # scheduled once for the next minute, with one notification per chosen target.
   # It never edits or deletes saved searches it didn't create. DELETE: it deletes its own alert
-  # searches 30 minutes after their last alert (they search every 5 minutes; an alert creates them
-  # again), or when you choose Delete on the Health page. The code refuses any other id.
+  # searches 30 minutes after their alert (and leftover per-target ones from 1.3.5–1.3.8), or when
+  # you choose Delete on Cleanup > Alert searches. The code refuses any other id.
   # POST creates a new target, only when a user fills in New target… and confirms. The app never
   # edits or deletes targets. Runs can also notify Cribl's built-in System Messages target
   # (system_notifications) and, on Cribl.Cloud Enterprise, the managed system_email target.
@@ -56,13 +56,6 @@ policies:
     actions: ['POST']
   - object: '/m/default_search/search/saved/*/notifications'
     actions: ['POST']
-  # PATCH updates only the app's own alert notifications (search_splitter_alert_*_notify) when an
-  # older version made them with a different message (1.3.5 dropped Cribl's results link, which
-  # opens "Pack … not found" for app-owned saved searches).
-  - object: '/m/default_search/search/saved/:id/notifications/:notificationId'
-    actions: ['PATCH']
-  - object: '/m/default_search/search/saved/*/notifications/*'
-    actions: ['PATCH']
   # Test email: Cribl's Test Target (POST /notification-targets/<id>/test) sends its standard test
   # message to the addresses you type, only when you press Send test email.
   - object: '/notification-targets/*/test'
@@ -90,7 +83,10 @@ policies:
   # The app never commits or deploys (no version/commit or deploy grants). After setup the run is on
   # hold until someone commits and deploys the group in Stream; it reads version/status and the
   # deployed version (configVersion) to see when that happened. Cleanup's changes, too, wait for
-  # someone to commit and deploy.
+  # someone to commit and deploy; the app reads version/status and configVersion again to mark the
+  # cleanup live. The Cleanup page reads routes and outputs in every group and, only after you
+  # confirm, deletes one left-over search_splitter_* Route (routes PATCH) or output (outputs DELETE)
+  # nothing else sends to. No new grants.
   # A reusable Route (search_splitter_shared_<hash>, one per group and Destination set) is added the same
   # way, once, and is never removed or changed by cleanup; later runs only read it.
   - object: '/m/*/system/inputs/*'
@@ -123,7 +119,7 @@ policies:
     actions: ['GET']
 
   # Lake cache (optional; Cribl.Cloud). One temporary dataset per run, named SearchChunker2_Cache_<runId>.
-  # Cache datasets also lists and, when you confirm, deletes the older Search Chunker app's
+  # Cleanup > Cache datasets also lists and, when you confirm, deletes the older Search Chunker app's
   # SearchChunker_RunCache_<runId> caches (same grants).
   # The app only creates datasets with the first prefix and deletes only those two, but path grants cannot express a
   # prefix, so DELETE is granted on the datasets collection. `export to lake` needs GET + PATCH.

@@ -11,7 +11,7 @@ import { checkCounts } from './counts.js';
 import { deliverAll, requestDestinationEngines, sendAndCleanup } from './delivery.js';
 import { createExportDataset, verifyExport } from './exports.js';
 import { lateRecountDue, runLateRecount, scheduleLateRecount } from './late.js';
-import { cleanupStreamRouting, routingCleanupDue, routingPending, setupStreamRouting } from './stream.js';
+import { checkCleanupLive, cleanupStreamRouting, routingCleanupDue, routingPending, setupStreamRouting } from './stream.js';
 
 export interface StepResult {
   run: Run;
@@ -83,7 +83,10 @@ export async function stepRun(input: Run, deps: EngineDeps): Promise<StepResult>
       if (run.config.lake?.destinations?.length) await deliverAll(run, deps);
       else await sendAndCleanup(run, deps);
     }
-    if (TERMINAL.has(run.status) && routingCleanupDue(run, deps.now())) await cleanupStreamRouting(run, deps);
+    if (TERMINAL.has(run.status) && routingCleanupDue(run, deps.now())) {
+      await cleanupStreamRouting(run, deps);
+      await checkCleanupLive(run, deps);
+    }
     if (TERMINAL.has(run.status) && run.config.alert && !run.alerted) await raiseAlert(run, deps);
     if (TERMINAL.has(run.status) && lateRecountDue(run, deps.now())) await runLateRecount(run, deps);
   } catch (e) {
@@ -96,7 +99,10 @@ export async function stepRun(input: Run, deps: EngineDeps): Promise<StepResult>
 }
 
 async function finishAfterAlert(run: Run, before: string, now: number, deps: EngineDeps): Promise<StepResult> {
-  if (TERMINAL.has(run.status) && routingCleanupDue(run, deps.now())) await cleanupStreamRouting(run, deps).catch(() => undefined);
+  if (TERMINAL.has(run.status) && routingCleanupDue(run, deps.now())) {
+    await cleanupStreamRouting(run, deps).catch(() => undefined);
+    await checkCleanupLive(run, deps).catch(() => undefined);
+  }
   if (TERMINAL.has(run.status) && run.config.alert && !run.alerted) await raiseAlert(run, deps).catch(() => undefined);
   return finish(run, before, now, deps);
 }

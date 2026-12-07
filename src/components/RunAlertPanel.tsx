@@ -95,7 +95,7 @@ export default function RunAlertPanel({ when, setWhen, notify, setNotify, legacy
 
   return (
     <div className="panel stack-md">
-      <HelpHeading help={`When the run finishes, the Runs page shows a banner until someone dismisses it. You can also notify Cribl's System Messages (the notification bell) and the notification targets set up in Cribl (Webhook, Slack, PagerDuty, Amazon SNS, Email, including Cribl.Cloud's system_email), the same ones Cribl Search alerts use. Email targets have Send test email. Logs shows each alert's saved search and when Cribl sent the notification. Cribl only sends notifications from scheduled saved searches, so the app writes one alert event to the Lake dataset search_splitter_alerts and keeps one saved search per target, search_splitter_alert_<target>, that runs every 5 minutes and notifies the target when it finds an alert. Notifications arrive ${ALERT_DELAY_TEXT}.`}>
+      <HelpHeading help={`When the run finishes, the Runs page shows a banner until someone dismisses it. You can also notify Cribl's System Messages (the notification bell) and the notification targets set up in Cribl (Webhook, Slack, PagerDuty, Amazon SNS, Email, including Cribl.Cloud's system_email), the same ones Cribl Search alerts use. Email targets have Send test email. Logs shows each alert's saved search and when Cribl sent the notification. Cribl only sends notifications from scheduled saved searches, so for each alert the app writes one event to the Lake dataset search_splitter_alerts and creates a saved search for it, search_splitter_alert_<alert>, that runs once at the next minute and notifies every chosen target. Notifications arrive ${ALERT_DELAY_TEXT} after the run finishes, for successes, failures and errors alike, plus the target's own delivery time. The app deletes each alert search about 30 minutes later.`}>
         Alerts
       </HelpHeading>
       <RadioGroup name="alert-when" aria-label="Alert when" layout="horizontal" value={when} onChange={(e) => setWhen(e.target.value as AlertWhen)}>
@@ -121,7 +121,7 @@ export default function RunAlertPanel({ when, setWhen, notify, setNotify, legacy
             />
             <Text variant="body-sm-normal" color="subtle">
               {notify.length
-                ? `Cribl notifies ${notify.length === 1 ? 'this target' : 'these targets'} ${ALERT_DELAY_TEXT} after the run finishes. The first alert to a target also creates its saved search, search_splitter_alert_….`
+                ? `Cribl notifies ${notify.length === 1 ? 'this target' : 'these targets'} ${ALERT_DELAY_TEXT} after the run finishes. Each alert creates a one-time saved search, search_splitter_alert_…, that the app deletes about 30 minutes later.`
                 : 'Nothing leaves the app. Choose System Messages or a notification target to also get a Cribl bell message, Slack message, email, PagerDuty incident, SNS message or webhook call.'}
             </Text>
           </div>

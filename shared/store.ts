@@ -163,9 +163,11 @@ export function summarize(run: Run): RunSummary {
   };
 }
 
-function streamHoldOf(run: Run): Pick<RunSummary, 'streamHold'> {
+function streamHoldOf(run: Run): Pick<RunSummary, 'streamHold' | 'streamCleanup'> {
   const hold = (run.streamSetup ?? []).flatMap((s) => (s.state === 'pending' && s.awaiting && run.status === 'running' ? [{ group: s.group, awaiting: s.awaiting }] : []));
-  return hold.length ? { streamHold: hold } : {};
+  const FIN = new Set<Run['status']>(['completed', 'completed_with_errors', 'failed', 'canceled']);
+  const cleanup = FIN.has(run.status) ? [...new Set((run.streamSetup ?? []).filter((s) => s.cleanupUncommitted && s.cleanup === 'completed').map((s) => s.group))] : [];
+  return { ...(hold.length ? { streamHold: hold } : {}), ...(cleanup.length ? { streamCleanup: cleanup } : {}) };
 }
 
 /** Run states that still need an engine to do something without user input. */
@@ -184,6 +186,8 @@ export function needsEngine(run: Run): boolean {
   if (run.status === 'paused') return run.chunks.some((c) => c.status === 'running' || c.status === 'launching');
   // A finished run still owes the cleanup of the Stream Routes it added (shared/streamRouting.ts).
   if (run.streamSetup?.some((s) => s.cleanup === 'pending' || s.cleanup === 'running') && FINISHED.has(run.status)) return true;
+  // ...and checks, for up to a day, for the commit and deploy that make that cleanup live.
+  if (run.streamSetup?.some((s) => s.cleanupUncommitted && s.cleanup === 'completed' && s.cleanupWatchUntil !== undefined) && FINISHED.has(run.status)) return true;
   // A late recount in progress. A pending one waits idle: the backend wakes it from its marker
   // (lateWakeKey), so a long wait costs nothing per tick; the browser engine has no markers.
   if (run.lateCheck?.state === 'running' && FINISHED.has(run.status)) return true;

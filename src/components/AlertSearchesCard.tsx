@@ -8,9 +8,9 @@ import { HelpHeading } from './HelpTip';
 const IDLE_MIN = ALERT_IDLE_MS / 60_000;
 
 /**
- * Health: the app's alert saved searches (search_splitter_alert_<target>), which search every 5
- * minutes while they exist. The engine deletes each one 30 minutes after its last alert; Delete
- * removes one now. An alert creates it again when needed.
+ * Cleanup > Alert searches: the app's alert saved searches (search_splitter_alert_<alert>, one per alert, run once).
+ * The engine deletes each one 30 minutes after its alert; Delete removes one now. Per-target ones
+ * left by 1.3.5–1.3.8 have no marker and go at the next cleanup.
  */
 export default function AlertSearchesCard() {
   const [items, setItems] = useState<AlertSearchInfo[]>();
@@ -26,7 +26,7 @@ export default function AlertSearchesCard() {
   const remove = (ids: string[]) =>
     Modal.confirm({
       title: ids.length === 1 ? 'Delete this alert search?' : `Delete ${ids.length} alert searches?`,
-      content: `In Cribl Search, the app deletes the saved ${ids.length === 1 ? 'search' : 'searches'} ${ids.join(', ')} and ${ids.length === 1 ? 'its' : 'their'} notification. Nothing else changes. An alert queued in the last 10 minutes that hasn't been sent yet won't be sent. The next run that alerts to the same target creates it again.`,
+      content: `In Cribl Search, the app deletes the saved ${ids.length === 1 ? 'search' : 'searches'} ${ids.join(', ')} and ${ids.length === 1 ? 'its' : 'their'} notification. Nothing else changes. An alert queued in the last few minutes that hasn't been sent yet won't be sent.`,
       confirmButtonText: 'Delete',
       onConfirm: async () => {
         setBusy(ids.join(','));
@@ -43,7 +43,7 @@ export default function AlertSearchesCard() {
   return (
     <Card>
       <Card.Header>
-        <HelpHeading help={`Cribl only sends notifications from scheduled saved searches, so the app keeps one per alert target, search_splitter_alert_<target>, which searches the alerts dataset every 5 minutes. The engine deletes each one ${IDLE_MIN} minutes after its last alert (it checks every 10 minutes), and the next alert to that target creates it again.`}>
+        <HelpHeading help={`Cribl only sends notifications from scheduled saved searches, so each alert gets its own, search_splitter_alert_<alert>, which runs once at the next minute and notifies the alert's targets. The engine deletes each one ${IDLE_MIN} minutes after its alert (it checks every 10 minutes). Older per-target searches (search_splitter_alert_<target>, every 5 minutes) from earlier versions are deleted at the next check.`}>
           Alert searches
         </HelpHeading>
       </Card.Header>
@@ -53,7 +53,7 @@ export default function AlertSearchesCard() {
           {!items && !error ? (
             <Spinner title="Reading the alert searches" />
           ) : items && !items.length ? (
-            <Text variant="body-sm-normal" color="subtle">None. The app creates one when a run alerts to a target.</Text>
+            <Text variant="body-sm-normal" color="subtle">None. The app creates one for each alert and deletes it about 30 minutes later.</Text>
           ) : (
             <>
               {(items ?? []).map((s) => (
@@ -61,7 +61,9 @@ export default function AlertSearchesCard() {
                   <div className="stack-xs">
                     <Text variant="body-sm-semibold">{s.id}</Text>
                     <Text variant="body-sm-normal" color="subtle">
-                      {s.lastAlertAt
+                      {s.appCantDelete
+                        ? "Made from your browser (Send test alert), so it belongs to you and the app's engine isn't allowed to delete it. It has already run; delete it here."
+                        : s.lastAlertAt
                         ? `Last alert ${fmtStamp(s.lastAlertAt)}. Deleted by the app after ${fmtStamp(s.deleteAt!)} unless another alert comes.`
                         : 'No alert recorded by this version of the app: deleted at the next cleanup (within 10 minutes).'}
                     </Text>

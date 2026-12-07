@@ -41,8 +41,8 @@ describe('backend engine endpoint', () => {
     vi.stubGlobal('fetch', cribl.fetch);
     vi.useFakeTimers();
     vi.setSystemTime(Date.UTC(2026, 11, 6, 12, 10));
-    // Plus one list of saved searches and one of alert markers.
-    expect(await tick()).toMatchObject({ idle: true, calls: 4 });
+    // Plus one list of saved searches, one of alert markers and one of searches it may not delete.
+    expect(await tick()).toMatchObject({ idle: true, calls: 5 });
   });
 
   it('drives a server-side run to completion across cron ticks with no browser', async () => {

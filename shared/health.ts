@@ -87,6 +87,8 @@ export function waitingReason(run: Run, now: number): string | undefined {
     if (s.awaiting === 'deploy') return `On hold: deploy Worker Group ${s.group} in Stream to start sending.`;
     if (s.error) return s.error;
   }
+  const cleanup = (run.streamSetup ?? []).find((s) => s.cleanupUncommitted && s.cleanup === 'completed');
+  if (cleanup && run.status !== 'running' && run.status !== 'paused' && run.status !== 'waiting_to_send') return `Cleanup: commit and deploy Worker Group ${cleanup.group} in Stream to make the cleanup live.`;
   if (run.throttle && run.throttle.limit < run.config.concurrency) return `Cribl Search is throttling: running ${run.throttle.limit} of ${run.config.concurrency} chunks at a time.`;
   if (run.status === 'running' && run.heartbeat && now - run.heartbeat.at > 10 * 60_000) return 'No engine pass for over 10 minutes.';
   return undefined;

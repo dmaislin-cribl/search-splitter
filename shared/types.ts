@@ -219,6 +219,14 @@ export interface StreamSetup {
   othersUndeployed?: string[];
   /** Cleanup changed Stream; the user commits and deploys to finish it. */
   cleanupUncommitted?: boolean;
+  /** The version the group ran when cleanup changed it; the cleanup is live once the group runs another. */
+  cleanupBaseVersion?: string;
+  /** The app checks for the cleanup's commit and deploy until then (ms); Check again restarts it. */
+  cleanupWatchUntil?: number;
+  /** Next check for the cleanup's commit and deploy (ms). */
+  cleanupCheckAt?: number;
+  /** When the app saw the cleanup live in Stream (ms). */
+  cleanupLiveAt?: number;
   /** The config files the user needs to commit in Stream, for the hold or the cleanup. */
   commitFiles?: string[];
   /** Cribl Lake Destinations to create (copied from the routing). Kept after the run. */
@@ -583,10 +591,12 @@ export interface RunSummary {
   startAt?: number;
   /** On hold until someone commits and deploys in Stream: the Worker Groups and what each needs. */
   streamHold?: Array<{ group: string; awaiting: 'commit' | 'deploy' }>;
+  /** Finished, but its Stream cleanup isn't live: the Worker Groups to commit and deploy. */
+  streamCleanup?: string[];
 }
 
 /** `retryFailed` only resets chunks that already failed, so it is safe while a run is going. */
-export type CommandType = 'stop' | 'retry' | 'retryFailed' | 'send' | 'deleteCache' | 'pause' | 'resume' | 'resize' | 'cleanupStream' | 'refreshCounts';
+export type CommandType = 'stop' | 'retry' | 'retryFailed' | 'send' | 'deleteCache' | 'pause' | 'resume' | 'resize' | 'cleanupStream' | 'checkCleanup' | 'refreshCounts';
 
 export interface Command {
   id: string;

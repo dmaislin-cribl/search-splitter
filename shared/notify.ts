@@ -2,19 +2,30 @@
 //
 // Cribl has no "send this message to target X" API: Search notifications fire only from a scheduled
 // saved search whose notification condition is met (confirmed in Cribl source: SavedQueries.ts,
-// NotificationTargetTypes.ts). So a finished run writes one event to a small Lake dataset, and one
-// scheduled saved search per target (created by the engine the first time it is needed, never
-// deleted by the app) notifies that target when it finds an event addressed to it.
+// NotificationTargetTypes.ts). So a finished run writes one event to a small Lake dataset, then the
+// app creates one saved search for that alert, scheduled once for the next minute, with one
+// notification per target.
 //
-//   alert event   print ..., notify="|<key>|<key>|" | export to lake search_splitter_alerts
-//   saved search  search_splitter_alert_<key>: dataset="search_splitter_alerts" | where notify contains "|<key>|"
-//                 every 5 minutes over [-10m, -5m); notification: results count > 0 -> the target
+//   alert event   print ..., alert_id="<alert>" | export to lake search_splitter_alerts
+//   saved search  search_splitter_alert_<alert>: dataset="search_splitter_alerts" | where alert_id == "<alert>"
+//                 over [-1h, now), cron "<minute> <hour> <day> <month> *" (UTC), at least
+//                 ALERT_LEAD_MS after the event; notification per target: results count > 0
+//   notification  search_splitter_alert_<alert>__<key>_notify -> the target
 //
-// Delay: 5 to 10 minutes after the run finishes. Seen working on a live org (1.3.5): the saved
-// search fired and Cribl logged the notification (notifications.log, channel
-// search_splitter_alert_<key>_notify). Cribl's notification router also copies every notification
-// to System Messages (the bell). Email delivery is outside the workspace; Test email
-// (POST /notification-targets/<id>/test) is the way to check a target can deliver.
+// It can only find its own event, so it notifies exactly once. jitterPercent: 0 turns off Cribl's
+// random start delay (default 20% of the schedule interval, capped at 1 hour; for a once-a-year cron
+// that would be the full hour). Relative earliest/latest are taken from the scheduled time, not the
+// start (Cribl docs, Scheduled searches > Jitter). The idle cleanup (shared/alertCleanup.ts) deletes
+// it 30 minutes later.
+//
+// 1.3.5 to 1.3.8 kept one recurring search per target, every 5 minutes over [-10m, -5m): 6 to 10
+// minutes per alert (seen live: Cribl started them 1 to 48 s after each mark, its default jitter).
+// Their events carried notify="|<key>|"; today's events don't, so a leftover search of that kind
+// finds nothing and the cleanup removes it.
+//
+// Cribl's notification router also copies every notification to System Messages (the bell). Email
+// delivery is outside the workspace; Test email (POST /notification-targets/<id>/test) is the way to
+// check a target can deliver.
 
 import { ALERT_SEARCH_PREFIX, ALERTS_DATASET } from './ids.js';
 import { kqlString } from './query.js';
@@ -28,12 +39,13 @@ export type { NotifyTarget };
 export const ALERTS_LAKE = 'default';
 export { ALERTS_DATASET } from './ids.js';
 export const ALERTS_RETENTION_DAYS = 30;
-/** How often the alert saved searches run, and the window each run reads (ends LAG minutes ago so
- * the event has landed in Lake; windows don't overlap, so each alert notifies once). */
-export const ALERT_CRON = '*/5 * * * *';
-export const ALERT_EARLIEST = '-10m';
-export const ALERT_LATEST = '-5m';
-export const ALERT_DELAY_TEXT = 'within about 10 minutes';
+/** The alert's saved search runs at the first whole minute at least this long after the alert
+ * event is written, so the event is in Lake and Cribl's scheduler has the new search. */
+export const ALERT_LEAD_MS = 60_000;
+/** The window the alert's search reads; it filters on its own alert_id, so a wide window is safe. */
+export const ALERT_EARLIEST = '-1h';
+export const ALERT_LATEST = 'now';
+export const ALERT_DELAY_TEXT = 'within about 1 to 3 minutes';
 
 /** Target types a run can notify: the ones a user can create, plus Cribl's built-in System
  * Messages target (system_notifications, type bulletin_message), shown in Cribl's notification bell. */
@@ -86,12 +98,36 @@ export function normalizeRecipients(to?: string): string {
   return (to ?? '').split(/[,;\s]+/).map((x) => x.trim()).filter(Boolean).join(',');
 }
 
-export function alertSavedSearchId(t: NotifyTarget): string {
-  return `${ALERT_SEARCH_PREFIX}${notifyKey(t)}`;
+/** One alert's id: lowercase letters and digits only (it goes in saved-search and notification ids). */
+export function alertId(runId: string, nowMs: number): string {
+  return `a${Math.floor(nowMs).toString(36)}${fnv(runId)}`;
 }
 
-export function alertNotificationId(t: NotifyTarget): string {
-  return `${alertSavedSearchId(t)}_notify`;
+/** The saved search for one alert. */
+export function alertSavedSearchId(alert: string): string {
+  return `${ALERT_SEARCH_PREFIX}${alert}`;
+}
+
+/** One target's notification on an alert's saved search (also the channel in notifications.log). */
+export function alertNotificationId(t: NotifyTarget, alert: string): string {
+  return `${alertSavedSearchId(alert)}__${notifyKey(t)}_notify`;
+}
+
+/** The target key in a notification id or notifications.log channel (this build's and 1.3.5–1.3.8's). */
+export function targetOfChannel(channel: string): string {
+  return channel.slice(ALERT_SEARCH_PREFIX.length).replace(/^[0-9a-z]+__/, '').replace(/_notify$/, '');
+}
+
+/** When an alert written at nowMs is searched: the first whole minute at least ALERT_LEAD_MS later. */
+export function alertFireAt(nowMs: number): number {
+  return Math.ceil((nowMs + ALERT_LEAD_MS) / 60_000) * 60_000;
+}
+
+/** A cron (UTC) that fires once, at that minute. It would fire again a year later, but the idle
+ * cleanup deletes the search long before. */
+export function onceCron(atMs: number): string {
+  const d = new Date(atMs);
+  return `${d.getUTCMinutes()} ${d.getUTCHours()} ${d.getUTCDate()} ${d.getUTCMonth() + 1} *`;
 }
 
 /** Problems with the chosen targets, for New run and the AI spec. */
@@ -109,7 +145,7 @@ export function validateNotify(targets: NotifyTarget[] | undefined): string[] {
 }
 
 /** The one event a finished run writes for its notification targets. */
-export function notifyEventQuery(run: AlertSubject, targets: NotifyTarget[], nowSec: number, override: { status?: string; message?: string } = {}): string {
+export function notifyEventQuery(run: AlertSubject, alert: string, nowSec: number, override: { status?: string; message?: string } = {}): string {
   const leaves = run.chunks.filter((c) => c.status !== 'split');
   const done = leaves.filter((c) => c.status === 'completed').length;
   const failed = leaves.filter((c) => c.status === 'failed').length;
@@ -123,7 +159,7 @@ export function notifyEventQuery(run: AlertSubject, targets: NotifyTarget[], now
     `chunks=${leaves.length}`,
     `chunks_completed=${done}`,
     `chunks_failed=${failed}`,
-    `notify=${kqlString(`|${targets.map(notifyKey).join('|')}|`)}`,
+    `alert_id=${kqlString(alert)}`,
     `message=${kqlString(override.message ?? alertMessage(run, done, leaves.length, failed))}`,
   ];
   return `print ${fields.join(', ')} | export to lake ${ALERTS_DATASET}`;
@@ -134,34 +170,32 @@ export function alertMessage(run: Pick<AlertSubject, 'status' | 'config'>, done:
 }
 
 /** Saved-search names allow only letters, digits, spaces, "_" and "-" (max 256): Cribl refuses
- * anything else with HTTP 400. Email recipients are not in the name; the key's hash tells them apart. */
-export function alertSavedSearchName(t: NotifyTarget): string {
-  const id = t.id.replace(/[^a-zA-Z0-9 _-]+/g, '_');
-  const key = notifyKey(t);
-  const name = `Search Splitter alerts ${id}${normalizeRecipients(t.to) ? ` ${key.slice(key.lastIndexOf('_') + 1)}` : ''}`;
-  return name.slice(0, 256);
+ * anything else with HTTP 400. */
+export function alertSavedSearchName(runName: string, alert: string): string {
+  const name = runName.replace(/[^a-zA-Z0-9 _-]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+  return `Search Splitter alert ${name ? `${name} ` : ''}${alert}`.slice(0, 256);
 }
 
-/** Body for POST /m/default_search/search/saved. */
-export function alertSavedSearch(t: NotifyTarget) {
+/** Body for POST /m/default_search/search/saved: one alert's search, scheduled once. */
+export function alertSavedSearch(alert: string, runName: string, nowMs: number) {
   return {
-    id: alertSavedSearchId(t),
-    name: alertSavedSearchName(t),
-    description: 'Created by the Search Splitter app. Notifies this target when a Search Splitter run alert is written. The app keeps its notification up to date; keep the query as it is. Delete it in Search Splitter (Health, Alert searches) when you no longer use alerts.',
-    query: `dataset=${kqlString(ALERTS_DATASET)} | where notify contains ${kqlString(`|${notifyKey(t)}|`)} | project _time, run_name, status, message, chunks, chunks_completed, chunks_failed, run_id`,
+    id: alertSavedSearchId(alert),
+    name: alertSavedSearchName(runName, alert),
+    description: 'Created by the Search Splitter app for one run alert. It runs once, a minute or two after the run finishes, notifies the alert\'s targets, and the app deletes it about 30 minutes later.',
+    query: `dataset=${kqlString(ALERTS_DATASET)} | where alert_id == ${kqlString(alert)} | project _time, run_name, status, message, chunks, chunks_completed, chunks_failed, run_id`,
     earliest: ALERT_EARLIEST,
     latest: ALERT_LATEST,
-    schedule: { enabled: true, cronSchedule: ALERT_CRON, tz: 'UTC', keepLastN: 10, notifications: { disabled: false } },
+    schedule: { enabled: true, cronSchedule: onceCron(alertFireAt(nowMs)), tz: 'UTC', jitterPercent: 0, keepLastN: 1, notifications: { disabled: false } },
   };
 }
 
-/** Body for POST /m/default_search/search/saved/:id/notifications. */
-export function alertNotification(t: NotifyTarget) {
-  const savedQueryId = alertSavedSearchId(t);
+/** Body for POST /m/default_search/search/saved/:id/notifications: one target of one alert. */
+export function alertNotification(t: NotifyTarget, alert: string) {
+  const savedQueryId = alertSavedSearchId(alert);
   const message = ALERT_MESSAGE;
   const to = normalizeRecipients(t.to);
   return {
-    id: alertNotificationId(t),
+    id: alertNotificationId(t, alert),
     condition: 'search',
     disabled: false,
     conf: { savedQueryId, triggerType: 'resultsCount', triggerComparator: '>', triggerCount: 0, message },
@@ -189,23 +223,6 @@ export interface StoredNotification {
   conf?: { message?: string };
   targets?: string[];
   targetConfigs?: Array<{ id?: string; conf?: { subject?: string; body?: string; includeResults?: boolean } }>;
-}
-
-/**
- * Whether an alert notification the app made earlier needs updating to the current one: an older
- * message (the broken results link), subject or body, "Include search results" off, or a different target. Recipients are not
- * compared (Cribl may return them encrypted); they are part of the key, so they can't differ.
- */
-export function notificationOutdated(stored: StoredNotification, t: NotifyTarget): boolean {
-  const want = alertNotification(t);
-  if (stored.conf?.message !== want.conf.message) return true;
-  if ((stored.targets ?? []).join(',') !== want.targets.join(',')) return true;
-  const c = stored.targetConfigs?.find((x) => x.id === t.id)?.conf;
-  if (c?.includeResults !== true) return true;
-  if (t.type === 'smtp') {
-    if (c?.subject !== ALERT_SUBJECT || c?.body !== ALERT_MESSAGE) return true;
-  }
-  return false;
 }
 
 // ---- Tests ---------------------------------------------------------------------------------------

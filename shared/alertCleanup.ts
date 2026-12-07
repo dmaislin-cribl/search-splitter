@@ -1,13 +1,16 @@
-// Alert saved searches (search_splitter_alert_<target>) run every 5 minutes for as long as they
-// exist. The app creates one again whenever an alert needs it (engine/alerts.ts ensureAlertSearch),
-// so it deletes them once idle: 30 minutes after the last alert queued for them, well past the
-// 10 minutes Cribl needs to send it. Each queued alert leaves a KV marker
+// Alert saved searches (search_splitter_alert_<alert>, one per alert, engine/alerts.ts queueAlert)
+// run once, a minute or two after the alert. The app deletes them once idle: 30 minutes after the
+// alert, well past when Cribl sends it. Leftover per-target searches from 1.3.5–1.3.8 have no
+// marker since 1.3.9 and go at the next check. Each queued alert leaves a KV marker
 // alertsearch/<saved search id>/<ms>; the backend checks every 10 minutes (two calls).
-import type { CriblApi } from './api.js';
+import { ApiError, type CriblApi } from './api.js';
 import { ALERT_SEARCH_PREFIX } from './ids.js';
 import type { KvStore } from './store.js';
 
 export const ALERT_MARK_PREFIX = 'alertsearch/';
+/** Alert searches the backend may not delete (HTTP 403): made in the browser by Send test alert, so
+ * they belong to that user. The cleanup stops trying; Cleanup > Alert searches offers Delete, which runs as the user. */
+export const ALERT_FOREIGN_PREFIX = 'alertforeign/';
 /** Delete an alert search this long after its last alert. */
 export const ALERT_IDLE_MS = 30 * 60_000;
 /** How often the backend looks (minutes). */
@@ -40,19 +43,22 @@ export function idleAlertSearches(savedIds: string[], markerKeys: string[], now:
 
 export interface AlertSearchInfo {
   id: string;
+  /** The app's engine was refused deleting it (it belongs to the user who made it). */
+  appCantDelete?: boolean;
   /** Last alert queued for it (ms), when the app recorded one. */
   lastAlertAt?: number;
   /** When the app deletes it if no other alert comes. */
   deleteAt?: number;
 }
 
-/** The app's alert searches in Cribl, with their last alert (Health page). */
+/** The app's alert searches in Cribl, with their last alert (Cleanup > Alert searches). */
 export async function alertSearches(api: Pick<CriblApi, 'listSavedSearchIds'>, kv: Pick<KvStore, 'keys'>): Promise<AlertSearchInfo[]> {
-  const [ids, keys] = await Promise.all([api.listSavedSearchIds(ALERT_SEARCH_PREFIX), kv.keys(ALERT_MARK_PREFIX)]);
+  const [ids, keys, foreign] = await Promise.all([api.listSavedSearchIds(ALERT_SEARCH_PREFIX), kv.keys(ALERT_MARK_PREFIX), kv.keys(ALERT_FOREIGN_PREFIX)]);
   const last = lastAlertTimes(keys);
+  const theirs = new Set(foreign.map((k) => k.slice(ALERT_FOREIGN_PREFIX.length)));
   return ids.map((id) => {
     const at = last.get(id);
-    return { id, ...(at ? { lastAlertAt: at, deleteAt: at + ALERT_IDLE_MS } : {}) };
+    return { id, ...(theirs.has(id) ? { appCantDelete: true } : at ? { lastAlertAt: at, deleteAt: at + ALERT_IDLE_MS } : {}) };
   });
 }
 
@@ -60,11 +66,12 @@ export async function alertSearches(api: Pick<CriblApi, 'listSavedSearchIds'>, k
 export async function deleteAlertSearch(api: Pick<CriblApi, 'deleteSavedSearch'>, kv: Kv, id: string): Promise<void> {
   await api.deleteSavedSearch(id);
   const keys = await kv.keys(`${ALERT_MARK_PREFIX}${id}/`);
-  await Promise.all(keys.map((k) => kv.delete(k)));
+  await Promise.all([...keys, `${ALERT_FOREIGN_PREFIX}${id}`].map((k) => kv.delete(k).catch(() => undefined)));
 }
 
-/** The Cribl API calls a cleanup needs before it deletes anything (list saved searches, list markers). */
-export const ALERT_CLEANUP_MIN_CALLS = 2;
+/** The Cribl API calls a cleanup needs before it deletes anything (list saved searches, list markers,
+ * list the ones it may not delete). */
+export const ALERT_CLEANUP_MIN_CALLS = 3;
 
 /** True on the minutes the backend checks for idle alert searches. */
 export const isAlertCleanupMinute = (now: number) => Math.floor(now / 60_000) % ALERT_CLEANUP_EVERY_MIN === 0;
@@ -77,8 +84,9 @@ export const isAlertCleanupMinute = (now: number) => Math.floor(now / 60_000) % 
 export async function cleanupAlertSearches(api: CleanupApi, kv: Kv, now: number, maxCalls = Infinity): Promise<{ deleted: string[]; errors: string[] }> {
   if (maxCalls < ALERT_CLEANUP_MIN_CALLS) return { deleted: [], errors: [] };
   let left = maxCalls - ALERT_CLEANUP_MIN_CALLS;
-  const [ids, keys] = await Promise.all([api.listSavedSearchIds(ALERT_SEARCH_PREFIX), kv.keys(ALERT_MARK_PREFIX)]);
-  const idle = new Set(idleAlertSearches(ids, keys, now));
+  const [ids, keys, foreign] = await Promise.all([api.listSavedSearchIds(ALERT_SEARCH_PREFIX), kv.keys(ALERT_MARK_PREFIX), kv.keys(ALERT_FOREIGN_PREFIX)]);
+  const theirs = new Set(foreign.map((k) => k.slice(ALERT_FOREIGN_PREFIX.length)));
+  const idle = new Set(idleAlertSearches(ids, keys, now).filter((id) => !theirs.has(id)));
   const last = lastAlertTimes(keys);
   const deleted: string[] = [];
   const errors: string[] = [];
@@ -90,6 +98,11 @@ export async function cleanupAlertSearches(api: CleanupApi, kv: Kv, now: number,
       deleted.push(id);
     } catch (e) {
       errors.push(`${id}: ${e instanceof Error ? e.message : String(e)}`);
+      // Refused: it belongs to the user who made it. Stop trying; Cleanup > Alert searches offers Delete.
+      if (e instanceof ApiError && e.status === 403 && left > 0) {
+        left--;
+        await kv.put(`${ALERT_FOREIGN_PREFIX}${id}`, { at: now }).catch(() => undefined);
+      }
     }
   }
   // Markers: drop every one for a deleted search, and all but the newest for the others.
@@ -98,6 +111,8 @@ export async function cleanupAlertSearches(api: CleanupApi, kv: Kv, now: number,
     if (!m) return true;
     return deleted.includes(m[1]) || !ids.includes(m[1]) || Number(m[2]) < (last.get(m[1]) ?? 0);
   });
-  await Promise.all(stale.slice(0, Math.max(0, left)).map((k) => kv.delete(k).catch(() => undefined)));
+  // Records for searches that are gone.
+  const goneForeign = foreign.filter((k) => !ids.includes(k.slice(ALERT_FOREIGN_PREFIX.length)));
+  await Promise.all([...stale, ...goneForeign].slice(0, Math.max(0, left)).map((k) => kv.delete(k).catch(() => undefined)));
   return { deleted, errors };
 }

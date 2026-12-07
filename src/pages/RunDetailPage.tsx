@@ -493,7 +493,7 @@ export default function RunDetailPage() {
         {run.lateCheck && <div className="span-12"><LateDataCard run={run} /></div>}
         {run.streamSetup?.length || routedTargetsOf(run.config).length ? (
           <div className="span-12">
-            <StreamRoutingCard run={run} busy={busy === 'Clean up the Stream Route'} onCleanup={(mode) => act('Clean up the Stream Route', () => sendCommand(run, 'cleanupStream', mode ? { cleanupMode: mode } : {}), 'Cleanup requested. The engine does it within a minute.')} />
+            <StreamRoutingCard run={run} busy={busy === 'Clean up the Stream Route'} onCleanup={(mode) => act('Clean up the Stream Route', () => sendCommand(run, 'cleanupStream', mode ? { cleanupMode: mode } : {}), 'Cleanup requested. The engine does it within a minute.')} onCheckCleanup={() => act('Check the Stream cleanup', () => sendCommand(run, 'checkCleanup'), 'The app checks Stream within a minute.')} />
           </div>
         ) : null}
         <div className="span-12 panel">

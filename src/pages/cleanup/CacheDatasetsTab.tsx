@@ -1,16 +1,16 @@
-import { Alert, Breadcrumb, Breadcrumbs, Button, EmptyState, IconButton, Link, Modal, PageHeader, Pill, Table, Text, Toast, defineColumns, Spinner } from '@capra/core';
+import { Alert, Button, EmptyState, IconButton, Link, Modal, Pill, Table, Text, Toast, defineColumns, Spinner } from '@capra/core';
 import { Reload, Trash } from '@capra/icons';
 import { useMemo, useState } from 'react';
-import { cacheDatasetRow, isCacheDataset, LEGACY_CACHE_PREFIXES, type CacheDatasetRow, type CacheStatus } from '../../shared/cacheDatasets';
-import { needsEngine } from '../../shared/store';
-import { CACHE_DATASET_PREFIX, type Run } from '../../shared/types';
-import { deleteDatasets, sendCommand } from '../lib/actions';
-import { api, store } from '../lib/clients';
-import { fmtStamp } from '../lib/format';
-import { useAppState, usePolled } from '../lib/hooks';
-import HelpTip from '../components/HelpTip';
-import TableFilterBar from '../components/TableFilterBar';
-import { useTableView } from '../lib/tableView';
+import { cacheDatasetRow, isCacheDataset, LEGACY_CACHE_PREFIXES, type CacheDatasetRow, type CacheStatus } from '../../../shared/cacheDatasets';
+import { needsEngine } from '../../../shared/store';
+import { CACHE_DATASET_PREFIX, type Run } from '../../../shared/types';
+import { deleteDatasets, sendCommand } from '../../lib/actions';
+import { api, store } from '../../lib/clients';
+import { fmtStamp } from '../../lib/format';
+import { useAppState, usePolled } from '../../lib/hooks';
+import HelpTip from '../../components/HelpTip';
+import TableFilterBar from '../../components/TableFilterBar';
+import { useTableView } from '../../lib/tableView';
 
 const STATUS: Record<CacheStatus, ['info' | 'warning' | 'default' | 'danger', string]> = {
   in_use: ['info', 'In use'],
@@ -65,7 +65,8 @@ function toRow(r: CacheDatasetRow): Row {
   };
 }
 
-export default function DatasetsPage() {
+/** Cleanup page, Cache datasets tab: the Lake cache datasets (this app's and the older app's). */
+export default function CacheDatasetsTab() {
   const { settings } = useAppState();
   const [busy, setBusy] = useState(false);
   const { data, error, loading, refresh } = usePolled(
@@ -139,21 +140,18 @@ export default function DatasetsPage() {
 
   return (
     <>
-      <PageHeader
-        breadcrumbs={<Breadcrumbs><Breadcrumb>Cache datasets</Breadcrumb></Breadcrumbs>}
-        actions={
-          <div className="row">
-            <HelpTip placement="bottom" label="Cache datasets" text="Temporary Lake datasets made by Lake cache runs, including ones left by the older Search Chunker app. Orphaned ones no longer belong to a run, or should have been deleted after sending. Run stopped means the run ended before sending. Deleting one removes its events." />
-            <IconButton icon={Reload} aria-label="Refresh" variant="tertiary" onClick={() => void refresh()} />
-            {orphans.length > 0 && (
-              <Button appearance="danger" leadingIcon={Trash} pending={busy} onClick={() => confirm(orphans)}>
-                {`Delete ${orphans.length} orphaned`}
-              </Button>
-            )}
-          </div>
-        }
-      />
-      <div className="content">
+      <div className="span-12 row-between">
+        <Text variant="body-md-semibold">Cache datasets</Text>
+        <div className="row">
+          <HelpTip placement="bottom" label="Cache datasets" text="Temporary Lake datasets made by Lake cache runs, including ones left by the older Search Chunker app. Orphaned ones no longer belong to a run, or should have been deleted after sending. Run stopped means the run ended before sending. Deleting one removes its events." />
+          <IconButton icon={Reload} aria-label="Refresh cache datasets" variant="tertiary" onClick={() => void refresh()} />
+          {orphans.length > 0 && (
+            <Button appearance="danger" leadingIcon={Trash} pending={busy} onClick={() => confirm(orphans)}>
+              {`Delete ${orphans.length} orphaned`}
+            </Button>
+          )}
+        </div>
+      </div>
         {error && <div className="span-12"><Alert appearance="danger" title="Could not list Lake datasets">{`${error} The Lake cache is only available on Cribl.Cloud.`}</Alert></div>}
         <div className="span-12">
           <Text variant="body-sm-normal" color="subtle">
@@ -187,7 +185,6 @@ export default function DatasetsPage() {
             </div>
           )}
         </div>
-      </div>
     </>
   );
 }

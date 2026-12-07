@@ -2,7 +2,6 @@ import { Alert, Breadcrumb, Breadcrumbs, Card, EmptyState, IconButton, Link, Pag
 import { Reload } from '@capra/icons';
 import { useCallback, useEffect, useState } from 'react';
 import { HEALTH_KEY, type EndpointClass, type EndpointStats, type EngineHealth } from '../../shared/health';
-import AlertSearchesCard from '../components/AlertSearchesCard';
 import HelpTip from '../components/HelpTip';
 import { store } from '../lib/clients';
 import { fmtNum } from '../lib/format';
@@ -165,7 +164,10 @@ export default function HealthPage() {
           </>
         ) : null}
         <div className="span-12">
-          <AlertSearchesCard />
+          <Text variant="body-sm-normal" color="subtle">
+            {'The app\u2019s alert saved searches, its Stream Routes and Lake Destinations, and the datasets it created are on the '}
+            <Link href="/cleanup/alerts">Cleanup page</Link>.
+          </Text>
         </div>
       </div>
     </>

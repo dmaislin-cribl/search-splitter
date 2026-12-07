@@ -2,6 +2,7 @@ import { Button, Modal, Spinner, Text } from '@capra/core';
 import { useEffect, useState } from 'react';
 import { configFiles, lakeStagingText, routedTargets, lakeDestinationsOf, shortFiles, touchesOutputs } from '../../shared/streamRouting';
 import type { Run } from '../../shared/types';
+import StreamSteps from './StreamSteps';
 
 const FINISHED = new Set<Run['status']>(['completed', 'completed_with_errors', 'failed', 'canceled']);
 
@@ -14,6 +15,8 @@ export interface ProgressStep {
   note?: string;
   /** Waiting for the user to act in Stream (no spinner; the app can't do this step). */
   action?: boolean;
+  /** The numbered Stream steps to show, one block per Worker Group. */
+  streamSteps?: Array<{ group: string; files: string[]; variant: 'hold' | 'cleanup'; others?: string[] }>;
 }
 
 /** After the run ends, the finish-the-cleanup dialog shows for this long. */
@@ -60,6 +63,7 @@ export function slowStep(run: Run, now = Date.now()): ProgressStep | undefined {
       text: `The app added what the run needs in Stream (${holding.map((s) => `Route ${s.routeId}`).join(', ')}), but those changes aren't live until you commit and deploy them; the app never does that itself. In Stream: ${steps.join('; ')}. The run checks every 30 seconds and starts sending by itself once the group runs the new version. Stop ends the wait.`,
       note: lakeNote(holding.map((s) => s.key)),
       action: true,
+      streamSteps: holding.map((s) => ({ group: s.group, variant: 'hold' as const, files: s.awaiting === 'deploy' ? [] : s.commitFiles ?? configFiles(s.group, { router: touchesOutputs(s), input: !!s.enabledSource }), others: s.othersUndeployed })),
     };
   }
 
@@ -78,8 +82,9 @@ export function slowStep(run: Run, now = Date.now()): ProgressStep | undefined {
     return {
       key: `${run.id}:stream-cleanup-commit`,
       title: 'Commit and deploy in Stream to finish the cleanup',
-      text: `The app ${toFinish.some((s) => !s.written) ? 'removed' : 'disabled'} what the run added in Stream, but Stream keeps running the old version until you commit and deploy. In Stream: ${toFinish.map((s) => `commit ${shortFiles(s.commitFiles ?? configFiles(s.group, { router: !!s.routerId }), s.group)} in Worker Group ${s.group}, then deploy ${s.group}`).join('; ')}.`,
+      text: `The app ${toFinish.some((s) => !s.written) ? 'removed' : 'disabled'} what the run added in Stream, but Stream keeps running the old version until you commit and deploy. In Stream: ${toFinish.map((s) => `commit ${shortFiles(s.commitFiles ?? configFiles(s.group, { router: !!s.routerId }), s.group)} in Worker Group ${s.group}, then deploy ${s.group}`).join('; ')}. The app checks every 30 seconds and marks the cleanup live by itself.`,
       action: true,
+      streamSteps: toFinish.map((s) => ({ group: s.group, variant: 'cleanup' as const, files: s.commitFiles ?? configFiles(s.group, { router: !!s.routerId }) })),
     };
   }
 
@@ -152,6 +157,12 @@ export default function RunProgressDialog({ run }: { run: Run }) {
       <div className="stack-md">
         {done ? <Text variant="body-md-semibold">{open.action ? 'Done. The run page shows the outcome.' : 'Finished. The run page shows the outcome.'}</Text> : !open.action && <Spinner size="sm" title="Working on it…" />}
         <Text variant="body-md-normal">{open.text}</Text>
+        {open.streamSteps?.map((x) => (
+          <div key={x.group} className="stack-xs">
+            {open.streamSteps!.length > 1 && <Text variant="body-sm-semibold">{`Worker Group ${x.group}`}</Text>}
+            <StreamSteps group={x.group} files={x.files} variant={x.variant} runName={run.config.name} others={x.others} />
+          </div>
+        ))}
         {open.note && <Text variant="body-sm-normal" color="subtle">{open.note}</Text>}
       </div>
     </Modal>

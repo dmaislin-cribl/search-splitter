@@ -33,6 +33,7 @@ import { CUSTOM_URL_GROUP, checkQuery, previewQuery, trimTrailingPipe, validateE
 import { DEFAULT_WRITE_FACTOR, FULL_COUNT_MAX_SECONDS, chunkOptions, chunkPresets, estimateFromSamples, fmtBytes, sizeForEvents, fmtEstimate, sampleWindows, sizeAdjective, stepChunkSize, suggestChunking, type Estimate, type PresetId, type Sample, type SuggestInput } from '../../shared/suggest';
 import { measureWindow } from '../lib/measure';
 import StreamChangesList from '../components/newrun/StreamChangesList';
+import StreamSteps from '../components/StreamSteps';
 import { LATE_RECOUNT_MAX_MINUTES } from '../../shared/countCheck';
 import { rowLimitApplies } from '../../shared/limits';
 import { lakeNameConflict } from '../../shared/datasets';
@@ -206,6 +207,7 @@ export default function NewRunPage() {
   const [queriesOpen, setQueriesOpen] = useState(false);
   const [storage, setStorage] = useState<{ key: string; s?: ObjectsSummary; error?: string }>();
   const [editing, setEditing] = useState<Schedule>();
+  // The Start dialog: plain confirm, or Approve and start when the run is over the approval thresholds.
   const [approve, setApprove] = useState<{ lines: string[]; changes: StreamChangePlan[]; splitParts: boolean; typed: string }>();
   const [usageGroups, setUsageGroups] = useState<UsageGroup[]>();
   const [usageError, setUsageError] = useState<string>();
@@ -794,21 +796,7 @@ export default function NewRunPage() {
     if (delivery === 'export') {
       lines.push(exportTee ? 'Each chunk keeps its events in its search job (tee=true), so you can open them in the job viewer or Cribl Search.' : 'Each chunk keeps only export statistics in its search job (tee=false).');
     }
-    if (approval.length) {
-      setApprove({ lines, changes, splitParts, typed: '' });
-      return;
-    }
-    Modal.confirm({
-      title: splitParts ? `Start ${parts?.length} runs?` : 'Start this run?',
-      content: (
-        <div className="stack-sm">
-          <Text variant="body-md-normal">{lines.join(' ')}</Text>
-          <StreamChangesList plans={changes} runId={runIdPreview} placeholder={splitParts ? '<each part>' : undefined} />
-        </div>
-      ),
-      confirmButtonText: splitParts ? 'Start runs' : 'Start run',
-      onConfirm: () => doStart(),
-    });
+    setApprove({ lines, changes, splitParts, typed: '' });
   }
 
   // Warnings that need a tick or a choice before Start. The wizard shows them in its Review step,
@@ -1603,26 +1591,48 @@ export default function NewRunPage() {
                 <ChunkQueriesDrawer isOpen={queriesOpen} onClose={() => setQueriesOpen(false)} config={config} runId={runIdPreview} chunks={plan} tz={tz} />
                 <Modal
                   isOpen={!!approve}
-                  size="md"
-                  title="Approve this run"
+                  size="lg"
+                  title={approval.length ? 'Approve this run' : approve?.splitParts ? `Start ${parts?.length} runs?` : 'Start this run?'}
                   onIsOpenChange={(o) => !o && setApprove(undefined)}
                   onClose={() => setApprove(undefined)}
                   footer={
                     <Modal.FooterActions>
                       <Button variant="secondary" onClick={() => setApprove(undefined)}>Cancel</Button>
-                      <Button variant="primary" disabled={approve?.typed.trim() !== config.name} pending={starting}
-                        onClick={() => void currentUser().then((by) => { setApprove(undefined); return doStart(by); })}>Approve and start</Button>
+                      {approval.length ? (
+                        <Button variant="primary" disabled={approve?.typed.trim() !== config.name} pending={starting}
+                          onClick={() => void currentUser().then((by) => { setApprove(undefined); return doStart(by); })}>Approve and start</Button>
+                      ) : (
+                        <Button variant="primary" pending={starting} onClick={() => { setApprove(undefined); void doStart(); }}>
+                          {approve?.splitParts ? 'Start runs' : 'Start run'}
+                        </Button>
+                      )}
                     </Modal.FooterActions>
                   }
                 >
                   <div className="stack-md">
-                    <Alert appearance="warning" layout="inline" title="This run is over the approval thresholds">
-                      <ul className="tight-list">{approval.map((a) => <li key={a}>{a}</li>)}</ul>
-                    </Alert>
-                    <Text variant="body-sm-normal">{approve?.lines.join(' ')}</Text>
+                    {approval.length > 0 && (
+                      <Alert appearance="warning" layout="inline" title="This run is over the approval thresholds">
+                        <ul className="tight-list">{approval.map((a) => <li key={a}>{a}</li>)}</ul>
+                      </Alert>
+                    )}
+                    {approve?.lines.map((l, i) => <Text key={i} variant="body-sm-normal">{l}</Text>)}
                     {approve && <StreamChangesList plans={approve.changes} runId={runIdPreview} placeholder={approve.splitParts ? '<each part>' : undefined} />}
-                    <TextField label={`Type the run name to approve: ${config.name}`} value={approve?.typed ?? ''} onChange={(v) => setApprove((a) => (a ? { ...a, typed: v } : a))} />
-                    <Text variant="body-sm-normal" color="subtle">Your name, the time and these reasons are saved with the run and shown in its report.</Text>
+                    {approve && approve.changes.length > 0 && (
+                      <Alert appearance="info" layout="inline" title="After you start: your turn in Stream">
+                        <div className="stack-sm">
+                          {[...new Map(approve.changes.map((c) => [c.group, c])).values()].map((c) => (
+                            <StreamSteps key={c.group} group={c.group} variant="preview" runName={config.name} files={[...new Set(approve.changes.filter((x) => x.group === c.group).flatMap((x) => x.commitFiles))]} />
+                          ))}
+                          <Text variant="body-sm-normal" color="subtle">When the run ends the app takes out what it added; you commit and deploy once more to make that cleanup live. The run page shows the steps both times.</Text>
+                        </div>
+                      </Alert>
+                    )}
+                    {approval.length > 0 && (
+                      <>
+                        <TextField label={`Type the run name to approve: ${config.name}`} value={approve?.typed ?? ''} onChange={(v) => setApprove((a) => (a ? { ...a, typed: v } : a))} />
+                        <Text variant="body-sm-normal" color="subtle">Your name, the time and these reasons are saved with the run and shown in its report.</Text>
+                      </>
+                    )}
                   </div>
                 </Modal>
                 <SaveTemplateModal isOpen={templateOpen} config={config} onClose={() => setTemplateOpen(false)} />

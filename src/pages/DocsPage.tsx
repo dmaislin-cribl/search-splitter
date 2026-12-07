@@ -180,11 +180,22 @@ export default function DocsPage() {
           (build a <code>summarize</code>, preview it, or run it as a chunked run), <em>Search</em>, and <em>Dataset Intelligence</em>.
           Lake and S3 datasets offer <em>Migrate to Lakehouse</em>; datasets you created can be deleted.
         </p>
-        <p>On Datasets, Search jobs and Cache datasets, type in the filter box to show matching rows, use the pills to show one kind or status, and select a column header to sort by it (again to reverse).</p>
+        <p>On Datasets, Search jobs and the Cleanup tabs, type in the filter box to show matching rows, use the pills to show one kind or status, and select a column header to sort by it (again to reverse).</p>
         <h3 id="page-search-jobs">Search jobs</h3>
         <p>
           Searches started in the app (outside runs), or every Search job you can see. Each row shows the status, query, where it was
           started, the owner, start time and duration. Open, cancel or delete a job, each after a confirmation.
+        </p>
+        <h3 id="page-cleanup">Cleanup</h3>
+        <p>
+          Everything the app may leave behind, in tabs. <em>Stream items</em> lists every <code>search_splitter_*</code> Route, Output
+          Router and Cribl Lake Destination in each Worker Group, with the run that added it and a status: <em>In use</em> (a running
+          run needs it, or something else sends to it), <em>Left over</em> or <em>Reusable Route</em>. Delete a left-over one after a
+          confirmation: the app changes only Stream&apos;s working config, then shows the commit and deploy steps for that group.
+          <em> Lake datasets</em> lists the datasets the app created (behind Lake Destinations, export targets and{' '}
+          <code>search_splitter_alerts</code>); the app never deletes them, and <em>Open in Datasets to delete</em> takes you to the
+          dataset, where <em>Delete dataset</em> asks you to type its name. <em>Alert searches</em> lists the app&apos;s alert saved
+          searches, <em>Other</em> the Cribl HTTP Sources runs turned on. The old Cache datasets page is the <em>Cache datasets</em> tab.
         </p>
         <h3>Cache datasets</h3>
         <p>
@@ -454,7 +465,7 @@ export default function DocsPage() {
           notification targets set up in Cribl (System Messages, which is the Cribl notification bell; Webhook, Slack, PagerDuty, Amazon SNS,
           Email), the same ones Cribl Search alerts use. Email targets need recipients. Under <em>Test before the run</em>, <em>Send test email</em> sends one now and shows
           Cribl&apos;s error if it can&apos;t. <em>Send test message</em> puts a test message in System Messages now, and <em>Send test alert</em>
-          sends a test through the same path as a run&apos;s alert to every picked target, within about 10 minutes. Notifications have
+          sends a test through the same path as a run&apos;s alert to every picked target, within about 1 to 3 minutes. Notifications have
           <em>Include search results</em> on, so the alert rows are in the message. No target yet? Choose <em>New target…</em> to create a Slack, Webhook, PagerDuty, Amazon
           SNS or Email target without leaving the app. You review exactly what will be created before it is saved. Targets are shared
           across your Cribl org (Cribl Search alerts can use them too), creating one usually needs an admin role, and secrets such as
@@ -462,11 +473,12 @@ export default function DocsPage() {
         </p>
         <p>
           Cribl only sends notifications from scheduled saved searches, so the app does it this way: when the run finishes, it writes
-          one alert event to the Lake dataset <code>search_splitter_alerts</code> (kept 30 days). The first alert to a target also
-          creates a saved search, <code>search_splitter_alert_&lt;target&gt;</code>, that runs every 5 minutes, finds alerts addressed
-          to that target and notifies it with the run name, status and chunk counts. Notifications arrive within about 10 minutes.
-          Each of those saved searches searches every 5 minutes while it exists, so the app deletes it 30 minutes after its last alert and
-          creates it again for the next one; <em>Health</em> lists them under <em>Alert searches</em>, with <em>Delete</em>. Older runs that sent their alert to Stream still do. Every notification also shows in System Messages.
+          one alert event to the Lake dataset <code>search_splitter_alerts</code> (kept 30 days), then creates a saved search for that
+          alert, <code>search_splitter_alert_&lt;alert&gt;</code>, scheduled once for the next whole minute (at least a minute
+          away). It reads only that alert&apos;s event and notifies every picked target once, with the run name, status and chunk counts.
+          Cribl sends it about 1 to 3 minutes after the run finishes, whether it completed, failed or ended with errors, plus the
+          target&apos;s own delivery time. The app deletes each alert search about 30 minutes later; <em>Health</em> lists them under
+          <em>Alert searches</em>, with <em>Delete</em>. Older runs that sent their alert to Stream still do. Every notification also shows in System Messages.
         </p>
         <p>
           <strong>No email?</strong> Open Logs: &quot;Cribl sent the alert notification …&quot; means it left Cribl, and delivery happens outside
@@ -586,8 +598,14 @@ export default function DocsPage() {
             Cribl Lake Destinations the run created (unless another Route or Output Router still sends to one); Lake datasets and their
             events stay, and so does the Cribl HTTP Source if the run turned it on. You can instead only disable the Route, or keep
             everything. Stream keeps running the old version until you <strong>commit and deploy</strong> again: the run page shows a
-            dialog and an alert with the files and the group. Retry puts the Route back. A cleanup that fails doesn&apos;t change the run&apos;s outcome; the run page&apos;s <em>Stream routing</em>
+            dialog and numbered steps with the files and the group, and checks every 30 seconds (for up to a day; <em>Check again</em> after that) until the cleanup is live. The Runs list shows <em>Cleanup: commit and deploy in Stream</em> until then. The card then lists what was removed and what was kept, with a link to open each Lake dataset the run created in Datasets to delete it. Retry puts the Route back. A cleanup that fails doesn&apos;t change the run&apos;s outcome; the run page&apos;s <em>Stream routing</em>
             card shows why and offers <strong>Clean up now</strong>, which can also remove a Route you kept.
+          </li>
+          <li>
+            <strong>Steps and banner.</strong> Wherever you must act in Stream the app shows numbered steps: open Worker Group G in
+            Stream (a link to its Routes page, where Commit &amp; Deploy is), commit the listed files (<em>Copy commit message</em>), deploy
+            G, and the app carries on by itself. A banner on every page, <em>Stream needs you: commit and deploy</em>, names each group and
+            the runs waiting on it.
           </li>
           <li>
             <strong>Dialogs.</strong> The run page shows <em>Commit and deploy in Stream to start sending</em> while the run is on hold, and

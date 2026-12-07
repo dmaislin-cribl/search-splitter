@@ -1,15 +1,16 @@
 import { RouterProvider, Toast, VerticalNavigation } from '@capra/core';
 import { ClockOutlined, Cog, Database, HomeOutlined, Lightbulb, Plus, CircleInfo, QuestionCircleOutlined, Search, Copilot, Table, MonitoringOutlined, Bookmark, FileTextOutlined } from '@capra/icons';
 import { forwardRef, useState, type AnchorHTMLAttributes } from 'react';
-import { Link as RouterLink, Route, Routes, useHref, useLocation, useNavigate, type NavigateOptions } from 'react-router-dom';
+import { Link as RouterLink, Navigate, Route, Routes, useHref, useLocation, useNavigate, type NavigateOptions } from 'react-router-dom';
 import AssistantDrawer from './components/AssistantDrawer';
 import ErrorBoundary from './components/ErrorBoundary';
+import StreamActionBanner from './components/StreamActionBanner';
 import { JobViewerProvider } from './components/JobViewer';
 import { TourProvider, useTour } from './components/Tour';
 import WelcomePage, { useWelcomeOnStart } from './pages/WelcomePage';
 import { AppStateProvider } from './lib/hooks';
 import DatasetDetailPage from './pages/DatasetDetailPage';
-import DatasetsPage from './pages/DatasetsPage';
+import CleanupPage from './pages/CleanupPage';
 import ExplorePage from './pages/ExplorePage';
 import DocsPage from './pages/DocsPage';
 import NewRunPage from './pages/NewRunPage';
@@ -76,7 +77,7 @@ export default function App() {
               <VerticalNavigation.Item as={NavLink} label="Datasets" icon={<Table />} href="/explore" isActive={is('/explore')} />
               <VerticalNavigation.Item as={NavLink} label="Search jobs" icon={<Search />} href="/jobs" isActive={is('/jobs')} />
               <VerticalNavigation.Item as={NavLink} label="Logs" icon={<FileTextOutlined />} href="/logs" isActive={is('/logs')} />
-              <VerticalNavigation.Item as={NavLink} label="Cache datasets" icon={<Database />} href="/datasets" isActive={is('/datasets')} />
+              <VerticalNavigation.Item as={NavLink} label="Cleanup" icon={<Database />} href="/cleanup/stream" isActive={is('/cleanup')} />
             </VerticalNavigation.ItemList>
             <VerticalNavigation.Footer>
               <VerticalNavigation.Item as={NavLink} label="Welcome" icon={<CircleInfo />} href="/welcome" isActive={is('/welcome')} />
@@ -91,12 +92,15 @@ export default function App() {
           <main className="main">
             <JobViewerProvider>
             <ErrorBoundary resetKey={pathname}>
+            {pathname !== '/welcome' && <StreamActionBanner />}
             <Routes>
               <Route path="/" element={<RunsPage />} />
               {/* keyed by location: picking a template or "Run again" while on New run loads its settings */}
               <Route path="/runs/new" element={<NewRunPage key={location.key} />} />
               <Route path="/runs/:id/*" element={<RunDetailPage />} />
-              <Route path="/datasets" element={<DatasetsPage />} />
+              <Route path="/datasets" element={<Navigate to="/cleanup/cache" replace />} />
+              <Route path="/cleanup" element={<Navigate to="/cleanup/stream" replace />} />
+              <Route path="/cleanup/:tab" element={<CleanupPage />} />
               <Route path="/explore" element={<ExplorePage />} />
               <Route path="/explore/:id/*" element={<DatasetDetailPage />} />
               <Route path="/jobs" element={<JobsPage />} />

@@ -3,6 +3,54 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.9
+
+- **Clear steps whenever Stream needs you.** Routing a replay to Stream needs two commits and deploys
+  that only you can do: one before the run sends and one after it, to make the cleanup live. Each
+  time, the app now shows numbered steps: open Worker Group G in Stream (a link to its Routes page,
+  where Commit & Deploy is), commit the listed files (with Copy commit message), deploy G, and the app
+  carries on by itself. They appear on the Start confirmation as a preview, in the run's dialog, on
+  its Stream routing card and on the Cleanup page. A banner at the top of every page, **Stream needs
+  you: commit and deploy**, names each group and the runs waiting on it.
+- **The app now sees when a cleanup is live.** After a run removes its Route, Output Router and
+  Cribl Lake Destinations, it checks every 30 seconds, for up to a day, and marks the cleanup live
+  once the group runs a new version. Use **Check again** after that. Until then the Runs list shows
+  **Cleanup: commit and deploy in Stream** under Needs attention. The Stream routing card lists what
+  was removed and what was kept. For each Lake dataset the run created, it says the dataset holds
+  the replayed events and links to it in **Datasets**, where you delete it.
+- **New Cleanup page** (menu Cleanup, replacing Cache datasets). Its tabs:
+  - **Stream items:** the app's Routes, Output Routers and Lake Destinations in every Worker Group,
+    with who added them and what still uses them. Delete a left-over one after a confirmation, then
+    commit and deploy.
+  - **Lake datasets:** the datasets the app created, each with a link to delete it in Datasets. The
+    app never deletes them.
+  - **Cache datasets.**
+  - **Alert searches:** moved here from Health.
+  - **Other:** Cribl HTTP Sources a run turned on.
+
+  The old `/datasets` link opens the Cache datasets tab. No new permissions.
+- **Datasets no longer has a Dataset Intelligence column.** Each dataset's Dataset Intelligence tab is
+  unchanged.
+- **Alerts leave Cribl in about 1 to 3 minutes instead of 6 to 10.** Until now each target had one
+  saved search that ran every 5 minutes over the alerts from 10 to 5 minutes earlier. Now each alert
+  (success, failure or errors, and Send test alert) writes its event and then gets its own saved
+  search, `search_splitter_alert_<alert>`, scheduled once for the next whole minute at least a minute
+  away, with Cribl's random start delay (jitter) turned off. It reads only that alert's event, with
+  one notification per target, so each target is notified once. The app deletes it about
+  30 minutes later, and also deletes the per-target searches earlier versions kept. New alert events
+  don't carry the field those older searches matched, so a leftover one can't send them again.
+  The app no longer updates notifications in place, so the PATCH notification grant is gone.
+- **The alert search cleanup no longer retries what it can't delete.** A search made by **Send test
+  alert** in the browser belongs to the user who sent it, and Cribl refuses the app's engine when it
+  tries to delete it (HTTP 403). The cleanup used to try again every 10 minutes. Now it records the
+  refusal (KV `alertforeign/<id>`) and stops, and **Cleanup > Alert searches** says so, with **Delete**
+  (which runs as you).
+- **Start this run? fits on screen again.** On New run, the Start confirmation was a narrow alert that
+  grew with its text, so for a run routed to Stream (with Lake staging and the list of Stream changes)
+  it ran off the bottom of the screen and its Start run button couldn't be reached. It is now a wide
+  dialog whose text scrolls, with Cancel and Start run always visible at the bottom, and the
+  explanation is split into short paragraphs. The approval dialog (Approve and start) uses the same one.
+
 ## 1.3.8
 
 - Version bump. No changes since 1.3.7 yet; later changes before the release go in this section.
