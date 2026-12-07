@@ -3,6 +3,20 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.15
+
+- **Re-partition by hour.** Datasets now shows how each dataset is partitioned. Sources partitioned only by day, such as
+  Amazon Security Lake (`…/eventDay=20230428/…`), are marked **By day** and offer **Re-partition by hour**. It exports the
+  source into a new Cribl Lake dataset, which Cribl partitions by hour:
+  - **Event time** sets each event's `_time` from its own field (for Security Lake, `time` in milliseconds), so a day's events
+    don't all land in one hour. **Check event time** shows how many hours a sample spans before and after.
+  - The new dataset is **Parquet**, with up to three **Lake Partitions** taken from the source's path (such as source and region).
+  - Chunks are suggested as whole days, because shorter chunks each list the whole day of objects again. The Recommended
+    approach card says so and offers **Use 1-day chunks**.
+- Event time works with every delivery that writes, and Billy and AI clients can use it (`eventTimeField`, `lakeFormat`, `lakePartitions`).
+- Help, the Tour and the Welcome page describe Re-partition by hour.
+- The New run summary's buttons wrap instead of spilling over the form when the column is narrow.
+
 ## 1.3.14
 
 - **Progress dialogs close themselves.** *Checking the Lake cache*, *Checking the counts* and the

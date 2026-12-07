@@ -3,7 +3,7 @@ import { validateNotify } from './notify.js';
 import { validateDestinations } from './deliver.js';
 import { TARGET_SEP } from './store.js';
 import { countChunks, planChunks } from './chunking.js';
-import { checkQuery, validateExportTarget, validateExtraField, validateSendTarget } from './query.js';
+import { checkQuery, validateEventTime, validateExportTarget, validateExtraField, validateSendTarget } from './query.js';
 import { resolveTags, validateTags } from './tags.js';
 import { plannedSetups } from './streamRouting.js';
 import { CACHE_DATASET_PREFIX, type EngineKind, type Run, type RunConfig, type RunSummary, type Settings } from './types.js';
@@ -39,6 +39,10 @@ export function validateConfig(config: RunConfig, settings: Settings): string[] 
   for (const f of config.extraFields) {
     const e = validateExtraField(f);
     if (e) errors.push(e);
+  }
+  if (config.eventTime) {
+    const e = validateEventTime(config.eventTime);
+    if (e) errors.push(`Event time: ${e}`);
   }
   if (config.tags?.templates.length) {
     const e = validateTags(config.tags);

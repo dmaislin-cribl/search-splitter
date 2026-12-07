@@ -12,7 +12,7 @@ export const BIG_EXPORT_BYTES = 1e12;
 /** Without a size scan, a range this long counts as big. */
 export const BIG_EXPORT_RANGE_SECONDS = 30 * 86_400;
 
-export type AdviceAction = 'use-send' | 'drop-sort' | 'tune-on';
+export type AdviceAction = 'use-send' | 'drop-sort' | 'tune-on' | 'event-time' | 'align-day';
 
 export interface Advice {
   id: AdviceAction | 'gather-stages';
@@ -38,6 +38,12 @@ export interface AdviceInput {
   tuneConcurrency: boolean;
   /** Lake cache runs: how many destinations it delivers to. */
   destinations?: number;
+  /** The source is partitioned coarser than an hour (shared/partitions.ts). */
+  partition?: { summary: string; daySeconds?: number; eventTimeSet: boolean; field?: string };
+  /** The chunk size in seconds. */
+  chunkSeconds?: number;
+  /** Run start, epoch seconds (for day alignment). */
+  earliest?: number;
 }
 
 const SORTS = new Set(['sort', 'order']);
@@ -92,6 +98,30 @@ export function approachAdvice(input: AdviceInput): Advice[] {
       gains: onlySorts ? ['Each executor sends its own events, in parallel.', 'Nothing about which events are sent changes.'] : ['Each executor sends its own events, in parallel.'],
       costs: onlySorts ? ['Events arrive in the order each executor finds them, not sorted (they were only sorted within a chunk before).'] : ['The destination receives raw events, not the result of this stage, unless Stream does it.'],
       action: fixed && fixed !== input.query.trim() ? { kind: 'drop-sort', label: `Remove ${gathers.join(', ')}`, query: fixed } : undefined,
+    });
+  }
+
+  const p = input.partition;
+  if (p && writes && !p.eventTimeSet) {
+    out.push({
+      id: 'event-time',
+      title: 'Write each event under its own hour',
+      why: `${p.summary} A search over it lists a whole day of objects even for one hour, and its events can all carry the partition's time. Cribl Lake partitions what it stores by _time down to the hour, so set each event's _time from ${p.field ?? 'its own time field'} as it is written. Later searches on the destination then read only the hours they ask for.`,
+      gains: ['The destination is partitioned by the hour of each event, not by the day it was stored under.', 'Searches over a few hours read a few hours of files.'],
+      costs: ['Events without the field keep the time the source gave them. Use Check event time first.'],
+      action: { kind: 'event-time', label: 'Set Event time' },
+    });
+  }
+  if (p?.daySeconds && input.chunkSeconds && input.chunkSeconds < p.daySeconds) {
+    const n = Math.round(p.daySeconds / input.chunkSeconds);
+    const offset = input.earliest !== undefined ? input.earliest % p.daySeconds : 0;
+    out.push({
+      id: 'align-day',
+      title: 'Use whole-day chunks for a day-partitioned source',
+      why: `Each chunk shorter than a day still lists and reads that whole day of objects, so ${n} chunks read the same day's files ${n} times. One-day chunks read each day once${offset ? ', best with the range starting at midnight UTC' : ''}.`,
+      gains: [`About ${n} times less listing and reading of the source.`],
+      costs: ['Each chunk holds a day of events, so a failed chunk redoes a day.'],
+      action: { kind: 'align-day', label: 'Use 1-day chunks' },
     });
   }
 

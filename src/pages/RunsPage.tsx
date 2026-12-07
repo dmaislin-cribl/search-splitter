@@ -21,7 +21,7 @@ import {
   Spinner,
   IconButton,
 } from '@capra/core';
-import { Copy, Database, Lakehouse, Plus, Search, Stream, Trash, Upload } from '@capra/icons';
+import { Copy, Database, Lakehouse, PartitionOutlined, Plus, Search, Stream, Trash, Upload } from '@capra/icons';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { Selection } from 'react-aria-components';
 import { useNavigate } from 'react-router-dom';
@@ -60,6 +60,7 @@ const ICONS: Record<TemplateId, ReactNode> = {
   backfill: <Stream />,
   stage: <Database />,
   migrate: <Lakehouse />,
+  repartition: <PartitionOutlined />,
   'export-lake': <Upload />,
   summarize: <Search />,
   search: <Search />,

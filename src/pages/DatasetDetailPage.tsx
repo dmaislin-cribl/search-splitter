@@ -18,11 +18,13 @@ import {
   defineColumns,
   type Key,
 } from '@capra/core';
-import { Lakehouse, Play, Plus, Reload, Robot, Search, Trash } from '@capra/icons';
+import { Lakehouse, PartitionOutlined, Play, Plus, Reload, Robot, Search, Trash } from '@capra/icons';
 import { useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import type { DatasetIntelligence } from '../../shared/api';
 import { kqlString } from '../../shared/query';
+import { partitionAdvice } from '../../shared/partitions';
+import { repartitionState } from '../lib/templates';
 import { ADDITIVE, profileFields, sampleQuery, withSummarize, type AggFn, type Aggregation, type FieldProfile } from '../../shared/schema';
 import { Metric } from '../components/common';
 import { useDatasetDelete } from '../components/DeleteDatasetModal';
@@ -84,6 +86,7 @@ export default function DatasetDetailPage() {
 
   const { data: datasets } = usePolled(() => api.searchDatasets(), 120_000);
   const ds = datasets?.find((d) => d.id === id);
+  const parts = ds ? partitionAdvice(ds) : undefined;
   const del = useDatasetDelete(() => navigate('/explore'));
   const deletable = ds ? del.check(ds) : undefined;
 
@@ -133,8 +136,13 @@ export default function DatasetDetailPage() {
             {ds && deletable?.ok && (
               <Button appearance="danger" variant="secondary" leadingIcon={Trash} onClick={() => del.ask(ds)}>Delete dataset</Button>
             )}
+            {parts?.coarse && (
+              <Button variant="primary" leadingIcon={PartitionOutlined} onClick={() => navigate('/runs/new', { state: repartitionState(id) })}>
+                Re-partition by hour
+              </Button>
+            )}
             {ds?.migratable && (
-              <Button variant="primary" leadingIcon={Lakehouse} onClick={() => navigate('/runs/new', { state: migrateState(id) })}>
+              <Button variant={parts?.coarse ? 'secondary' : 'primary'} leadingIcon={Lakehouse} onClick={() => navigate('/runs/new', { state: migrateState(id) })}>
                 Migrate to Lakehouse
               </Button>
             )}
@@ -148,6 +156,16 @@ export default function DatasetDetailPage() {
         <div className="span-3"><Metric help="Fields seen in the sampled events. Change the sample window or size below." label="Fields found" value={sample ? fmtNum(sample.fields.length) : '—'} hint={sample ? `In ${fmtNum(sample.events)} sampled events` : undefined} /></div>
         <div className="span-3"><Metric help="A reference file Cribl AI writes so Search investigations can pick datasets and write queries." label="Dataset Intelligence" value={ds?.intelligenceEnabled === undefined ? 'Unknown' : ds.intelligenceEnabled ? 'On' : 'Off'} /></div>
         <div className="span-3"><Metric label="Description" value={ds?.description || '—'} /></div>
+        {parts?.coarse && (
+          <div className="span-12">
+            <Alert appearance="warning" title={parts.summary}>
+              {`A search over ${id} lists and reads a whole ${parts.layout?.timeUnit === 'none' ? 'path' : parts.layout?.timeUnit ?? 'day'} of objects, even for one hour. Re-partition by hour rewrites it into a Cribl Lake dataset partitioned by hour${parts.partitions.length ? ` and ${parts.partitions.join(', ')}` : ''}, with each event filed under its own time${parts.eventTime ? ` (from ${parts.eventTime.field})` : ''}. Later searches then read only the hours they ask for.`}
+            </Alert>
+          </div>
+        )}
+        {parts && !parts.coarse && parts.layout && (
+          <div className="span-12"><Text variant="body-sm-normal" color="subtle">{parts.summary}</Text></div>
+        )}
 
         {(tab === 'fields' || tab === 'summarize') && (
           <div className="span-12 panel row">

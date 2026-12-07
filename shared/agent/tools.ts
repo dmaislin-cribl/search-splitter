@@ -12,6 +12,7 @@
 //
 // The catalog is published in MCP tool shape (name, description, inputSchema, annotations).
 
+import { partitionAdvice } from '../partitions.js';
 import { checkCriblHttp, CRIBL_HTTP_ID, describeStreamChanges, pickableOutputs, plannedSetups, planStreamChanges, readPreflight, routedTargets, routingSummary } from '../streamRouting.js';
 import { describeDestination, runDestinations } from '../deliver.js';
 import { alertEvents, NOTIFY_TYPES, pickableTargets } from '../notify.js';
@@ -200,6 +201,10 @@ const SPEC_SCHEMA: Json = {
     newEngineSize: { type: 'string', description: 'Create that engine at this size (3xsmall … 2xlarge).' },
     lakeVersion: { type: 'string', enum: ['v1', 'v2'] },
     datasetSuffix: { type: 'boolean', description: 'Add _YYYYmmddHH to a new dataset name. Default true.' },
+    lakeFormat: { type: 'string', enum: ['parquet', 'json'], description: 'export-lake + createDataset: storage format of the new Lake dataset. Parquet searches faster. Omit = Cribl default (JSON).' },
+    lakePartitions: { type: 'array', maxItems: 3, items: { type: 'string' }, description: 'export-lake + createDataset: up to 3 Lake Partitions, low-cardinality fields, broad first. Time partitions to the hour are automatic.' },
+    eventTimeField: { type: 'string', description: 'Set each event\'s _time from this epoch field before it is written, so a day-partitioned source (list_datasets says repartition) lands under each event\'s own hour. Amazon Security Lake: time.' },
+    eventTimeUnit: { type: 'string', enum: ['auto', 's', 'ms', 'us', 'ns'], description: 'Unit of eventTimeField. Default auto. Amazon Security Lake: ms.' },
     deleteCacheAfterSend: { type: 'boolean' },
     autoSend: { type: 'boolean', description: 'lake: send without waiting for send_cache.' },
     rowLimit: { type: 'number' },
@@ -821,7 +826,7 @@ export const AGENT_TOOLS: AgentTool[] = [
     inputSchema: { type: 'object', properties: {} },
     async run(ctx) {
       const ds = await ctx.api.searchDatasets();
-      return ok(ds.map((d) => ({ id: d.id, type: d.type, provider: d.provider, lakehouse: d.lakehouse, migratable: d.migratable, description: d.description })));
+      return ok(ds.map((d) => { const p = partitionAdvice(d); return { id: d.id, type: d.type, provider: d.provider, lakehouse: d.lakehouse, migratable: d.migratable, description: d.description, partitions: p.summary, ...(p.coarse ? { repartition: `Coarser than an hour: suggest the Re-partition by hour goal (Export to Lake with eventTime ${p.eventTime ? `${p.eventTime.field}/${p.eventTime.unit}` : '<event time field>'}, Parquet${p.partitions.length ? `, Lake Partitions ${p.partitions.join(', ')}` : ''}) and 1-day chunks.` } : {}) }; }));
     },
   },
   {

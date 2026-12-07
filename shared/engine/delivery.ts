@@ -5,7 +5,7 @@ import { lakeNameConflict } from '../datasets.js';
 import { deliveryProgress, deliveryQuery, deliveryTag, describeDestination, newEngineDestinations, planDeliveries } from '../deliver.js';
 import { finalSendQuery } from '../query.js';
 import type { CacheDestination, DeliveryBatch, Run } from '../types.js';
-import { type EngineDeps, LAUNCH_GRACE_MS, errMessage, isTransient, log, permissionHint } from './core.js';
+import { type EngineDeps, LAUNCH_GRACE_MS, createLakeDatasetLogged, errMessage, isTransient, log, permissionHint } from './core.js';
 import { ENGINE_DEAD, ENGINE_READY_TIMEOUT_MS } from './exports.js';
 import { cleanupAndFinish, setFinal } from './step.js';
 
@@ -143,7 +143,7 @@ async function prepareDestination(run: Run, d: CacheDestination, deps: EngineDep
     } else {
       const conflict = lakeNameConflict(x.datasetId, await deps.api.listDatasets(x.lakeId ?? 'default'));
       if (conflict) throw new Error(conflict);
-      created = await deps.api.createDataset(x.lakeId ?? 'default', x.datasetId, x.create.retentionDays, `Created by Search Splitter for run "${run.config.name}".`, x.create.searchVersion);
+      created = await createLakeDatasetLogged(run, deps, x.lakeId ?? 'default', x.datasetId, x.create, `Created by Search Splitter for run "${run.config.name}".`);
     }
     cache.destReady = [...(cache.destReady ?? []), d.id];
     log(run, now, 'info', created ? `Created ${describeDestination(d)}.` : `${describeDestination(d)} already exists; delivering into it.`);

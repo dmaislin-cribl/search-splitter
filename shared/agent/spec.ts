@@ -8,7 +8,7 @@ import { chunkLabel, type ChunkUnit } from '../chunking.js';
 import { CUSTOM_URL_GROUP, lakeOutputId } from '../query.js';
 import { cacheDatasetId } from '../runs.js';
 import { DEFAULT_TAG_FIELD } from '../tags.js';
-import { ENGINE_SIZES, type CacheDestination, type EngineSize, type ExtraField, type LakeSearchVersion, type RunConfig, type Settings, type StreamRouting, type TimeZoneMode } from '../types.js';
+import { ENGINE_SIZES, type CacheDestination, type EngineSize, type EventTimeUnit, type ExtraField, type LakeFormat, type LakeSearchVersion, type RunConfig, type Settings, type StreamRouting, type TimeZoneMode } from '../types.js';
 
 export type SpecDelivery = 'search' | 'direct' | 'lake' | 'export-lake' | 'export-search';
 export const SPEC_DELIVERIES: SpecDelivery[] = ['search', 'direct', 'lake', 'export-lake', 'export-search'];
@@ -145,6 +145,12 @@ export interface RunSpec {
   lakeVersion?: LakeSearchVersion;
   /** Add _YYYYmmddHH to a new dataset's name (default on). */
   datasetSuffix?: boolean;
+  /** export-lake with createDataset: Parquet or JSON, and up to 3 Lake Partitions. */
+  lakeFormat?: LakeFormat;
+  lakePartitions?: string[];
+  /** Set each event's _time from this field before it is written (Re-partition by hour). */
+  eventTimeField?: string;
+  eventTimeUnit?: EventTimeUnit;
   /** lake: delete the cache after a successful send (default on), send without asking (default off). */
   deleteCacheAfterSend?: boolean;
   autoSend?: boolean;
@@ -271,7 +277,7 @@ export function configFromSpec(spec: RunSpec, settings: Settings, opts: { runId:
           lakeId: exportKind === 'lake' ? settings.lakeId : undefined,
           create: spec.createDataset
             ? exportKind === 'lake'
-              ? { retentionDays: retention, searchVersion: lakeVersion, suffix: suffix || undefined }
+              ? { retentionDays: retention, searchVersion: lakeVersion, suffix: suffix || undefined, format: spec.lakeFormat, partitions: spec.lakePartitions?.length ? spec.lakePartitions : undefined }
               : { retentionDays: retention, engineId: (spec.engine ?? '').trim(), newEngine: spec.newEngineSize ? { tierSize: spec.newEngineSize } : undefined, suffix: suffix || undefined }
             : undefined,
           tag: true,
@@ -300,6 +306,7 @@ export function configFromSpec(spec: RunSpec, settings: Settings, opts: { runId:
     timeZone: spec.timeZone ?? settings.defaultTimeZone,
     extraFields: (spec.extraFields ?? []).filter((f) => f?.name?.trim()),
     tags: spec.tags?.length ? { field: DEFAULT_TAG_FIELD, templates: spec.tags, values: [] } : undefined,
+    eventTime: spec.eventTimeField?.trim() ? { field: spec.eventTimeField.trim(), unit: spec.eventTimeUnit ?? 'auto' } : undefined,
     maxResults: spec.maxResults,
     targetEvents: spec.chunk ? undefined : spec.targetEvents,
     adaptive: spec.adaptive ?? true,

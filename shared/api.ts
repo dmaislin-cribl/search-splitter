@@ -5,7 +5,7 @@ import type { UsageGroup } from './usageGroups.js';
 //   - in tests:        a fake fetch
 // Every path used here must be declared in config/policies.yml (policiesOnly / Strict mode).
 
-import type { LakeSearchVersion } from './types.js';
+import type { LakeLayout, LakeSearchVersion } from './types.js';
 import type { GitStatus, RoutesTable } from './streamRouting.js';
 import { ALERT_SEARCH_PREFIX, assertAppId, CRIBL_HTTP_ID } from './ids.js';
 import type { StoredNotification, SystemMessage } from './notify.js';
@@ -79,6 +79,11 @@ export interface SearchDataset {
   intelligenceEnabled?: boolean;
   /** Lakehouse datasets: the engine that hosts it. */
   engine?: string;
+  /** Federated datasets (S3, Amazon Security Lake…): the object path template, with its partition
+   * tokens such as `${region}` and `${_time:%Y%m%d}` (shared/partitions.ts reads it). */
+  path?: string;
+  /** Federated datasets: the bucket or container. */
+  bucket?: string;
 }
 
 export type IntelligenceStatus = 'processing' | 'complete' | 'partial' | 'failed';
@@ -693,13 +698,32 @@ export class CriblApi {
    * Creates a Lake dataset. `searchVersion` sets `searchConfig.searchVersion`; leaving it out lets
    * Cribl pick its default (v1). Cribl answers 403 to v2 when Search v2 is not licensed or enabled.
    */
-  async createDataset(lakeId: string, id: string, retentionDays: number, description: string, searchVersion?: LakeSearchVersion): Promise<boolean> {
-    const res = await this.call(this.datasets(lakeId), {
+  async createDataset(lakeId: string, id: string, retentionDays: number, description: string, searchVersion?: LakeSearchVersion, layout?: LakeLayout): Promise<boolean> {
+    return (await this.createLakeDataset(lakeId, id, retentionDays, description, searchVersion, layout)).created;
+  }
+
+  /**
+   * createDataset, saying whether Cribl took the layout. `layout` adds `format` and `acceleratedFields`
+   * (Lake Partitions). When Cribl answers 400 to a body with a layout, the dataset is created again
+   * without it, so the run still goes ahead, and `layoutRefused` carries Cribl's reason.
+   */
+  async createLakeDataset(lakeId: string, id: string, retentionDays: number, description: string, searchVersion?: LakeSearchVersion, layout?: LakeLayout): Promise<{ created: boolean; layoutRefused?: string }> {
+    const extras: Record<string, unknown> = {};
+    if (layout?.format) extras.format = layout.format;
+    if (layout?.partitions?.length) extras.acceleratedFields = layout.partitions.slice(0, 3);
+    const post = (withLayout: boolean) => this.call(this.datasets(lakeId), {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id, retentionPeriodInDays: retentionDays, description, ...(searchVersion ? { searchConfig: { searchVersion } } : {}) }),
+      body: JSON.stringify({ id, retentionPeriodInDays: retentionDays, description, ...(searchVersion ? { searchConfig: { searchVersion } } : {}), ...(withLayout ? extras : {}) }),
     });
-    if (res.status === 409) return false;
+    let res = await post(true);
+    let layoutRefused: string | undefined;
+    if (res.status === 400 && Object.keys(extras).length) {
+      layoutRefused = (await res.text().catch(() => '')).slice(0, 300) || 'HTTP 400';
+      res = await post(false);
+    }
+    const done = (created: boolean) => ({ created, ...(layoutRefused ? { layoutRefused } : {}) });
+    if (res.status === 409) return done(false);
     if (res.status === 403 && searchVersion === 'v2') {
       const body = await res.text().catch(() => '');
       if (/v2|licen/i.test(body)) {
@@ -708,7 +732,7 @@ export class CriblApi {
       throw new Error(`HTTP 403 Forbidden: ${body.slice(0, 300)}`);
     }
     if (!res.ok) return toError(res);
-    return true;
+    return done(true);
   }
 
   async deleteDataset(lakeId: string, id: string): Promise<void> {
@@ -821,6 +845,8 @@ export class CriblApi {
           migratable: !!type && MIGRATABLE_TYPES.test(type),
           intelligenceEnabled: typeof d.intelligenceEnabled === 'boolean' ? d.intelligenceEnabled : undefined,
           engine: typeof d.engine === 'string' ? d.engine : undefined,
+          path: typeof d.path === 'string' && d.path ? d.path : undefined,
+          bucket: typeof d.bucket === 'string' && d.bucket ? d.bucket : undefined,
         };
       })
       .sort((a, b) => a.id.localeCompare(b.id));

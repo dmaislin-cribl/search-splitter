@@ -19,10 +19,10 @@ There are three ways to install. All three give you the same app, and upgrading 
 Choose **Import from URL** and paste:
 
 ```
-https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.14/search-splitter-1.3.14.tgz
+https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.15/search-splitter-1.3.15.tgz
 ```
 
-That link installs version 1.3.14. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
+That link installs version 1.3.15. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
 
 ### Option 2: Import from Git
 
@@ -37,10 +37,10 @@ Leave the branch or tag empty. [search-splitter-app](https://github.com/dmaislin
 ### Option 3: Download the release and import from file
 
 1. Open the [latest release](https://github.com/dmaislin-cribl/search-splitter/releases/latest).
-2. Under **Assets**, download `search-splitter-1.3.14.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
+2. Under **Assets**, download `search-splitter-1.3.15.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
 3. In Cribl, choose **Import from file** and select the downloaded `.tgz`.
 
-To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.14.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
+To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.15.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
 
 ### After installing
 
@@ -253,6 +253,20 @@ Each chunk is one Cribl Search search, and a search keeps at most its Usage Grou
 
 Lake exports include `_raw`. Add `| project-away _raw` to the query if the target should not keep it.
 
+### Re-partitioning by hour
+
+Some sources are partitioned only by day. Amazon Security Lake stores objects as `…/region=us-west-2/accountId=…/eventDay=20230428/part-000.parquet`, so a search for one hour still lists and reads every object of that day. **Datasets** shows each dataset's partitions (read from its path template) and marks the ones coarser than an hour **By day**.
+
+1. Choose **Re-partition by hour** on the dataset (Datasets list or the dataset page), or pick the goal of that name in New run.
+2. New run opens as **Export to a Lake dataset**, creating `<dataset>_hourly`. Cribl Lake partitions every dataset by `_time` down to the hour, so the work is making sure each event carries its own time:
+   * **Event time** sets each event's `_time` from one of its fields before it is written (`| extend _time=…`). For Security Lake (OCSF) it is filled in as `time`, in milliseconds. The unit can be seconds, milliseconds, microseconds, nanoseconds, or worked out from each value. Events without the field keep their time.
+   * **Check event time** reads up to 10,000 events from the first day of the range and says how many hours they span, before and after the rewrite. It warns when they all land in one hour or fall outside the run's range (a wrong unit).
+   * **Format**: Parquet (faster searches) is chosen for you; JSON is Cribl's default.
+   * **Lake Partitions**: up to 3 fields with few values each, broad first, offered from the source's path (for Security Lake `source` and `region`; `accountId` is left out because it usually has many values). Searches that filter on them read fewer files.
+3. Chunks are suggested as whole days, because a shorter chunk lists the whole day again: 24 one-hour chunks would read the same day's objects 24 times. The Recommended approach card says so if you pick shorter chunks, and offers **Use 1-day chunks**.
+
+Event time works with every delivery that writes (Export, Lake cache, Direct to Stream), so a Stream Lake Destination also files events by their own hour. If Cribl refuses the format or Lake Partitions when the dataset is created, the run creates it with Cribl's defaults (still partitioned by hour) and says so in its log. No new permissions are needed.
+
 ### Exploring a dataset
 
 Open **Datasets** and choose a dataset.
@@ -364,7 +378,7 @@ If an admin turns Strict mode on, the browser engine is limited to `policies.yml
 | GET, PATCH | `/m/:group/routes/default` | Add the run's Route at the top of the Routing table; later remove or disable only that Route |
 | GET | `/m/:group/version/status`, `/m/:group/version`, `…/version/files`, `/version` | Pre-flight and the hold: uncommitted files, committed changes not yet deployed, and whether the group runs the new version (the group's git log, the files of each newer commit, and the Leader log only to date a deployed commit made for another group) |
 | GET | `/products/stream/groups/:group/configVersion` | Wait until the group runs the new version |
-| GET, POST | `/products/lake/lakes/:lakeId/datasets` | List Lake datasets; create one per Lake cache run, export and destination datasets you ask for, and the `search_splitter_alerts` dataset on the first alert to a target |
+| GET, POST | `/products/lake/lakes/:lakeId/datasets` | List Lake datasets; create one per Lake cache run, export and destination datasets you ask for (with the format and Lake Partitions you choose), and the `search_splitter_alerts` dataset on the first alert to a target |
 | GET, PATCH, DELETE | `/products/lake/lakes/:lakeId/datasets/:id` | Write to and delete a run's cache dataset |
 | GET, POST | `/m/default_search/search/datasets` | List Search datasets, their kind, engine and Dataset Intelligence status; create a Lakehouse dataset on an engine (an export run or a Lake cache destination) |
 | GET, POST | `/m/default_search/search/local_search/engines` | List lakehouse engines with size and status; create one when you choose New engine (an export run or a Lake cache destination) |
@@ -411,6 +425,7 @@ None. The app makes no calls outside Cribl.
 * Exported events are not removed when you stop or delete a run. The `sc_run` and `sc_try` tag fields stay in the target dataset.
 * Auto-split is off for exports, as for Direct to Stream, because a truncated chunk has already written its events.
 * The field schema comes from a sample, so fields that appear rarely may be missing.
+* Re-partition by hour reads a dataset's partitions from the `path` and `bucket` fields of Cribl's dataset list, and creates Lake datasets with `format` and `acceleratedFields` (Lake Partitions). These field names come from Cribl's source code and docs; they, and the KQL of the Event time stage (`todouble`, `iff`, `isnotnull`), haven't been checked on a live workspace yet.
 * Dataset Intelligence needs Cribl AI enabled with its terms accepted, works on log datasets only, and requires permission to manage the dataset. With Strict mode off, it uses your own permissions.
 * A summary run summarizes each chunk separately. Counts, sums, minimums and maximums can be combined across chunks; averages and distinct counts can't.
 * A search job runs in Cribl Search until it finishes, however long, whether or not a browser is open. The app cancels a chunk only after **Cancel a chunk after** (60 minutes by default, up to 24 hours).
@@ -604,7 +619,7 @@ npm run package    # build and pack build/search-splitter-<version>.tgz (bumps t
 |---|---|
 | App Name | Search Splitter |
 | App ID | search-splitter |
-| Version | 1.3.14 |
+| Version | 1.3.15 |
 | Author | David Maislin & Kevin Morris |
 | Support Model | community-built |
 | Support Label | Community Built |

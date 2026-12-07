@@ -37,7 +37,7 @@ import { LATE_RECOUNT_MAX_MINUTES } from '../../shared/countCheck';
 import { rowLimitApplies } from '../../shared/limits';
 import { lakeNameConflict } from '../../shared/datasets';
 import { cacheDatasetId, newRunId, validateConfig, withDatasetSuffix } from '../../shared/runs';
-import { CACHE_DATASET_PREFIX, ENGINE_SIZE_INFO, type AlertEvent, type CacheDestination, type ChunkOrder, type EngineSize, type DeliveryMode, type EngineKind, type ExportKind, type ExtraField, type LakeSearchVersion, type NotifyTarget, type RunConfig, type StreamRouting, type TimeZoneMode } from '../../shared/types';
+import { CACHE_DATASET_PREFIX, ENGINE_SIZE_INFO, type AlertEvent, type CacheDestination, type ChunkOrder, type EngineSize, type DeliveryMode, type EngineKind, type ExportKind, type EventTimeUnit, type ExtraField, type LakeFormat, type LakeSearchVersion, type NotifyTarget, type RunConfig, type StreamRouting, type TimeZoneMode } from '../../shared/types';
 import EngineBanner from '../components/EngineBanner';
 import LakehouseTarget, { NEW_ENGINE } from '../components/LakehouseTarget';
 import FieldsDrawer from '../components/FieldsDrawer';
@@ -46,6 +46,9 @@ import SaveTemplateModal from '../components/SaveTemplateModal';
 import type { RunTemplate } from '../../shared/templates';
 import ResultsLimitPanel from '../components/ResultsLimitPanel';
 import EventTagsPanel from '../components/EventTagsPanel';
+import EventTimePanel from '../components/newrun/EventTimePanel';
+import LakeLayoutFields from '../components/newrun/LakeLayoutFields';
+import { partitionAdvice, partitionSeconds } from '../../shared/partitions';
 import RunAlertPanel, { alertFrom } from '../components/RunAlertPanel';
 import { alertEvents, alertWhenText, describeTarget } from '../../shared/notify';
 import ChunkQueriesDrawer from '../components/ChunkQueriesDrawer';
@@ -158,7 +161,8 @@ export default function NewRunPage() {
   const [exportDataset, setExportDataset] = useState(initial.exportTo?.datasetId ?? from?.export?.create?.baseId ?? from?.export?.datasetId ?? '');
   // New export datasets get _YYYYmmddHH (UTC) by default; Run again keeps the old run's choice.
   const [exportSuffix, setExportSuffix] = useState(from?.export?.create ? !!from.export.create.suffix : true);
-  const [exportCreate, setExportCreate] = useState(false);
+  const repartition = initial.template === 'repartition';
+  const [exportCreate, setExportCreate] = useState(repartition);
   const [exportRetention, setExportRetention] = useState(from?.export?.create?.retentionDays ?? 30);
   const [exportTag, setExportTag] = useState(from?.export?.tag ?? true);
   // tee=true by default so each chunk's events show in its search job; older runs without it were off.
@@ -198,6 +202,12 @@ export default function NewRunPage() {
   const [fields, setFields] = useState<ExtraField[]>(from?.extraFields ?? []);
   // Event tags (off unless Run again had them) and the run's own results limit.
   const [tagsOn, setTagsOn] = useState(!!from?.tags?.templates.length);
+  // Re-partition by hour: _time from the event's own field, and the new Lake dataset's layout.
+  const [eventTimeOn, setEventTimeOn] = useState(!!from?.eventTime || repartition);
+  const [eventField, setEventField] = useState(from?.eventTime?.field ?? '');
+  const [eventUnit, setEventUnit] = useState<EventTimeUnit>(from?.eventTime?.unit ?? 'auto');
+  const [lakeFormat, setLakeFormat] = useState<LakeFormat | undefined>(from?.export?.create?.format ?? (repartition ? 'parquet' : undefined));
+  const [lakePartitions, setLakePartitions] = useState<string[]>(from?.export?.create?.partitions ?? []);
   const [tagField, setTagField] = useState(from?.tags?.field ?? DEFAULT_TAG_FIELD);
   const [tagTemplates, setTagTemplates] = useState<string[]>(from?.tags?.templates ?? ['ss_{YYmmddHH}']);
   const [maxResults, setMaxResults] = useState<number | undefined>(from?.maxResults);
@@ -343,7 +353,9 @@ export default function NewRunPage() {
             lakeId: exportKind === 'lake' ? settings.lakeId : undefined,
             create:
               exportKind === 'lake'
-                ? exportCreate ? { retentionDays: exportRetention, searchVersion: lakeVersion, suffix: exportSuffix || undefined } : undefined
+                ? exportCreate
+                  ? { retentionDays: exportRetention, searchVersion: lakeVersion, suffix: exportSuffix || undefined, format: lakeFormat, partitions: lakePartitions.length ? lakePartitions : undefined }
+                  : undefined
                 : lhMode === 'new'
                   ? {
                       retentionDays: exportRetention,
@@ -378,6 +390,7 @@ export default function NewRunPage() {
     timeZone: tz,
     extraFields: fields.filter((f) => f.name.trim()),
     tags: tagsOn && tagTemplates.length ? { field: tagField.trim(), templates: tagTemplates, values: [] } : undefined,
+    eventTime: eventTimeOn && eventField.trim() ? { field: eventField.trim(), unit: eventUnit } : undefined,
     maxResults,
     targetEvents: sizeBy === 'events' ? targetEvents : undefined,
     adaptive: adaptive || undefined,
@@ -392,6 +405,7 @@ export default function NewRunPage() {
 
   const issues = checkQuery(query, delivery);
   const errors = validateConfig(config, settings);
+  if (eventTimeOn && !eventField.trim()) errors.push('Event time: enter the field that holds each event\'s time, or turn Event time off.');
   if (earliest === undefined) errors.unshift('Enter a valid start date and time.');
   if (latest === undefined) errors.unshift('Enter a valid end date and time.');
   // The name the new dataset gets if the run starts now (with the suffix, the current UTC hour).
@@ -436,6 +450,18 @@ export default function NewRunPage() {
           : !!config.send && !validateSendTarget(config.send);
   const queryDatasets = useMemo(() => datasetsInQuery(query), [query]);
   const queryDataset = queryDatasets[0];
+  // How the source is partitioned (shared/partitions.ts): a day-partitioned source is offered Event
+  // time, Parquet and Lake Partitions once, and chunks are aligned to whole days.
+  const srcDataset = searchDatasets?.find((d) => d.id === queryDataset);
+  const srcAdvice = useMemo(() => (srcDataset ? partitionAdvice(srcDataset) : undefined), [srcDataset]);
+  const prefilledFor = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!srcAdvice?.coarse || !srcDataset || prefilledFor.current === srcDataset.id || from) return;
+    prefilledFor.current = srcDataset.id;
+    if (!eventField.trim() && srcAdvice.eventTime) { setEventField(srcAdvice.eventTime.field); setEventUnit(srcAdvice.eventTime.unit); }
+    if (!lakeFormat) setLakeFormat('parquet');
+    if (!lakePartitions.length) setLakePartitions(srcAdvice.partitions);
+  }, [srcAdvice, srcDataset]); // eslint-disable-line react-hooks/exhaustive-deps
   const tagSuggestions = useMemo(
     () => suggestTags({ datasets: queryDatasets, delivery, exportKind, sourceKinds: queryDatasets.map((d) => searchDatasets?.find((x) => x.id === d)?.type ?? '') }),
     [queryDatasets, delivery, exportKind, searchDatasets],
@@ -584,8 +610,9 @@ export default function NewRunPage() {
       searchCost: est?.cost,
       writeFactor: writes ? DEFAULT_WRITE_FACTOR : 1,
       timeoutSeconds: timeoutMin * 60,
+      partitionSeconds: srcAdvice?.coarse ? (srcAdvice.layout ? partitionSeconds(srcAdvice.layout.timeUnit) : 86_400) : undefined,
     };
-  }, [earliest, latest, rowLimit, settings.maxChunks, settings.maxConcurrency, estimate, delivery, exportKind, exportTee, writes, timeoutMin]);
+  }, [earliest, latest, rowLimit, settings.maxChunks, settings.maxConcurrency, estimate, delivery, exportKind, exportTee, writes, timeoutMin, srcAdvice]);
   const presets = useMemo(() => (sizingInput ? chunkPresets(sizingInput) : []), [sizingInput]);
   const suggestion = useMemo(
     () => presets.find((p) => p.id === preset)?.suggestion ?? presets.find((p) => p.id === 'balanced')?.suggestion ?? (sizingInput ? suggestChunking(sizingInput) : undefined),
@@ -707,8 +734,12 @@ export default function NewRunPage() {
       delivery, exportKind, query, events: estimate?.est?.events, bytes: estimate?.est?.bytes,
       rangeSeconds: earliest !== undefined && latest !== undefined ? latest - earliest : undefined,
       concurrency, tuneConcurrency: tune, destinations: delivery === 'lake' ? destinations.length : undefined,
+      partition: srcAdvice?.coarse
+        ? { summary: srcAdvice.summary, daySeconds: srcAdvice.layout ? partitionSeconds(srcAdvice.layout.timeUnit) : 86_400, eventTimeSet: eventTimeOn && !!eventField.trim(), field: srcAdvice.eventTime?.field }
+        : undefined,
+      chunkSeconds, earliest,
     }),
-    [delivery, exportKind, query, estimate?.est?.events, estimate?.est?.bytes, earliest, latest, concurrency, tune, destinations.length],
+    [delivery, exportKind, query, estimate?.est?.events, estimate?.est?.bytes, earliest, latest, concurrency, tune, destinations.length, srcAdvice, eventTimeOn, eventField, chunkSeconds],
   );
   const [keptAdvice, setKeptAdvice] = useState<Set<string>>(new Set());
   const applyAdvice = (a: Advice) => {
@@ -718,6 +749,14 @@ export default function NewRunPage() {
     } else if (a.action?.kind === 'drop-sort' && a.action.query) {
       setQuery(a.action.query);
       Toast.info('Removed the stage that kept send on one node. Check the results with Test on the first chunk.');
+    } else if (a.action?.kind === 'event-time') {
+      setEventTimeOn(true);
+      if (!eventField.trim() && srcAdvice?.eventTime) { setEventField(srcAdvice.eventTime.field); setEventUnit(srcAdvice.eventTime.unit); }
+      Toast.info('Event time is on. Use Check event time to see the hours the events land in.');
+    } else if (a.action?.kind === 'align-day') {
+      setChunkAmount(1);
+      setUnit('days');
+      Toast.info('Chunks are one day each.');
     } else if (a.action?.kind === 'tune-on') {
       setTune(true);
       Toast.info('Throughput tuning is on.');
@@ -784,6 +823,7 @@ export default function NewRunPage() {
       lines.push(autoSend ? 'Deliver automatically is on: delivery starts once the cache is complete and its totals check out, with no further confirmation.' : 'Deliver automatically is off: when the cache is complete the run waits, and the run page asks you to confirm before anything is delivered.');
     }
     if (delivery === 'search') lines.push('Results stay in Cribl Search; nothing is sent.');
+    if (config.eventTime) lines.push(`Each event's _time is set from ${config.eventTime.field} before it is written, so it is filed under its own hour.`);
     if (delivery === 'export') {
       const c = config.export?.create;
       if (c?.newEngine) {
@@ -792,6 +832,7 @@ export default function NewRunPage() {
       }
       const created = exportKind === 'lake' ? exportCreate : !!c;
       lines.push(`Each chunk writes its events to the ${exportKind === 'lake' ? 'Lake' : 'Search'} dataset "${created ? newDatasetName : exportDataset}"${created ? `, which is created first${c?.engineId ? ` on engine ${c.engineId}` : ''} with ${exportRetention} days retention if it does not exist` : ''}. Written events are not removed if you stop the run.`);
+      if (created && exportKind === 'lake' && (c?.format || c?.partitions?.length)) lines.push(`The new Lake dataset is stored as ${c.format === 'parquet' ? 'Parquet' : 'JSON'}, partitioned by hour${c.partitions?.length ? ` and then by ${c.partitions.join(', ')}` : ''}.`);
       if (exportTag) lines.push('Every event gets sc_run and sc_try fields, so the app can count each chunk exactly afterwards.');
     }
     const changes = planStreamChanges(plannedSetups(runIdPreview, config), (x) => routedTargets(config).find((t) => t.key === x.key)?.send.routing);
@@ -1115,7 +1156,11 @@ export default function NewRunPage() {
                       <NumberField label="Retention (days)" min={1} max={3650} value={exportRetention} onChange={(v) => setExportRetention(Number.isFinite(v) ? v : 30)} />
                       <LakeVersionField value={lakeVersion} onChange={setLakeVersion} />
                     </div>
-                  ) : (
+                  ) : null}
+                  {exportKind === 'lake' && exportCreate && (
+                    <LakeLayoutFields format={lakeFormat} setFormat={setLakeFormat} partitions={lakePartitions} setPartitions={setLakePartitions} pathFields={srcAdvice?.layout?.fields ?? srcAdvice?.partitions ?? []} />
+                  )}
+                  {exportKind === 'lake' && exportCreate ? null : (
                     <SelectField
                       label={`Lake dataset (Lake ${settings.lakeId})`}
                       required
@@ -1229,6 +1274,15 @@ export default function NewRunPage() {
               </div>
             )}
           </div>
+  );
+  const eventTimePanel = (
+          <EventTimePanel
+            on={eventTimeOn} setOn={setEventTimeOn}
+            field={eventField} setField={setEventField}
+            unit={eventUnit} setUnit={setEventUnit}
+            advice={srcAdvice} writes={delivery !== 'search'}
+            query={query} earliest={earliest} latest={latest}
+          />
   );
   const tagsPanel = (
           <EventTagsPanel
@@ -1408,6 +1462,7 @@ export default function NewRunPage() {
             </Text>
             {verifyControl}
           </div>
+          {eventTimePanel}
           {tagsPanel}
         </>
       )}
@@ -1484,6 +1539,7 @@ export default function NewRunPage() {
               if (!t) return;
               setGoalId(t.id);
               setChoice(t.delivery);
+              if (t.id === 'repartition') { setExportCreate(true); setEventTimeOn(true); if (!lakeFormat) setLakeFormat('parquet'); }
               if (t.query && !query.trim()) setQuery(t.query);
             }}>
               {TEMPLATES.map((t) => (
@@ -1524,6 +1580,7 @@ export default function NewRunPage() {
                 {timeB}
               </div>
               {deliveryPanel}
+              {eventTimePanel}
               {tagsPanel}
               {alertPanel}
               {limitsPanel}

@@ -5,7 +5,7 @@ import { rowLimitApplies } from '../limits.js';
 import { exportCountQuery } from '../query.js';
 import type { Run } from '../types.js';
 import { finalize } from './cache.js';
-import { type EngineDeps, VERIFY_DEADLINE_MS, VERIFY_INTERVAL_MS, clip, createDone, createDue, errMessage, log, permissionHint, waitOnTransient } from './core.js';
+import { type EngineDeps, VERIFY_DEADLINE_MS, VERIFY_INTERVAL_MS, clip, createDone, createLakeDatasetLogged, layoutText, createDue, errMessage, log, permissionHint, waitOnTransient } from './core.js';
 import { settleCount } from './counts.js';
 import { setFinal } from './step.js';
 
@@ -52,16 +52,10 @@ export async function createExportDataset(run: Run, deps: EngineDeps): Promise<b
     }
     const conflict = lakeNameConflict(t.datasetId, await deps.api.listDatasets(t.lakeId ?? 'default'));
     if (conflict) throw new Error(conflict);
-    const created = await deps.api.createDataset(
-      t.lakeId ?? 'default',
-      t.datasetId,
-      t.create!.retentionDays,
-      `Created by Search Splitter for run "${run.config.name}".`,
-      t.create!.searchVersion,
-    );
+    const created = await createLakeDatasetLogged(run, deps, t.lakeId ?? 'default', t.datasetId, t.create!, `Created by Search Splitter for run "${run.config.name}".`);
     cache.create = 'completed';
     createDone(run);
-    log(run, now, 'info', created ? `Created Lake dataset ${t.datasetId}${t.create!.searchVersion ? ` (Search ${t.create!.searchVersion})` : ''}.` : `Lake dataset ${t.datasetId} already exists; exporting into it.`);
+    log(run, now, 'info', created ? `Created Lake dataset ${t.datasetId}${t.create!.searchVersion ? ` (Search ${t.create!.searchVersion})` : ''}${layoutText(t.create)}.` : `Lake dataset ${t.datasetId} already exists; exporting into it.`);
     return true;
   } catch (e) {
     if (waitOnTransient(run, now, e, `the ${what}`)) return false;

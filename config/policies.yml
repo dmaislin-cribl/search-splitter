@@ -123,6 +123,8 @@ policies:
   # Lake cache (optional; Cribl.Cloud). One temporary dataset per run, named SearchChunker2_Cache_<runId>.
   # Cleanup > Cache datasets also lists and, when you confirm, deletes the older Search Chunker app's
   # SearchChunker_RunCache_<runId> caches (same grants).
+  # POST also creates the export and Lake Destination datasets you ask for, with the format and Lake Partitions
+  # (acceleratedFields) you choose (Re-partition by hour); if Cribl refuses those, it creates the dataset without them.
   # The app only creates datasets with the first prefix and deletes only those two, but path grants cannot express a
   # prefix, so DELETE is granted on the datasets collection. `export to lake` needs GET + PATCH.
   - object: '/products/lake/lakes/default/datasets'

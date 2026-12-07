@@ -64,6 +64,7 @@ export default function DocsPage() {
           <li><strong>Collect, check, then deliver.</strong> Stage every chunk in a temporary Cribl Lake dataset, verify the totals, then deliver once, with no duplicates, to one or more destinations at the same time.</li>
           <li><strong>Export to a dataset you keep.</strong> Write events to a Cribl Lake dataset or a Lakehouse (Search) dataset, existing or new, with exact per-chunk counts.</li>
           <li><strong>Migrate to Lakehouse.</strong> Copy a Cribl Lake or Amazon S3 dataset into a Lakehouse dataset, chunk by chunk, creating the engine and dataset if needed.</li>
+          <li><strong>Re-partition by hour.</strong> Rewrite a source partitioned only by day, such as Amazon Security Lake, into a Lake dataset partitioned by hour, with each event filed under its own time.</li>
           <li><strong>Summarize a long range.</strong> Run an aggregation over a long range as a chunked run, or build a summary from a dataset&apos;s fields.</li>
           <li><strong>Explore datasets.</strong> See every Search dataset&apos;s fields, types and top values, search it, set up Dataset Intelligence, and delete datasets you created.</li>
           <li><strong>Manage search jobs.</strong> Open any search job in the app: results, events, fields, rerun read-only, and search its results with <code>$vt_results</code>.</li>
@@ -197,7 +198,8 @@ export default function DocsPage() {
           Every Search dataset you can read, with its kind (Lakehouse, Cribl Lake, S3 and others). Open one for tabs: <em>Fields</em>
           (inferred from a sample, with coverage, distinct values, top values and what each field is good for), <em>Summarize</em>
           (build a <code>summarize</code>, preview it, or run it as a chunked run), <em>Search</em>, and <em>Dataset Intelligence</em>.
-          Lake and S3 datasets offer <em>Migrate to Lakehouse</em>; datasets you created can be deleted.
+          Lake and S3 datasets offer <em>Migrate to Lakehouse</em>; datasets you created can be deleted. The <em>Partitions</em>
+          column shows how each one is partitioned; sources coarser than an hour are marked <em>By day</em> and offer <em>Re-partition by hour</em>.
         </p>
         <p>On Datasets, Search jobs and the Cleanup tabs, type in the filter box to show matching rows, use the pills to show one kind or status, and select a column header to sort by it (again to reverse).</p>
         <h3 id="page-search-jobs">Search jobs</h3>
@@ -699,6 +701,18 @@ export default function DocsPage() {
           On the Datasets page, choose <em>Migrate to Lakehouse</em> on a Cribl Lake or Amazon S3 dataset. New run opens with that
           dataset as the query and Export to a Search dataset selected; choose the Lakehouse target, the time range and the chunking.
           Add <code>| project-away _raw</code> if the target should not keep the raw event.
+        </p>
+
+        <h3>Re-partitioning by hour</h3>
+        <p>
+          A source partitioned only by day (Amazon Security Lake writes <code>…/eventDay=20230428/…</code>) makes every search list
+          and read a whole day of objects, even for one hour. Choose <em>Re-partition by hour</em> on the dataset. New run exports it to
+          a new Lake dataset; Cribl Lake partitions every dataset by <code>_time</code> down to the hour. <em>Event time</em> sets each
+          event&apos;s <code>_time</code> from its own field first (for Security Lake, <code>time</code> in milliseconds), so a day&apos;s events
+          don&apos;t all land in one hour. <em>Check event time</em> shows how many hours a sample spans before and after. The new dataset is
+          Parquet, with up to three Lake Partitions taken from the source&apos;s path (such as source and region). Chunks are whole days,
+          because shorter ones each list the whole day again. If Cribl refuses the format or partitions, the dataset is created with
+          Cribl&apos;s defaults and the run log says so.
         </p>
 
         <h3>Datasets, fields and summaries</h3>

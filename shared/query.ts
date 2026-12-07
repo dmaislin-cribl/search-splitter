@@ -1,7 +1,7 @@
 // KQL builders. Every user-supplied value that ends up inside a query string goes through `kqlString`
 // (a JSON-quoted literal) or is validated against a strict identifier pattern first.
 
-import { ENGINE_SIZES, type EventTags, type ExportTarget, type ExtraField, type Run, type RunConfig, type SendTarget } from './types.js';
+import { ENGINE_SIZES, type EventTags, type EventTime, type EventTimeUnit, type LakeLayout, type ExportTarget, type ExtraField, type Run, type RunConfig, type SendTarget } from './types.js';
 import { tagsStage, validateTags } from './tags.js';
 
 /** Lakehouse engine IDs. */
@@ -141,10 +141,26 @@ export function validateSendTarget(target: SendTarget): string | undefined {
       if (!DATASET_ID.test(l.datasetId)) return `"${l.datasetId}" is not a valid Lake dataset name (letters, digits, _ and -).`;
       if (!r.outputs.includes(lakeOutputId(l.datasetId))) return `The Lake Destination for ${l.datasetId} is missing from the Destinations.`;
       if (l.create && !(l.create.retentionDays >= 1 && l.create.retentionDays <= 3650)) return `Retention for the new Lake dataset ${l.datasetId} must be 1 to 3650 days.`;
+      const layoutErr = validateLakeLayout(l.create);
+      if (layoutErr) return `${l.datasetId}: ${layoutErr}`;
     }
     if (new Set((r.lakeOutputs ?? []).map((l) => l.datasetId)).size !== (r.lakeOutputs ?? []).length) return 'The same Lake dataset is listed twice.';
     if (!['remove', 'disable', 'keep'].includes(r.cleanup)) return 'Choose what happens to the Route when the run ends.';
     if (r.pipeline !== undefined && !/^[A-Za-z0-9_.:-]{1,512}$/.test(r.pipeline)) return 'The Pipeline id contains invalid characters.';
+  }
+  return undefined;
+}
+
+/** A new Lake dataset's format and Lake Partitions (at most 3 distinct field names). */
+export function validateLakeLayout(l: LakeLayout | undefined): string | undefined {
+  if (!l) return undefined;
+  if (l.format !== undefined && l.format !== 'json' && l.format !== 'parquet') return 'Choose Parquet or JSON for the new Lake dataset.';
+  const p = l.partitions ?? [];
+  if (p.length > 3) return 'A Lake dataset takes at most 3 Lake Partitions.';
+  if (new Set(p).size !== p.length) return 'A Lake Partition is listed twice.';
+  for (const f of p) {
+    if (!IDENTIFIER.test(f)) return `"${f}" is not a valid Lake Partition field. Use letters, digits and underscores.`;
+    if (f === '_time') return 'Lake datasets are already partitioned by _time; choose other fields as Lake Partitions.';
   }
   return undefined;
 }
@@ -155,6 +171,10 @@ export function validateExportTarget(t: ExportTarget): string | undefined {
   if (t.create?.suffix && t.datasetId.length > 501) return 'The dataset ID is too long to add the date and hour; shorten it to 501 characters or turn the suffix off.';
   if (t.kind === 'lake' && t.lakeId && !DATASET_ID.test(t.lakeId)) return 'The Lake ID contains invalid characters.';
   if (t.create && !(t.create.retentionDays >= 1)) return 'Retention must be at least one day.';
+  if (t.create && t.kind === 'lake') {
+    const err = validateLakeLayout(t.create);
+    if (err) return err;
+  }
   if (t.create && t.kind === 'search') {
     if (!t.create.engineId?.trim()) return 'Choose the lakehouse engine for the new dataset, or create one.';
     if (!ENGINE_ID.test(t.create.engineId)) return 'Engine IDs start with a letter and contain only letters, digits and underscores.';
@@ -180,8 +200,34 @@ export function sendClause(target: SendTarget): string {
   return `send${tee} group=${target.group}`;
 }
 
-function withExtraFields(query: string, fields: ExtraField[], tags?: EventTags): string {
+const EVENT_TIME_DIVISOR: Record<Exclude<EventTimeUnit, 'auto'>, number> = { s: 1, ms: 1e3, us: 1e6, ns: 1e9 };
+
+export function validateEventTime(et: EventTime): string | undefined {
+  if (!IDENTIFIER.test(et.field)) return `"${et.field}" is not a valid field name. Use letters, digits and underscores.`;
+  if (et.field === '_time') return 'Choose the field that holds the event\u2019s own time, not _time.';
+  if (!['auto', 's', 'ms', 'us', 'ns'].includes(et.unit)) return 'Choose the unit of the event time field.';
+  return undefined;
+}
+
+/**
+ * `extend _time=...` from the event's own epoch field. auto reads each value's size: above 1e17 is
+ * nanoseconds, 1e14 microseconds, 1e11 milliseconds, else seconds (1e11 s is the year 5138).
+ * An event without the field keeps its _time.
+ */
+export function eventTimeStage(et: EventTime): string {
+  const err = validateEventTime(et);
+  if (err) throw new Error(err);
+  const v = `todouble(${et.field})`;
+  const div = et.unit === 'auto'
+    ? `iff(${v} > 1e17, 1e9, iff(${v} > 1e14, 1e6, iff(${v} > 1e11, 1e3, 1)))`
+    : String(EVENT_TIME_DIVISOR[et.unit]);
+  const value = div === '1' ? v : `${v} / ${div}`;
+  return `extend _time=iff(isnotnull(${v}), ${value}, _time)`;
+}
+
+function withExtraFields(query: string, fields: ExtraField[], tags?: EventTags, eventTime?: EventTime): string {
   let q = query;
+  if (eventTime) q = `${trimTrailingPipe(q)} | ${eventTimeStage(eventTime)}`;
   if (fields.length) {
     for (const f of fields) {
       const err = validateExtraField(f);
@@ -211,7 +257,7 @@ export function chunkQuery(config: RunConfig, runId: string, cacheTag?: string):
 }
 
 function chunkStages(config: RunConfig, runId: string, cacheTag?: string): string {
-  const base = withExtraFields(config.query, config.extraFields, config.tags);
+  const base = withExtraFields(config.query, config.extraFields, config.tags, config.eventTime);
   switch (config.delivery) {
     case 'search':
       return base;

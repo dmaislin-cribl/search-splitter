@@ -1,6 +1,6 @@
 // Shared engine plumbing: EngineDeps, the run log, error helpers, transient-error waits.
 import { ApiError, type CriblApi } from '../api.js';
-import type { Chunk, EngineKind, LogEntry, Run } from '../types.js';
+import type { Chunk, EngineKind, LakeLayout, LakeSearchVersion, LogEntry, Run } from '../types.js';
 
 export interface EngineDeps {
   api: CriblApi;
@@ -152,4 +152,32 @@ export function createDone(run: Run): void {
   delete run.cache!.createErrorSince;
   delete run.cache!.createRetries;
   delete run.cache!.createRetryAt;
+}
+
+/** What a new Lake dataset's layout adds, for the log: " as Parquet, Lake Partitions region, source". */
+export function layoutText(l: LakeLayout | undefined): string {
+  const parts: string[] = [];
+  if (l?.format) parts.push(`as ${l.format === 'parquet' ? 'Parquet' : 'JSON'}`);
+  if (l?.partitions?.length) parts.push(`Lake Partitions ${l.partitions.join(', ')}`);
+  return parts.length ? ` (${parts.join(', ')}; hourly time partitions are automatic)` : '';
+}
+
+/**
+ * Creates a Lake dataset with its layout (format, Lake Partitions). If Cribl refuses the layout, the
+ * dataset is still created and the run log says so. Returns false when the dataset already existed.
+ */
+export async function createLakeDatasetLogged(
+  run: Run,
+  deps: EngineDeps,
+  lakeId: string,
+  id: string,
+  create: { retentionDays: number; searchVersion?: LakeSearchVersion } & LakeLayout,
+  description: string,
+): Promise<boolean> {
+  const layout = create.format || create.partitions?.length ? { format: create.format, partitions: create.partitions } : undefined;
+  const r = await deps.api.createLakeDataset(lakeId, id, create.retentionDays, description, create.searchVersion, layout);
+  if (r.layoutRefused) {
+    log(run, deps.now(), 'warn', `Cribl did not take the format or Lake Partitions for ${id}, so it was created with Cribl's defaults (still partitioned by hour). Set them in Cribl Lake if you need them. ${r.layoutRefused}`);
+  }
+  return r.created;
 }

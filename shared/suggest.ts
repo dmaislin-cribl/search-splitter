@@ -27,11 +27,15 @@ export interface SuggestInput {
   /** Most events the busiest chunk should hold, so a failed chunk never redoes a huge search, however
    * high the results limit is. Defaults to RETRY_EVENTS. */
   retryEvents?: number;
+  /** The source is partitioned by this many seconds of time (a day = 86400, shared/partitions.ts).
+   * A shorter chunk still lists and reads the whole partition, so chunks grow to it when no row or
+   * timeout limit stops them. */
+  partitionSeconds?: number;
   /** Share of the row limit the busiest chunk may fill. Defaults to ROW_LIMIT_HEADROOM. */
   rowShare?: number;
 }
 
-export type LimitedBy = 'rows' | 'retry' | 'time' | 'timeout' | 'range' | 'maxChunks';
+export type LimitedBy = 'rows' | 'retry' | 'time' | 'timeout' | 'range' | 'maxChunks' | 'partition';
 
 export interface Suggestion {
   amount: number;
@@ -53,6 +57,8 @@ export interface Suggestion {
   neededChunks?: number;
   /** Set when no chunk size can meet the limits (for example Search only over far too many events). */
   problem?: string;
+  /** Set when chunks stay shorter than the source's partitions, so several chunks read the same objects. */
+  partitionNote?: string;
   reason: string;
 }
 
@@ -148,6 +154,22 @@ export function suggestChunking(input: SuggestInput): Suggestion | undefined {
     neededChunks = chunks > input.maxChunks ? chunks : undefined;
   }
 
+  // A source partitioned by day: shorter chunks each list (and read) the whole day.
+  let partitionNote: string | undefined;
+  const part = input.partitionSeconds;
+  if (part && pick.seconds < part && range >= part) {
+    const blocker = limits.find((l) => (l.by === 'rows' || l.by === 'timeout') && l.seconds < part);
+    const whole = NICE_SIZES.find((s) => s.seconds === part);
+    if (!blocker && whole && countChunks(input.earliest, input.latest, whole.seconds) <= input.maxChunks) {
+      pick = whole;
+      chunks = countChunks(input.earliest, input.latest, pick.seconds);
+      limitedBy = 'partition';
+    } else {
+      const unit = part === 86_400 ? 'day' : fmtDur(part);
+      partitionNote = `The source is partitioned by ${unit}, so each ${sizeAdjective(pick)} chunk lists that whole ${unit} of objects: about ${Math.round(part / pick.seconds)} chunks read the same objects.`;
+    }
+  }
+
   const chunkSearchSeconds = cost ? pick.seconds * cost : undefined;
   // Long runs use every allowed slot; short ones stay gentle on Cribl Search.
   const gentle = Math.max(1, Math.min(4, input.maxConcurrency, chunks));
@@ -166,11 +188,13 @@ export function suggestChunking(input: SuggestInput): Suggestion | undefined {
   if (limitedBy === 'time') parts.push(`Each chunk should take about ${fmtDur(chunkSearchSeconds!)} to search.`);
   if (limitedBy === 'timeout') parts.push(`Each chunk should take about ${fmtDur(chunkSearchSeconds!)}, half the chunk timeout.`);
   if (limitedBy === 'range') parts.push(`${label} chunks split the range into about ${TARGET_CHUNKS} searches.`);
+  if (limitedBy === 'partition') parts.push(`The source is partitioned by day, so ${label} chunks read each day's objects once instead of listing the whole day for every shorter chunk.`);
+  if (partitionNote) parts.push(partitionNote);
   if (limitedBy === 'maxChunks') parts.push(`Larger than ideal to stay within ${input.maxChunks.toLocaleString()} chunks${chunkSearchSeconds ? `; each should take about ${fmtDur(chunkSearchSeconds)}` : ''}.${rowBound ? ' Auto-split can break up chunks that still hit the limit.' : ''}`);
   if (totalSeconds !== undefined) parts.push(`With ${concurrency} at a time the run should take about ${fmtDur(totalSeconds)}.`);
   if (neededChunks) parts.push(`It needs about ${neededChunks.toLocaleString()} chunks, more than the ${input.maxChunks.toLocaleString()} allowed per run. Split it into several runs (for example ${Math.ceil(neededChunks / input.maxChunks)} runs over consecutive parts of the range), raise "Maximum chunks per run" in Settings, or narrow the query.`);
 
-  return { amount: pick.amount, unit: pick.unit, seconds: pick.seconds, chunks, concurrency, perChunk, chunkSearchSeconds, totalSeconds, replaySpeed, limitedBy, neededChunks, problem, reason: parts.join(' ') };
+  return { amount: pick.amount, unit: pick.unit, seconds: pick.seconds, chunks, concurrency, perChunk, chunkSearchSeconds, totalSeconds, replaySpeed, limitedBy, neededChunks, problem, partitionNote, reason: parts.join(' ') };
 }
 
 // ---- Estimating from samples -----------------------------------------------------------------

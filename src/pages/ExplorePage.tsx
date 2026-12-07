@@ -1,5 +1,7 @@
-import { Alert, Breadcrumb, Breadcrumbs, Button, EmptyState, IconButton, Link, PageHeader, Table, Text, defineColumns, Spinner } from '@capra/core';
-import { Lakehouse, Reload, Trash } from '@capra/icons';
+import { Alert, Breadcrumb, Breadcrumbs, Button, EmptyState, IconButton, Link, PageHeader, Pill, Table, Text, defineColumns, Spinner } from '@capra/core';
+import { Lakehouse, PartitionOutlined, Reload, Trash } from '@capra/icons';
+import { partitionAdvice, partitionLabel } from '../../shared/partitions';
+import { repartitionState } from '../lib/templates';
 import { useDatasetDelete } from '../components/DeleteDatasetModal';
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -20,6 +22,8 @@ type Row = {
   type: string;
   description: string;
   migratable: boolean;
+  partitions: string;
+  coarse: boolean;
 };
 
 export function kindOf(d: SearchDataset): string {
@@ -42,6 +46,7 @@ const columns = defineColumns<Row>([
   { id: 'id', label: 'Dataset', allowsHiding: false, allowsSorting: true, render: (v) => <Link href={`/explore/${encodeURIComponent(String(v))}`}>{String(v)}</Link> },
   { id: 'kind', label: 'Kind', allowsSorting: true },
   { id: 'type', label: 'Type', allowsSorting: true },
+  { id: 'partitions', label: 'Partitions', allowsSorting: true, render: (v, r) => (r.coarse ? <Pill appearance="warning">{String(v)}</Pill> : String(v)) },
   { id: 'description', label: 'Description', allowsSorting: true },
 ]);
 
@@ -62,6 +67,7 @@ export default function ExplorePage() {
           type: d.type ?? '—',
           description: d.description || '—',
           migratable: d.migratable,
+          ...(() => { const a = partitionAdvice(d); return { partitions: partitionLabel(a) || '—', coarse: a.coarse }; })(),
         })),
     [data],
   );
@@ -78,7 +84,7 @@ export default function ExplorePage() {
     <>
       <PageHeader
         breadcrumbs={<Breadcrumbs><Breadcrumb>Datasets</Breadcrumb></Breadcrumbs>}
-        actions={<div className="row-tight"><HelpTip placement="bottom" label="Datasets" text="Every Search dataset you can read. Open one to see its fields, summarize or search it, or set up Dataset Intelligence. Lake and S3 datasets can be migrated to Lakehouse." /><Button size="sm" variant="secondary" leadingIcon={Lakehouse} onClick={() => setEngineOpen(true)}>New engine</Button><IconButton icon={Reload} aria-label="Refresh" variant="tertiary" onClick={() => void refresh()} /></div>}
+        actions={<div className="row-tight"><HelpTip placement="bottom" label="Datasets" text="Every Search dataset you can read. Open one to see its fields, summarize or search it, or set up Dataset Intelligence. Lake and S3 datasets can be migrated to Lakehouse. Sources partitioned by day can be re-partitioned by hour into a Lake dataset." /><Button size="sm" variant="secondary" leadingIcon={Lakehouse} onClick={() => setEngineOpen(true)}>New engine</Button><IconButton icon={Reload} aria-label="Refresh" variant="tertiary" onClick={() => void refresh()} /></div>}
       />
       <CreateEngineModal isOpen={engineOpen} onClose={() => setEngineOpen(false)} />
       {del.modal}
@@ -86,7 +92,7 @@ export default function ExplorePage() {
         {error && <div className="span-12"><Alert appearance="danger" title="Could not list Search datasets">{error}</Alert></div>}
         <div className="span-12">
           <Text variant="body-sm-normal" color="subtle">
-            Open a dataset to see its fields, build a summary, or turn on Dataset Intelligence. Lake and S3 datasets can be migrated into a Lakehouse dataset. Lakehouse and Cribl Lake datasets you created can be deleted; the app asks you to type the name first.
+            Open a dataset to see its fields, build a summary, or turn on Dataset Intelligence. Lake and S3 datasets can be migrated into a Lakehouse dataset, and sources partitioned only by day re-partitioned by hour. Lakehouse and Cribl Lake datasets you created can be deleted; the app asks you to type the name first.
           </Text>
         </div>
         <div className="span-12">
@@ -106,7 +112,7 @@ export default function ExplorePage() {
                 items={view.items}
                 sortDescriptor={view.sortDescriptor}
                 onSortChange={view.onSortChange}
-                visibleColumns={['id', 'kind', 'type', 'description']}
+                visibleColumns={['id', 'kind', 'type', 'partitions', 'description']}
                 density="compact"
                 renderActionColumn={(r) => {
                   const ds = data?.find((d) => d.id === r.id);
@@ -115,7 +121,11 @@ export default function ExplorePage() {
                     // Two fixed slots on one line, so every row's buttons line up whichever ones it has.
                     <div className="table-actions">
                       <span className="table-actions-main">
-                        {r.migratable && (
+                        {r.coarse ? (
+                          <Button size="sm" variant="tertiary" leadingIcon={PartitionOutlined} onClick={() => navigate('/runs/new', { state: repartitionState(r.id) })}>
+                            Re-partition by hour
+                          </Button>
+                        ) : r.migratable && (
                           <Button size="sm" variant="tertiary" leadingIcon={Lakehouse} onClick={() => navigate('/runs/new', { state: migrateState(r.id) })}>
                             Migrate to Lakehouse
                           </Button>

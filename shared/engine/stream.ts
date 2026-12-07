@@ -3,7 +3,7 @@ import { ApiError } from '../api.js';
 import { CRIBL_HTTP_ID, DEPLOY_WAIT_MS, PASSTHRU, buildLakeOutput, pipelineOf, buildRoute, buildRouter, checkCriblHttp, cleanupLabel, configFiles, hasRoute, pendingConflicts, routeInPlace, routedTargets, routerInPlace, shortFiles, touchesOutputs, undeployedChanges, withRoute, withoutRoute } from '../streamRouting.js';
 import type { RoutesTable } from '../streamRouting.js';
 import type { Run, StreamRouting, StreamSetup } from '../types.js';
-import { CREATE_RETRY_MS, type EngineDeps, backoffMs, errMessage, isTransient, log, permissionHint } from './core.js';
+import { CREATE_RETRY_MS, type EngineDeps, backoffMs, createLakeDatasetLogged, errMessage, isTransient, layoutText, log, permissionHint } from './core.js';
 import { setFinal } from './step.js';
 
 function routingOf(run: Run, s: StreamSetup): StreamRouting | undefined {
@@ -187,10 +187,10 @@ export async function setupStreamRouting(run: Run, deps: EngineDeps): Promise<bo
           for (const l of lakeMissing) {
             // The Lake dataset first (Lake `default`), then the Cribl Lake Destination that writes to it.
             if (l.create && !s.createdDatasets?.includes(l.datasetId)) {
-              const made = await deps.api.createDataset('default', l.datasetId, l.create.retentionDays, `Created by the Search Splitter app for run ${run.config.name} (${run.id}), written through Stream.`, l.create.searchVersion);
+              const made = await createLakeDatasetLogged(run, deps, 'default', l.datasetId, l.create, `Created by the Search Splitter app for run ${run.config.name} (${run.id}), written through Stream.`);
               if (made) {
                 (s.createdDatasets ??= []).push(l.datasetId);
-                log(run, deps.now(), 'info', `Created Lake dataset ${l.datasetId} (${l.create.retentionDays} days retention).`);
+                log(run, deps.now(), 'info', `Created Lake dataset ${l.datasetId} (${l.create.retentionDays} days retention)${layoutText(l.create)}.`);
               }
             }
             const out = buildLakeOutput(l.datasetId);

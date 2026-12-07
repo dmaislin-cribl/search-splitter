@@ -191,8 +191,18 @@ export interface StreamRouting {
 export interface LakeOutputPlan {
   datasetId: string;
   /** Create the Lake dataset first if it doesn't exist. */
-  create?: { retentionDays: number; searchVersion?: LakeSearchVersion };
+  create?: { retentionDays: number; searchVersion?: LakeSearchVersion } & LakeLayout;
 }
+
+/** How a new Lake dataset stores its events. Cribl Lake always partitions by _time down to the hour;
+ * these add a format and up to three Lake Partitions (Cribl's `acceleratedFields`). */
+export interface LakeLayout {
+  /** Parquet searches faster; JSON is Cribl's default. Missing = Cribl's default. */
+  format?: LakeFormat;
+  /** Low-cardinality fields, broad first, at most 3. Missing or empty = none. */
+  partitions?: string[];
+}
+export type LakeFormat = 'json' | 'parquet';
 
 /** What the engine set up in Stream for one routed send target, and its cleanup. */
 export interface StreamSetup {
@@ -352,7 +362,7 @@ export const ENGINE_SIZE_INFO: Record<EngineSize, { label: string; perDay: strin
   '2xlarge': { label: '2X-Large', perDay: '9,600 GB' },
 };
 
-export interface ExportCreate {
+export interface ExportCreate extends LakeLayout {
   retentionDays: number;
   /** Lake exports: Search version of the new dataset. Missing on older runs = Cribl's default (v1). */
   searchVersion?: LakeSearchVersion;
@@ -371,6 +381,16 @@ export interface ExtraField {
   name: string;
   value: string;
 }
+
+/** Set each event's _time from one of its own fields before it is written (shared/query.ts
+ * eventTimeStage). For sources partitioned coarser than an hour, whose events can carry the
+ * partition's time: written as they are, a day would land in one hour of the destination. */
+export interface EventTime {
+  field: string;
+  /** Epoch unit of the field. auto picks s, ms, us or ns from each value's size. */
+  unit: EventTimeUnit;
+}
+export type EventTimeUnit = 'auto' | 's' | 'ms' | 'us' | 'ns';
 
 export interface RunConfig {
   name: string;
@@ -397,6 +417,8 @@ export interface RunConfig {
   extraFields: ExtraField[];
   /** Tags written to every event as an array field (`| extend <field>=pack_array(...)`). */
   tags?: EventTags;
+  /** Rewrite _time from this field first (Re-partition by hour). Missing = keep _time. */
+  eventTime?: EventTime;
   /** Results limit for every chunk's search (`set max_results_per_search=N;`), 1 to 10,000,000.
    * Raising it above the usage group's limit needs the Search Admin permission. */
   maxResults?: number;

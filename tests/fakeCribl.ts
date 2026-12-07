@@ -145,6 +145,8 @@ export class FakeCribl {
   deletingDatasets = new Set<string>();
   /** Answer 403 to Search v2 Lake datasets, like an org without Search v2. */
   refuseV2 = false;
+  /** Answer 400 to Lake datasets created with a format or Lake Partitions (acceleratedFields). */
+  refuseLakeLayout = false;
   calls: string[] = [];
   /** Respond 429 to the next N job creations. */
   throttleNext = 0;
@@ -300,6 +302,7 @@ export class FakeCribl {
         if (this.refuseV2 && req.searchConfig?.searchVersion === 'v2') {
           return json({ status: 'error', message: 'Search v2 is not enabled or licensed for this organization' }, 403);
         }
+        if (this.refuseLakeLayout && (req.format || req.acceleratedFields)) return json({ status: 'error', message: 'should NOT have additional properties' }, 400);
         this.datasets.set(req.id, { id: req.id, rows: new Map() });
         this.datasetBodies.set(req.id, req);
         return json({ items: [{ id: req.id }] });

@@ -85,7 +85,7 @@ export const TOUR_STEPS: TourStep[] = [
     title: 'Datasets, search jobs and caches',
     to: '/explore',
     body: [
-      'Datasets lists every Search dataset you can read: see its fields, build a summary, search it, set up Dataset Intelligence, migrate it to Lakehouse, or delete one you made.',
+      'Datasets lists every Search dataset you can read: see its fields, build a summary, search it, set up Dataset Intelligence, migrate it to Lakehouse, re-partition a day-partitioned source (such as Amazon Security Lake) by hour, or delete one you made.',
       'Search jobs lists the searches you started in the app. Cleanup gathers what the app may leave behind: its Stream Routes and Lake Destinations (delete left-over ones, then commit and deploy), the Lake datasets it created (with a link to delete each in Datasets), cache datasets, alert searches, and Sources a run turned on.',
     ],
   },
