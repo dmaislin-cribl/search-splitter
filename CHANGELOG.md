@@ -3,6 +3,10 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.8
+
+- Version bump. No changes since 1.3.7 yet; later changes before the release go in this section.
+
 ## 1.3.7
 
 - **You commit and deploy in Stream; the app never does.** Its policies no longer grant commit or
