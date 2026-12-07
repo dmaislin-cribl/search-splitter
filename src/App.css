@@ -15,6 +15,9 @@ body { background: token('color.background.application'); }
   padding: token('spacing.lg');
   align-items: start;
 }
+/* min-width 0: a wide child (a table) scrolls inside its column instead of widening it under the next one. */
+.span-3, .span-4, .span-6, .span-8, .span-9, .span-12 { min-width: 0; }
+.table-scroll { overflow-x: auto; max-inline-size: 100%; }
 .span-3 { grid-column: span 3; }
 .span-4 { grid-column: span 4; }
 .span-6 { grid-column: span 6; }
@@ -385,3 +388,48 @@ button.flow-steps-btn:focus-visible { outline: 2px solid token('color.border.foc
 /* Logs page: a log line's detail (query or notification text). */
 .log-detail { white-space: pre-wrap; word-break: break-word; max-block-size: 50vh; overflow: auto; margin: 0; padding: token('spacing.sm'); background: token('color.background.neutral.subtle'); border-radius: token('radius.md'); }
 .banner-wrap { padding: token('spacing.md') token('spacing.lg') 0; }
+/* Delivery explanations (DeliveryExplainer): four short sections side by side, wrapping on narrow screens. */
+.delivery-explain { display: grid; gap: token('spacing.sm'); }
+.delivery-explain dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: token('spacing.md'); margin: 0; }
+.delivery-explain dt { margin-block-end: token('spacing.xs'); }
+.delivery-explain dd { margin: 0; }
+
+/* Lake datasets a routed run writes to (New run, Stream target). */
+.lake-plan {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: token('spacing.sm');
+  padding: token('spacing.sm');
+  border: token('border.default');
+  border-radius: token('radius.md');
+}
+
+/* Alerts: what to alert on, any combination. */
+.alert-events {
+  display: flex;
+  flex-wrap: wrap;
+  gap: token('spacing.sm') token('spacing.lg');
+}
+
+/* Run status (run page): everything about the run on one screen, Overview-template style. */
+.status-board-wrap { display: flex; flex-direction: column; gap: token('spacing.md'); }
+.status-next { display: flex; flex-wrap: wrap; align-items: center; gap: token('spacing.sm') token('spacing.md'); }
+.status-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: token('spacing.lg'); }
+@media (max-width: 900px) { .status-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.status-kpi { display: flex; flex-direction: column; gap: token('spacing.xs'); min-width: 0; }
+.status-board { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: token('spacing.sm'); }
+.status-tile .flow-steps-btn { block-size: 100%; }
+.status-tile.is-waiting .flow-steps-btn { border-color: token('color.border.warning.default'); background: token('color.background.warning.subtle'); }
+.status-tile.is-error .flow-steps-btn { border-color: token('color.border.danger.default'); background: token('color.background.danger.subtle'); }
+.status-tile.is-warning .flow-steps-btn { border-color: token('color.border.warning.default'); }
+.status-tile.is-skipped { opacity: 0.6; }
+.flow-steps-n.status-extra { background: token('color.background.neutral.subtle'); color: token('color.foreground.default'); }
+
+/* Table action cells: one line, a main action then an icon slot, aligned on every row. */
+.table-actions { display: grid; grid-template-columns: auto 32px; align-items: center; justify-content: end; gap: token('spacing.xs'); white-space: nowrap; }
+.table-actions-main { display: flex; justify-content: flex-end; }
+.table-actions-icon { display: flex; justify-content: center; }
+
+/* Health: one failed API call in the errors drawer. */
+.health-error { display: flex; flex-direction: column; gap: token('spacing.xs'); padding: token('spacing.sm'); border: token('border.default'); border-radius: token('radius.md'); }

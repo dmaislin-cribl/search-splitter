@@ -17,6 +17,8 @@ export interface Check {
   detail: string;
   /** Not turned on for this run (e.g. Verify counts off): left out of the run's verdict. */
   optional?: boolean;
+  /** Undecided only because the run is waiting for its next stage (shown as Waiting, not Unknown). */
+  waiting?: boolean;
 }
 
 export interface Gap {
@@ -154,9 +156,16 @@ export function validateRun(run: Run): Check[] {
               : c.sendEvents < cached
                 ? 'fail' // fewer delivered than cached: the send was cut short
                 : 'warn',
+      waiting: c.send !== 'completed' && c.send !== 'failed',
       detail:
         c.send !== 'completed'
-          ? 'Not sent yet.'
+          ? run.status === 'waiting_to_send' && !c.sendRequested
+            ? `Waiting for you: the cache is complete and checked, and nothing is delivered until you choose ${run.config.lake?.destinations?.length ? 'Deliver' : 'Send to Stream'} at the top of the run.`
+            : c.send === 'running' || c.sendRequested
+              ? 'Delivering now. Checked when delivery finishes.'
+              : c.send === 'failed'
+                ? 'Delivery failed. See the Lake cache card on the Chunks tab.'
+                : 'Checked after the cache is delivered.'
           : `Cache: ${cached === undefined ? '?' : n(cached)}. Delivered: ${c.sendEvents === undefined ? '?' : n(c.sendEvents)}. Dropped: ${n(c.sendDropped ?? 0)}.`,
     });
   }

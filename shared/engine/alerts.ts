@@ -1,14 +1,41 @@
 // Run-end notifications: saved search plus notification per target.
 import { ApiError } from '../api.js';
 import type { CriblApi } from '../api.js';
-import { ALERTS_DATASET, ALERTS_LAKE, ALERTS_RETENTION_DAYS, ALERT_DELAY_TEXT, type AlertSubject, type NotifyTarget, alertFireAt, alertId, alertNotification, alertSavedSearch, alertSavedSearchId, describeTarget, notifyEventQuery, testAlertMessage, testAlertRun } from '../notify.js';
+import { ALERTS_DATASET, alertEvents, alertsOnStatus, ALERTS_LAKE, ALERTS_RETENTION_DAYS, ALERT_DELAY_TEXT, type AlertSubject, type NotifyTarget, alertFireAt, alertId, alertNotification, alertSavedSearch, alertSavedSearchId, describeTarget, notifyEventQuery, testAlertMessage, testAlertRun } from '../notify.js';
 import { alertQuery } from '../query.js';
 import type { Run } from '../types.js';
 import { type EngineDeps, errMessage, log } from './core.js';
 
 export function shouldAlert(run: Run): boolean {
-  if (!run.config.alert) return false;
-  return run.config.alert.on === 'always' || run.status === 'failed' || run.status === 'completed_with_errors';
+  return alertsOnStatus(run.config.alert, run.status);
+}
+
+/** Lake cache runs alerting on cache_ready: the cache is complete and checked, nothing delivered yet. */
+export function cacheAlertDue(run: Run): boolean {
+  return !!run.config.lake && !run.cacheAlerted && run.cache?.verify === 'completed' && alertEvents(run.config.alert).includes('cache_ready');
+}
+
+/** The first of a Lake cache run's two alerts: the cache is complete. The second comes when it is delivered (or fails). */
+export async function raiseCacheAlert(run: Run, deps: EngineDeps): Promise<void> {
+  const now = deps.now();
+  const events = run.cache?.verifyCount ?? 0;
+  const auto = !!run.config.lake?.autoSend;
+  const message = `"${run.config.name}": cache ready, ${events.toLocaleString('en-US')} events. ${run.cache?.sendRequested || auto ? 'Delivering now.' : 'Choose Deliver in Search Splitter.'}`;
+  const notify = run.config.alert?.notify ?? [];
+  if (!notify.length) {
+    run.cacheAlerted = { at: now };
+    log(run, now, 'info', 'Alert: the Lake cache is complete. Shown on the Runs page.');
+    return;
+  }
+  try {
+    const r = await queueAlert(deps.api, run, notify, now, { status: 'cache_ready', message }, deps.markAlertSearches);
+    run.cacheAlerted = { at: now, notified: r.ready.map((t) => t.id), ...(r.problems.length ? { error: r.problems.join('; ') } : {}) };
+    if (r.ready.length) log(run, now, 'info', `Cache-complete alert queued for ${r.ready.map(describeTarget).join(', ')} (${ALERT_DELAY_TEXT}).`);
+    if (r.problems.length) log(run, now, 'warn', `Could not send the cache-complete alert to ${r.problems.join('; ')}.`);
+  } catch (e) {
+    run.cacheAlerted = { at: now, error: errMessage(e) };
+    log(run, now, 'warn', `Could not send the cache-complete alert: ${errMessage(e)}${notifyHint(e)}.`);
+  }
 }
 
 export async function raiseAlert(run: Run, deps: EngineDeps): Promise<void> {

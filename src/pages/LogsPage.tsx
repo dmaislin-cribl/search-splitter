@@ -119,6 +119,7 @@ export default function LogsPage() {
   const [area, setArea] = useState<string>('all');
   const areaRows = useMemo(() => (area === 'all' ? rows ?? [] : (rows ?? []).filter((r) => r.area === area)), [rows, area]);
   const view = useTableView(areaRows, {
+    initialFilter: params.get('q') ?? undefined,
     text: (r) => `${r.time} ${LOG_AREA_LABEL[r.area]} ${r.level} ${r.message} ${r.jobId ?? ''} ${r.runId ?? ''} ${r.detail ?? ''}`,
     sortValue: (r, c) => (c === 'time' ? r.at : String(r[c as keyof Row] ?? '')),
   });

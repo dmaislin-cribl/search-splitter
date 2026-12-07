@@ -32,6 +32,54 @@ export interface EndpointStats {
   /** 429 and 503: Cribl asked the app to slow down. */
   throttled: number;
   last?: { status: number; at: number; path: string };
+  /** The most recent errors, newest first (at most API_ERRORS_KEPT), for Health's drill-down. */
+  recent?: ApiError[];
+}
+
+/** One failed Cribl API call. */
+export interface ApiError {
+  at: number;
+  status: number;
+  method: string;
+  path: string;
+  /** Cribl's message, trimmed (no query string, at most 200 characters). */
+  message?: string;
+}
+
+export const API_ERRORS_KEPT = 10;
+
+/** What a failed call means, and whether it is expected (the app handles it and nothing is wrong). */
+export function explainApiError(e: Pick<ApiError, 'status' | 'method' | 'path'>): { expected: boolean; meaning: string } {
+  const { status, method, path } = e;
+  if (status === 404 && path.startsWith('/kvstore')) return { expected: true, meaning: 'Nothing saved under this key yet. Normal the first time: the app uses its defaults.' };
+  if (status === 409 && method === 'POST') return { expected: true, meaning: 'It already exists. Expected: the app reuses what is there.' };
+  if (status === 404 && method === 'DELETE') return { expected: true, meaning: 'Already gone. Nothing to do.' };
+  if (status === 429 || status === 503) return { expected: true, meaning: 'Cribl asked the app to slow down. It waits and tries again, with fewer searches at a time.' };
+  if (status === 0) return { expected: false, meaning: 'No answer from Cribl (network error or timeout). The engine tries again next minute; if it keeps happening, check the Leader.' };
+  if (status === 401) return { expected: false, meaning: 'Not signed in or the token expired. The engine gets a new token on its next run; if it repeats, reinstall or re-approve the app.' };
+  if (status === 403) return { expected: false, meaning: "Cribl refused it for missing permission. An admin approves the app's policies (config/policies.yml); the run's log says which call." };
+  if (status === 404) return { expected: false, meaning: 'Not found: the object was deleted or renamed, or the feature is not on this Cribl.' };
+  if (status === 400) return { expected: false, meaning: 'Cribl rejected the request. Its message says why; see the run that made it in Logs.' };
+  if (status >= 500) return { expected: false, meaning: 'Cribl had an internal error. Usually brief; the engine tries again next minute.' };
+  return { expected: false, meaning: 'Cribl refused the call. Its message says why.' };
+}
+
+function note(s: EndpointStats, e: ApiError): void {
+  s.recent = [e, ...(s.recent ?? [])].slice(0, API_ERRORS_KEPT);
+}
+
+/** Cribl's error body as one short line: its `message` field when it is JSON. */
+export function errorText(body: string): string | undefined {
+  let t = body.trim();
+  try {
+    const j = JSON.parse(t) as { message?: unknown; error?: unknown };
+    if (typeof j.message === 'string') t = j.message;
+    else if (typeof j.error === 'string') t = j.error;
+  } catch {
+    // not JSON: keep the text
+  }
+  t = t.replace(/\s+/g, ' ');
+  return t ? (t.length > 200 ? `${t.slice(0, 197)}…` : t) : undefined;
 }
 
 /** Counts every call made through `wrap`, per endpoint class. */
@@ -48,12 +96,17 @@ export class ApiStats {
         if (res.status >= 400) {
           s.errors++;
           if (res.status === 429 || res.status === 503) s.throttled++;
-          s.last = { status: res.status, at: now(), path: input.replace(/^.*\/api\/v1/, '').split('?')[0] };
+          const path = input.replace(/^.*\/api\/v1/, '').split('?')[0];
+          s.last = { status: res.status, at: now(), path };
+          const message = await res.clone().text().then(errorText, () => undefined);
+          note(s, { at: now(), status: res.status, method: init?.method ?? 'GET', path, message });
         }
         return res;
       } catch (e) {
         s.errors++;
-        s.last = { status: 0, at: now(), path: input.replace(/^.*\/api\/v1/, '').split('?')[0] };
+        const path = input.replace(/^.*\/api\/v1/, '').split('?')[0];
+        s.last = { status: 0, at: now(), path };
+        note(s, { at: now(), status: 0, method: init?.method ?? 'GET', path, message: e instanceof Error ? e.message.slice(0, 200) : undefined });
         throw e;
       }
     };
@@ -89,7 +142,7 @@ export function waitingReason(run: Run, now: number): string | undefined {
   }
   const cleanup = (run.streamSetup ?? []).find((s) => s.cleanupUncommitted && s.cleanup === 'completed');
   if (cleanup && run.status !== 'running' && run.status !== 'paused' && run.status !== 'waiting_to_send') return `Cleanup: commit and deploy Worker Group ${cleanup.group} in Stream to make the cleanup live.`;
-  if (run.throttle && run.throttle.limit < run.config.concurrency) return `Cribl Search is throttling: running ${run.throttle.limit} of ${run.config.concurrency} chunks at a time.`;
+  if (run.throttle && run.throttle.limit < run.config.concurrency) return `Cribl Search is throttling: running ${run.throttle.limit} of ${run.config.concurrency} parallel searches at a time.`;
   if (run.status === 'running' && run.heartbeat && now - run.heartbeat.at > 10 * 60_000) return 'No engine pass for over 10 minutes.';
   return undefined;
 }

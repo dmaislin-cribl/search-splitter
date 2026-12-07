@@ -1,7 +1,7 @@
-import { Alert, Breadcrumb, Breadcrumbs, Card, EmptyState, IconButton, Link, PageHeader, Pill, Spinner, Table, Text, defineColumns } from '@capra/core';
+import { Alert, Breadcrumb, Breadcrumbs, Button, Card, Drawer, EmptyState, IconButton, Link, PageHeader, Pill, Spinner, Table, Text, defineColumns } from '@capra/core';
 import { Reload } from '@capra/icons';
 import { useCallback, useEffect, useState } from 'react';
-import { HEALTH_KEY, type EndpointClass, type EndpointStats, type EngineHealth } from '../../shared/health';
+import { explainApiError, HEALTH_KEY, type ApiError, type EndpointClass, type EndpointStats, type EngineHealth } from '../../shared/health';
 import HelpTip from '../components/HelpTip';
 import { store } from '../lib/clients';
 import { fmtNum } from '../lib/format';
@@ -20,6 +20,11 @@ const CLASS_LABEL: Record<EndpointClass, string> = {
 
 type Row = { id: EndpointClass; area: string; calls: number; errors: number; throttled: number; last: string; s: EndpointStats };
 
+/** The errors to show for an area: the recent list, or (health written before 1.3.12) just the last one. */
+function errorsOf(s: EndpointStats): ApiError[] {
+  return s.recent?.length ? s.recent : s.last ? [{ ...s.last, method: '' }] : [];
+}
+
 const ago = (ms: number, now: number) => {
   const s = Math.max(0, Math.round((now - ms) / 1000));
   return s < 90 ? `${s} seconds ago` : s < 5400 ? `${Math.round(s / 60)} minutes ago` : `${Math.round(s / 3600)} hours ago`;
@@ -35,6 +40,7 @@ export default function HealthPage() {
   const [health, setHealth] = useState<EngineHealth | null>();
   const [error, setError] = useState<string>();
   const [now, setNow] = useState(() => Date.now());
+  const [open, setOpen] = useState<Row>();
 
   const load = useCallback(async () => {
     setError(undefined);
@@ -52,12 +58,26 @@ export default function HealthPage() {
   }, [load]);
 
   const rows: Row[] = Object.entries(health?.api ?? {})
-    .map(([id, s]) => ({ id: id as EndpointClass, area: CLASS_LABEL[id as EndpointClass] ?? id, calls: s.calls, errors: s.errors, throttled: s.throttled, last: s.last ? `HTTP ${s.last.status || 'network error'} on ${s.last.path}, ${ago(s.last.at, now)}` : '—', s }))
+    .map(([id, s]) => ({ id: id as EndpointClass, area: CLASS_LABEL[id as EndpointClass] ?? id, calls: s.calls, errors: s.errors, throttled: s.throttled, last: s.last ? `HTTP ${s.last.status || 'network error'} on ${s.last.path}, ${ago(s.last.at, now)}${explainApiError({ ...s.last, method: s.recent?.[0]?.method ?? '' }).expected ? ' (expected)' : ''}` : '—', s }))
     .sort((a, b) => b.errors - a.errors || b.calls - a.calls);
   const columns = defineColumns<Row>([
     { id: 'area', label: 'Cribl API', allowsHiding: false },
     { id: 'calls', label: 'Calls', render: (v) => fmtNum(Number(v)) },
-    { id: 'errors', label: 'Errors', render: (v) => (Number(v) ? <Pill appearance="danger" variant="muted" inline>{fmtNum(Number(v))}</Pill> : '0') },
+    {
+      id: 'errors',
+      label: 'Errors',
+      render: (v, r) => {
+        if (!Number(v)) return '0';
+        const list = errorsOf(r.s);
+        const real = list.filter((e) => !explainApiError(e).expected).length;
+        const label = real ? `${fmtNum(Number(v))}${real < list.length ? `, ${fmtNum(list.length - real)} expected` : ''}` : `${fmtNum(Number(v))} expected`;
+        return (
+          <Button size="sm" variant="tertiary" appearance={real ? 'danger' : undefined} onClick={() => setOpen(r)} aria-label={`Show the ${r.area} errors`}>
+            {`${label} · Details`}
+          </Button>
+        );
+      },
+    },
     { id: 'throttled', label: 'Throttled (429/503)', render: (v) => (Number(v) ? <Pill appearance="warning" variant="muted" inline>{fmtNum(Number(v))}</Pill> : '0') },
     { id: 'last', label: 'Last error' },
   ]);
@@ -152,7 +172,10 @@ export default function HealthPage() {
                   {health.errors.length ? (
                     <div className="stack-xs">
                       {health.errors.map((e, i) => (
-                        <Text key={`${e.at}-${i}`} variant="body-sm-normal">{`${utc(e.at)}: ${e.message}`}</Text>
+                        <div key={`${e.at}-${i}`} className="row-between">
+                          <Text variant="body-sm-normal">{`${utc(e.at)}: ${e.message}`}</Text>
+                          <Link href={`/logs?errors=1&q=${encodeURIComponent(e.message.slice(0, 60))}`}>In Logs</Link>
+                        </div>
                       ))}
                     </div>
                   ) : (
@@ -163,6 +186,30 @@ export default function HealthPage() {
             </div>
           </>
         ) : null}
+        <Drawer isOpen={!!open} onClose={() => setOpen(undefined)} width={720} mode="overlay" title={open ? `${open.area}: errors` : ''}>
+          {open && (
+            <div className="stack-md">
+              <Text variant="body-sm-normal" color="subtle">
+                {`${fmtNum(open.errors)} of ${fmtNum(open.calls)} calls failed on the engine's last busy minute${health ? ` (${utc(health.at)})` : ''}. The newest ${errorsOf(open.s).length === 1 ? 'one is' : `${errorsOf(open.s).length} are`} below, with what each means. Expected ones are handled by the app and need nothing from you.`}
+              </Text>
+              {errorsOf(open.s).map((e, i) => {
+                const x = explainApiError(e);
+                return (
+                  <div key={`${e.at}-${i}`} className="health-error">
+                    <div className="row-between">
+                      <Text variant="body-sm-semibold">{`HTTP ${e.status || 'network error'}${e.method ? ` · ${e.method}` : ''} ${e.path}`}</Text>
+                      <Pill variant="muted" inline appearance={x.expected ? 'default' : 'danger'}>{x.expected ? 'Expected' : 'Needs a look'}</Pill>
+                    </div>
+                    <Text variant="body-xs-normal" color="subtle">{`${utc(e.at)} (${ago(e.at, now)})`}</Text>
+                    <Text variant="body-sm-normal">{x.meaning}</Text>
+                    {e.message && <Text variant="body-sm-normal" color="subtle">{`Cribl said: ${e.message}`}</Text>}
+                  </div>
+                );
+              })}
+              <Link href="/logs?errors=1">All warnings and errors in Logs</Link>
+            </div>
+          )}
+        </Drawer>
         <div className="span-12">
           <Text variant="body-sm-normal" color="subtle">
             {'The app\u2019s alert saved searches, its Stream Routes and Lake Destinations, and the datasets it created are on the '}

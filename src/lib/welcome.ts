@@ -14,7 +14,7 @@ export const WELCOME_WHY: Array<{ title: string; body: string }> = [
   },
   {
     title: 'Runs on its own',
-    body: 'Chunks run several at a time, failures are retried, and runs can start on a schedule or from a saved template. Everything runs on Cribl, so closing the browser does not stop a run. It finds how many chunks at a time actually move the most data, restarts searches that stall, and recommends a faster approach (with the reasons) when an export is big. When it finishes, a Cribl notification target (System Messages, Slack, email, PagerDuty, a webhook) is told, and Logs shows every search it ran and every alert it sent.',
+    body: 'Chunks run several at a time, failures are retried, and runs can start on a schedule or from a saved template. Everything runs on Cribl, so closing the browser does not stop a run. It finds how many parallel searches at a time actually move the most data, restarts searches that stall, and recommends a faster approach (with the reasons) when an export is big. When it finishes, a Cribl notification target (System Messages, Slack, email, PagerDuty, a webhook) is told, and Logs shows every search it ran and every alert it sent.',
   },
   {
     title: 'Proves the data arrived',
@@ -26,6 +26,6 @@ export const WELCOME_STEPS: Array<{ title: string; body: string }> = [
   { title: 'Pick the data', body: 'Write one query, or pick one or more datasets: Lake, Lakehouse, S3 or any federated source Cribl Search can read.' },
   { title: 'Plan the chunks', body: 'Recommended chunks measures the data and picks a size, or you set a time window or a target number of results.' },
   { title: 'Run the searches', body: 'Chunks run in parallel on Cribl Search, now or on a schedule, with retries, pause, resume and resize.' },
-  { title: 'Check the counts', body: 'Optionally collect everything in a temporary Lake cache and compare its totals with the source before anything is delivered.' },
+  { title: 'Validate', body: 'Optionally collect everything in a temporary Lake cache and compare its totals with the source before anything is delivered.' },
   { title: 'Deliver and notify', body: 'Send to Stream, export to Lake or Lakehouse, or deliver the cache to several destinations. A notification goes out when the run ends.' },
 ];

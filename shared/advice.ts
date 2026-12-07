@@ -65,7 +65,7 @@ export function approachAdvice(input: AdviceInput): Advice[] {
       out.push({
         id: 'use-send',
         title: 'This is big enough to move through Stream instead',
-        why: `The run exports ${size}. Every export is written by the Cribl Search coordinator, one node, so past a few chunks at a time they queue behind it. send runs on the executors in parallel, but this query ends with ${gathers.join(', ')}, which gathers events on the coordinator anyway. Remove ${gathers.length === 1 ? 'it' : 'them'} (or do that work in Stream), then choose Direct to Stream.`,
+        why: `The run exports ${size}. Every export is written by the Cribl Search coordinator, one node, so past a few parallel searches at a time they queue behind it. send runs on the executors in parallel, but this query ends with ${gathers.join(', ')}, which gathers events on the coordinator anyway. Remove ${gathers.length === 1 ? 'it' : 'them'} (or do that work in Stream), then choose Direct to Stream.`,
         gains: [],
         costs,
       });
@@ -73,8 +73,8 @@ export function approachAdvice(input: AdviceInput): Advice[] {
       out.push({
         id: 'use-send',
         title: 'Direct to Stream should move this faster',
-        why: `The run exports ${size} to ${target}. Every export is written by the Cribl Search coordinator, a single node, so with several chunks at a time they queue behind it and adding chunks stops helping. Direct to Stream uses send, which runs on every executor in parallel, and the Stream Worker Group then writes the events wherever its routes say.`,
-        gains: ['Delivery is spread over the executors instead of one coordinator, so more chunks at a time keep helping.', 'Stream can transform, route and fan the events out before they land.'],
+        why: `The run exports ${size} to ${target}. Every export is written by the Cribl Search coordinator, a single node, so with several parallel searches at a time they queue behind it and adding chunks stops helping. Direct to Stream uses send, which runs on every executor in parallel, and the Stream Worker Group then writes the events wherever its routes say.`,
+        gains: ['Delivery is spread over the executors instead of one coordinator, so more parallel searches at a time keep helping.', 'Stream can transform, route and fan the events out before they land.'],
         costs,
         action: { kind: 'use-send', label: 'Use Direct to Stream' },
       });
@@ -98,8 +98,8 @@ export function approachAdvice(input: AdviceInput): Advice[] {
   if (writes && !input.tuneConcurrency && input.concurrency >= 3) {
     out.push({
       id: 'tune-on',
-      title: 'Let the run find the best number of chunks at a time',
-      why: `With ${input.concurrency} chunks at a time, the searches may share the coordinator (exports) or a busy source, and more at once can be slower than fewer. Throughput tuning starts at about half, adds one at a time while events per minute rise, and steps back when they stop.`,
+      title: 'Let the run find the best number of parallel searches at a time',
+      why: `With ${input.concurrency} parallel searches at a time, the searches may share the coordinator (exports) or a busy source, and more at once can be slower than fewer. Throughput tuning starts at about half, adds one at a time while events per minute rise, and steps back when they stop.`,
       gains: [`Never more than your ${input.concurrency}; less load on Cribl Search when more would not help.`],
       costs: ['The first few minutes run fewer chunks while it measures.'],
       action: { kind: 'tune-on', label: 'Turn on throughput tuning' },

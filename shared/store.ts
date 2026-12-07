@@ -21,6 +21,7 @@ import { leafChunks } from './chunking.js';
 import { destinationKey } from './deliver.js';
 import type { AuditEntry } from './audit.js';
 import { migrateRun } from './migrate.js';
+import { alertEvents } from './notify.js';
 import type { RunTemplate } from './templates.js';
 import { nextKey, parseNextKey, type Schedule } from './schedules.js';
 import {
@@ -154,7 +155,7 @@ export function summarize(run: Run): RunSummary {
     target: deliveryTarget(run.config),
     query: run.config.query.slice(0, 2000),
     finishedAt: run.finishedAt,
-    alertOn: run.config.alert?.on,
+    alertOn: run.config.alert ? alertEvents(run.config.alert) : undefined,
     after: run.after,
     part: run.part,
     concurrency: run.throttle?.limit ?? run.config.concurrency,

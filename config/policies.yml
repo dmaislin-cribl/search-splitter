@@ -60,8 +60,10 @@ policies:
   # message to the addresses you type, only when you press Send test email.
   - object: '/notification-targets/*/test'
     actions: ['POST']
-  # Send test message: one Cribl System Message (the notification bell) saying it is a test from
-  # this app, only when you press it. Send test alert uses the alert grants above.
+  # System Messages (the notification bell): Send test message posts one test message when you press
+  # it, and runs with "Post a short System Message at each stage" (RunConfig.stageMessages, on by
+  # default) post one short line per stage: started, on hold in Stream, ready to deliver, delivering,
+  # finished or failed (shared/stageMessages.ts). Send test alert uses the alert grants above.
   - object: '/system/messages'
     actions: ['POST']
 

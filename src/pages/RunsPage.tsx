@@ -34,6 +34,7 @@ import { currentUserKey } from '../lib/env';
 import { fmtAgo, fmtNum, fmtTime } from '../lib/format';
 import { useRuns } from '../lib/hooks';
 import { TEMPLATES, runAgainState, type TemplateId } from '../lib/templates';
+import { DELIVERY_GUIDE } from '../../shared/deliveryGuide';
 import HelpTip, { WithHelp } from '../components/HelpTip';
 
 type Row = {
@@ -189,7 +190,7 @@ export default function RunsPage() {
         {(() => {
           const weekAgo = Date.now() - 7 * 86_400_000;
           const alerts = dismissed
-            ? all.filter((r) => r.alertOn && (r.finishedAt ?? 0) > weekAgo && !dismissed.includes(r.id) && (r.alertOn === 'always' || r.status === 'failed' || r.status === 'completed_with_errors'))
+            ? all.filter((r) => r.alertOn?.length && (r.finishedAt ?? 0) > weekAgo && !dismissed.includes(r.id) && (r.status === 'failed' || r.status === 'completed_with_errors' ? r.alertOn.includes('failure') : r.status === 'completed' && r.alertOn.includes('success')))
             : [];
           if (!alerts.length) return null;
           const bad = alerts.filter((r) => r.status !== 'completed');
@@ -234,7 +235,7 @@ export default function RunsPage() {
                 <Card key={t.id}>
                   <Card.Header>
                     <div className="row-tight"><span className="goal-icon" aria-hidden="true">{ICONS[t.id]}</span><Card.Title>{t.title}</Card.Title></div>
-                    <Card.Description>{t.description}</Card.Description>
+                    <Card.Description>{`${t.description} Uses ${DELIVERY_GUIDE[t.delivery].label}.`}</Card.Description>
                   </Card.Header>
                   <Card.Content>
                     <Button variant="secondary" onClick={() => start(t.id)}>Start</Button>

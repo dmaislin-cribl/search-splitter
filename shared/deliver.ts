@@ -4,6 +4,7 @@
 // source again. Pure helpers here; the engine side is deliverAll in shared/engine.ts.
 
 import { CACHE_DATASET_PREFIX, type CacheDestination, type Chunk, type DeliveryBatch, type RunConfig, type SendTarget } from './types.js';
+import { LAKE_OUTPUT_PREFIX, lakeOutputId } from './ids.js';
 import { CUSTOM_URL_GROUP, cacheTagFilter, exportClause, kqlString, markerStage, resultsLimitPrefix, sendClause, validateExportTarget, validateSendTarget } from './query.js';
 
 export const MAX_DESTINATIONS = 5;
@@ -25,13 +26,20 @@ export function runDestinations(config: Pick<RunConfig, 'lake' | 'send'>): Cache
   return config.send ? [{ id: 'd1', kind: 'stream', send: config.send }] : [];
 }
 
+/** Route targets for summaries: the app's own Lake Destinations read as their dataset
+ * ("Lake dataset fw_replay"), never as search_splitter_lake_fw_replay. */
+export function routedText(outputs: string[], plans: Array<{ datasetId: string }> = []): string {
+  const ds = (o: string) => plans.find((p) => lakeOutputId(p.datasetId) === o)?.datasetId ?? o.slice(LAKE_OUTPUT_PREFIX.length);
+  return outputs.map((o) => (o.startsWith(LAKE_OUTPUT_PREFIX) ? `Lake dataset ${ds(o)}` : o)).join(', ');
+}
+
 export function describeDestination(d: CacheDestination): string {
   if (d.kind === 'stream') {
     const s = d.send;
     if (!s) return 'Stream (not set)';
     if (s.group === CUSTOM_URL_GROUP) return `Stream URL ${s.url ?? ''}`;
     const r = s.routing;
-    return `Stream group ${s.group || 'default'}${r?.mode === 'route' && r.outputs.length ? `, routed to ${r.outputs.join(', ')}` : ''}`;
+    return `Stream group ${s.group || 'default'}${r?.mode === 'route' && r.outputs.length ? `, routed to ${routedText(r.outputs, r.lakeOutputs)}` : ''}`;
   }
   return `${DEST_KIND_LABEL[d.kind]} ${d.export?.datasetId ?? ''}`;
 }

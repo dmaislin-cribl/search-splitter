@@ -113,7 +113,7 @@ export default function ResizeModal({ run, isOpen, onClose, maxChunks, maxConcur
         <div className="field-triple">
           <NumberField label="Chunk size" min={1} value={by === 'events' && fit ? fit.amount : amount} disabled={!canSize || by === 'events'} onChange={(v) => setAmount(Number.isFinite(v) ? v : 1)} />
           <SelectField label="Unit" items={UNITS} value={by === 'events' && fit ? fit.unit : unit} disabled={!canSize || by === 'events'} onChange={(k: Key | null) => k && setUnit(k as ChunkUnit)} />
-          <NumberField label="Chunks at a time" min={1} max={maxConcurrency} value={concurrency} onChange={(v) => setConcurrency(Number.isFinite(v) ? Math.max(1, Math.min(maxConcurrency, Math.round(v))) : 1)} />
+          <NumberField label="Parallel searches at a time" min={1} max={maxConcurrency} value={concurrency} onChange={(v) => setConcurrency(Number.isFinite(v) ? Math.max(1, Math.min(maxConcurrency, Math.round(v))) : 1)} />
         </div>
         {canSize && sizeChanged && preview && (
           <Alert appearance={tooMany ? 'danger' : 'info'} layout="inline" title={`${fmtNum(preview.removed)} unstarted chunks become ${fmtNum(preview.added)} of ${label}`}>

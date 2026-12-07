@@ -103,7 +103,7 @@ export function recommendEngineSize(input: SizingInput): SizingAdvice | undefine
   const overLargest = ENGINE_GB_PER_DAY['2xlarge'] < need;
   reasons.push(
     overLargest
-      ? `That is more than a 2X-Large engine takes (${ENGINE_SIZE_INFO['2xlarge'].perDay} a day). Run fewer chunks at a time so it takes longer, split the range, or ask Cribl about a larger engine.`
+      ? `That is more than a 2X-Large engine takes (${ENGINE_SIZE_INFO['2xlarge'].perDay} a day). Run fewer parallel searches at a time so it takes longer, split the range, or ask Cribl about a larger engine.`
       : `${ENGINE_SIZE_INFO[size].label} takes up to ${ENGINE_SIZE_INFO[size].perDay} a day, leaving 25% headroom for bursts and searches.`,
   );
   return { size, loadGbPerDay: load, overLargest, reasons };

@@ -40,7 +40,7 @@ export function CoordinatorDiagram() {
   return (
     <div ref={ref}>
       <Frame clock={clock} title="Why Direct to Stream scales: export funnels, send fans out"
-        desc="Left: every export is written by the Search coordinator, so more chunks at a time queue behind one node. Right: send runs on every executor, and each delivers its own events to the Stream Worker Group in parallel. Throughput tuning and the Recommended approach card use this.">
+        desc="Left: every export is written by the Search coordinator, so more parallel searches at a time queue behind one node. Right: send runs on every executor, and each delivers its own events to the Stream Worker Group in parallel. Throughput tuning and the Recommended approach card use this.">
         <svg viewBox="0 0 1000 260" className="flow-svg concept-svg" role="img" aria-label="Export goes through one coordinator; send goes from every executor in parallel">
           {/* Export side */}
           <text className="flow-head-text" x={20} y={24}>export to lake / search</text>
@@ -119,7 +119,7 @@ export function RecoveryDiagram() {
   );
 }
 
-/** Throughput tuning: events per minute as chunks at a time rise, then the step back. */
+/** Throughput tuning: events per minute as parallel searches at a time rise, then the step back. */
 export function TuningDiagram() {
   const ref = useRef<HTMLDivElement>(null);
   const clock = useFlowClock(ref, 8000, 1);
@@ -127,11 +127,11 @@ export function TuningDiagram() {
   const shown = Math.min(levels.length, Math.floor(clock.t * levels.length) + 1);
   return (
     <div ref={ref}>
-      <Frame clock={clock} title="Throughput tuning finds the right number of chunks at a time"
+      <Frame clock={clock} title="Throughput tuning finds the right number of parallel searches at a time"
         desc="The run starts at about half your setting and adds one chunk at a time while events per minute rise by at least 10%. When one more stops helping, often because exports queue at the coordinator, it steps back and holds for 15 minutes before trying again. It never runs more than your setting.">
-        <svg viewBox="0 0 1000 224" className="flow-svg concept-svg" role="img" aria-label="Bars of events per minute at 2, 3, 4 and 5 chunks at a time; 5 adds less than 10%, so the run steps back to 4">
+        <svg viewBox="0 0 1000 224" className="flow-svg concept-svg" role="img" aria-label="Bars of events per minute at 2, 3, 4 and 5 parallel searches at a time; 5 adds less than 10%, so the run steps back to 4">
           <line className="flow-line" x1={60} y1={180} x2={940} y2={180} />
-          <text className="flow-small flow-subtle" x={940} y={214} textAnchor="end">chunks at a time →</text>
+          <text className="flow-small flow-subtle" x={940} y={214} textAnchor="end">parallel searches at a time →</text>
           <text className="flow-small flow-subtle" x={20} y={30}>events a minute</text>
           {levels.slice(0, shown).map((l, i) => {
             const h = 140 * l.rate;

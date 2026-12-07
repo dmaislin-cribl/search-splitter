@@ -2,7 +2,7 @@ import { Alert, Button, Checkbox, Radio, RadioGroup, SelectField, Text, Toast, t
 import { Copy, Reload } from '@capra/icons';
 import { useEffect, useState } from 'react';
 import { CUSTOM_URL_GROUP, lakeOutputId, MAX_ROUTED_OUTPUTS, targetMarker } from '../../../shared/query';
-import { checkCriblHttp, CRIBL_HTTP_ID, lakeDestinationsOf, lakeStagingText, MARKER_FIELD, PASSTHRU, pickableOutputs, preflightAdvice, readPreflight, routeFilter, type Preflight, type SourceCheck } from '../../../shared/streamRouting';
+import { checkCriblHttp, CRIBL_HTTP_ID, LAKE_OUTPUT_PREFIX, lakeDestinationsOf, lakeStagingText, MARKER_FIELD, PASSTHRU, pickableOutputs, preflightAdvice, readPreflight, routeFilter, type Preflight, type SourceCheck } from '../../../shared/streamRouting';
 import type { StreamRouting } from '../../../shared/types';
 import { api } from '../../lib/clients';
 import { HelpHeading } from '../HelpTip';
@@ -74,15 +74,20 @@ export default function StreamTargetPanel({ group, routing, onChange, runId, tar
   const reuse = routing.mode === 'route' && !!routing.reuse;
   const filter = routeFilter(marker);
   const set = (patch: Partial<StreamRouting>) => onChange({ ...routing, ...patch });
-  const planned = (routing.lakeOutputs ?? []).map((l) => l.datasetId);
-  const outputItems = [
-    ...(info?.outputs ?? []).map((o) => ({ id: o.id, label: o.id, description: o.type === 'cribl_search_engine' ? 'cribl_search_engine (Lakehouse)' : o.type })),
-    ...planned
-      .map((d) => lakeOutputId(d))
-      .filter((id) => !(info?.outputs ?? []).some((o) => o.id === id))
-      .map((id) => ({ id, label: id, description: 'cribl_lake (added when the run starts)' })),
-  ];
+  // The app's own Lake Destinations (search_splitter_lake_*) are managed under Cribl Lake datasets
+  // below, by dataset name, so they never show here as a second, oddly named way to pick the same thing.
+  const isAppLake = (id: string) => id.startsWith(LAKE_OUTPUT_PREFIX);
+  const outputItems = (info?.outputs ?? []).filter((o) => !isAppLake(o.id)).map((o) => ({ id: o.id, label: o.id, description: o.type === 'cribl_search_engine' ? 'cribl_search_engine (Lakehouse)' : o.type }));
+  const appLakeInStream = (info?.outputs ?? []).filter((o) => isAppLake(o.id)).map((o) => o.id);
   const chosen = routing.outputs;
+  const picked = chosen.filter((o) => !isAppLake(o));
+  // Runs saved before 1.3.12 could pick an app Lake Destination in the list: show it as its dataset.
+  useEffect(() => {
+    const plans = routing.lakeOutputs ?? [];
+    const orphan = chosen.filter((o) => isAppLake(o) && !plans.some((l) => lakeOutputId(l.datasetId) === o));
+    const adopt = orphan.map((o) => o.slice(LAKE_OUTPUT_PREFIX.length)).filter((d) => d && lakeOutputId(d) === `${LAKE_OUTPUT_PREFIX}${d}`);
+    if (adopt.length) onChange({ ...routing, lakeOutputs: [...plans, ...adopt.map((datasetId) => ({ datasetId }))] });
+  }, [chosen.join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
   // Remember which picked Destinations are Cribl Lake, so the run can explain Lake's staging delay.
   const lakeTyped = (info?.outputs ?? []).filter((o) => o.type === 'cribl_lake' && chosen.includes(o.id)).map((o) => o.id);
   const lakeKey = lakeTyped.join(',');
@@ -153,18 +158,16 @@ export default function StreamTargetPanel({ group, routing, onChange, runId, tar
             showSelectAllButton={false}
             required
             items={outputItems}
-            value={chosen.filter((o) => !info?.outputs || outputItems.some((x) => x.id === o))}
-            placeholder={info ? (info.error ? 'Could not list Destinations' : outputItems.length ? 'Choose one or more Destinations' : 'No Destinations in this group') : 'Loading Destinations…'}
+            value={picked.filter((o) => !info?.outputs || outputItems.some((x) => x.id === o))}
+            placeholder={info ? (info.error ? 'Could not list Destinations' : outputItems.length ? 'Choose one or more Destinations (or add a Lake dataset below)' : 'No Destinations in this group') : 'Loading Destinations…'}
             appearance={showErr(!chosen.length) ? 'danger' : chosen.length > MAX_ROUTED_OUTPUTS ? 'warning' : 'default'}
             helperText={chosen.length > MAX_ROUTED_OUTPUTS ? `Choose at most ${MAX_ROUTED_OUTPUTS}.` : undefined}
             onChange={(keys: Set<Key>) => {
-              const next = [...keys].map(String);
-              // Unpicking a planned Lake Destination drops its dataset too.
-              const lake = (routing.lakeOutputs ?? []).filter((l) => next.includes(lakeOutputId(l.datasetId)));
-              set({ outputs: next, lakeOutputs: lake.length ? lake : undefined });
+              // Lake datasets added below stay; they are listed and removed there.
+              set({ outputs: [...[...keys].map(String), ...chosen.filter(isAppLake)] });
             }}
           />
-          <LakeRouteTargets group={group} routing={routing} onChange={onChange} />
+          <LakeRouteTargets group={group} routing={routing} onChange={onChange} inStream={info?.outputs ? appLakeInStream : undefined} />
           {toLake.length > 0 && <Alert appearance="info" layout="inline" title="Lake data arrives about 5 minutes later">{lakeStagingText(toLake)}</Alert>}
           <SelectField
             label="Pipeline"

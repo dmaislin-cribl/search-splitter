@@ -14,7 +14,7 @@
 
 import { checkCriblHttp, CRIBL_HTTP_ID, describeStreamChanges, pickableOutputs, plannedSetups, planStreamChanges, readPreflight, routedTargets, routingSummary } from '../streamRouting.js';
 import { describeDestination, runDestinations } from '../deliver.js';
-import { NOTIFY_TYPES, pickableTargets } from '../notify.js';
+import { alertEvents, NOTIFY_TYPES, pickableTargets } from '../notify.js';
 import { describeTargetForm, TARGET_TYPE_INFO, targetBody, validateTargetForm, type TargetForm } from '../notifyTargets.js';
 import type { CriblApi } from '../api.js';
 import { countChunks, isUnstarted, leafChunks, chunkLabel } from '../chunking.js';
@@ -131,7 +131,7 @@ function configSummary(c: RunConfig) {
     adaptive: !!c.adaptive,
     stallMinutes: c.stallMinutes ?? 0,
     tuneConcurrency: !!c.tuneConcurrency,
-    alert: c.alert?.on ?? 'off',
+    alertEvents: alertEvents(c.alert),
     alertTargets: c.alert?.notify?.map((t) => t.id),
     verifyCounts: !!c.verifyCounts,
     lateRecountMinutes: c.lateRecountMinutes ?? 0,
@@ -153,7 +153,7 @@ const SPEC_SCHEMA: Json = {
     delivery: { type: 'string', enum: SPEC_DELIVERIES, description: 'search (results stay in Search), direct (send each chunk to Stream), lake (stage in Lake, verify, then deliver to one or more destinations), export-lake, export-search (write to a dataset you keep).' },
     chunk: { type: 'string', description: '15m, 1h, 1d, 1w. Leave out to use the recommended size.' },
     targetEvents: { type: 'number', description: 'Size chunks for about this many events each instead.' },
-    concurrency: { type: 'number', description: 'Chunks at a time.' },
+    concurrency: { type: 'number', description: 'Parallel searches at a time.' },
     order: { type: 'string', enum: ['oldest', 'newest'] },
     tee: { type: 'boolean', description: 'Keep results in Search history too (direct, lake, exports). Default true.' },
     sendGroup: { type: 'string', description: 'direct/lake: Worker Group id (list_worker_groups).' },
@@ -212,7 +212,9 @@ const SPEC_SCHEMA: Json = {
     launchGapSeconds: { type: 'number', description: 'Start chunks at least this many seconds apart. Default 10.' },
     extraFields: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, value: { type: 'string' } } } },
     tags: { type: 'array', items: { type: 'string' }, description: 'Tags written to ss_tags; tokens {YYmmddHH} {YYYYmmdd} {run}.' },
-    alert: { type: 'string', enum: ['off', 'failure', 'always'] },
+    alert: { type: 'string', enum: ['off', 'failure', 'always'], description: 'Older form of alertEvents.' },
+    stageMessages: { type: 'boolean', description: 'Post a short Cribl System Message (the bell) at each stage: started, on hold in Stream, ready to deliver, delivering, finished or failed. Default true.' },
+    alertEvents: { type: 'array', items: { type: 'string', enum: ['failure', 'success', 'cache_ready'] }, description: 'What to alert on, any combination: failure (fails or finishes with errors), success (finishes with no errors; lake: delivered to the destinations), cache_ready (lake only: the cache is complete and checked, before delivery). Empty = no alert.' },
     verifyCounts: { type: 'boolean', description: 'After the run, count what the query matches in each chunk and compare with what was delivered (exact per chunk for Lake and tagged exports). One extra count search per chunk. Lake runs check before Send.' },
     lateRecountMinutes: { type: 'integer', minimum: 0, maximum: 10080, description: 'Minutes after the run finishes to count each chunk again and report chunks that gained events (late data). Reports only; nothing is resent. 0 = off.' },
     alertTargets: {
@@ -742,7 +744,7 @@ export const AGENT_TOOLS: AgentTool[] = [
         ],
         workflow: 'plan_run first (errors, estimate, recommended chunk size, approval needs, overlaps), show the plan, then start_run with plan_run\'s startRunArgs. Every change returns needs_confirmation first; repeat the call with confirm: true only after the user agrees.',
         limits: { maxChunksPerRun: s.maxChunks, maxConcurrency: s.maxConcurrency, approvalAboveTB: s.approvalBytes / 1e12 || 'off', approvalAboveSearchHours: s.approvalSearchHours || 'off' },
-        startingManyRuns: 'Several runs at once (split parts, or a batch the user asks for) can overload Cribl Search. plan_run\'s startAdvice compares the searches they would run at once with the Usage Group\'s concurrent-search limit and recommends a startMode: sequential (back to back, cascade), staggered (starts staggerMinutes apart) or parallel (all at once, when it fits). For a batch of separate runs use startAfterRunId to cascade or startDelayMinutes to stagger. For schedules due at the same time, set jitterMinutes. The engine also slows down on its own when Cribl throttles, tunes chunks at a time to throughput (tuneConcurrency, default on), starts chunks launchGapSeconds apart, and restarts chunks whose search makes no progress for stallMinutes. Exports always go through the Search coordinator; for the fastest bulk move suggest Direct to Stream (send runs on the executors) unless the query sorts, summarizes, joins or limits first.',
+        startingManyRuns: 'Several runs at once (split parts, or a batch the user asks for) can overload Cribl Search. plan_run\'s startAdvice compares the searches they would run at once with the Usage Group\'s concurrent-search limit and recommends a startMode: sequential (back to back, cascade), staggered (starts staggerMinutes apart) or parallel (all at once, when it fits). For a batch of separate runs use startAfterRunId to cascade or startDelayMinutes to stagger. For schedules due at the same time, set jitterMinutes. The engine also slows down on its own when Cribl throttles, tunes parallel searches at a time to throughput (tuneConcurrency, default on), starts chunks launchGapSeconds apart, and restarts chunks whose search makes no progress for stallMinutes. Exports always go through the Search coordinator; for the fastest bulk move suggest Direct to Stream (send runs on the executors) unless the query sorts, summarizes, joins or limits first.',
         notAvailableToAI: 'Deleting runs, datasets, caches or schedules, changing Usage Group results limits, and moving runs between engines. Point the user to Runs, Datasets, Schedules or New run → Results limit in the app.',
         tools: AGENT_TOOLS.map((t) => `${t.name}${t.readOnly ? '' : ' (asks to confirm)'}: ${t.title}`),
       });
@@ -791,7 +793,7 @@ export const AGENT_TOOLS: AgentTool[] = [
         countCheck: run.countCheck ? { state: run.countCheck.state, mismatchedChunks: run.countCheck.mismatched, missing: run.countCheck.missing, extra: run.countCheck.extra } : undefined,
         startsAt: run.startAt && run.startAt > now ? new Date(run.startAt).toISOString() : undefined,
         throttled: run.throttle ? `Launching at most ${run.throttle.limit} at a time after Cribl throttled searches.` : undefined,
-        throughputTuning: run.flow ? `Running ${run.flow.limit} of up to ${run.config.concurrency} chunks at a time${run.flow.holdUntil ? ' (held after more chunks stopped helping)' : ''}. Events per minute measured: ${Object.entries(run.flow.rates).map(([l, r]) => `${l} at a time ${Math.round(r)}`).join(', ') || 'none yet'}.` : undefined,
+        throughputTuning: run.flow ? `Running ${run.flow.limit} of up to ${run.config.concurrency} parallel searches at a time${run.flow.holdUntil ? ' (held after more chunks stopped helping)' : ''}. Events per minute measured: ${Object.entries(run.flow.rates).map(([l, r]) => `${l} at a time ${Math.round(r)}`).join(', ') || 'none yet'}.` : undefined,
         stalledChunks: run.chunks.filter((c) => c.stalls).length || undefined,
         log: run.log.slice(-10).map((l) => `${new Date(l.at).toISOString()} ${l.level}: ${l.message}`),
         report: args.report ? runReport(run, now) : undefined,
@@ -1038,7 +1040,7 @@ export const AGENT_TOOLS: AgentTool[] = [
   ...COMMAND_TOOLS.map(commandTool),
   {
     name: 'resize_run',
-    title: 'Change chunk size or chunks at a time',
+    title: 'Change chunk size or parallel searches at a time',
     description: 'Re-plan the chunks that have not started (the run must be paused to change the size), and/or change how many run at a time (any time). Finished and running chunks are unchanged. Give chunk (e.g. 30m) or targetEvents (sized from what finished chunks returned), and/or concurrency.',
     readOnly: false,
     inputSchema: { type: 'object', required: ['runId'], properties: { runId: { type: 'string' }, chunk: { type: 'string' }, targetEvents: { type: 'number' }, concurrency: { type: 'number' } } },
@@ -1051,7 +1053,7 @@ export const AGENT_TOOLS: AgentTool[] = [
       const extra: { chunkSeconds?: number; chunkLabel?: string; concurrency?: number; targetEvents?: number } = {};
       const lines: string[] = [];
       if (args.chunk || args.targetEvents) {
-        if (run.status !== 'paused') return fail('Pause the run first (pause_run) to change the chunk size. Chunks at a time can change any time.');
+        if (run.status !== 'paused') return fail('Pause the run first (pause_run) to change the chunk size. Parallel searches at a time can change any time.');
         if (!unstarted.length) return fail('No chunks are left to re-plan.');
         let size = parseChunk(str(args.chunk));
         if (!size && typeof args.targetEvents === 'number') {
@@ -1070,9 +1072,9 @@ export const AGENT_TOOLS: AgentTool[] = [
       }
       if (typeof args.concurrency === 'number') {
         const n = Math.round(args.concurrency);
-        if (!(n >= 1 && n <= settings.maxConcurrency)) return fail(`Chunks at a time must be 1 to ${settings.maxConcurrency}.`);
+        if (!(n >= 1 && n <= settings.maxConcurrency)) return fail(`Parallel searches at a time must be 1 to ${settings.maxConcurrency}.`);
         extra.concurrency = n;
-        lines.push(`Run ${n} chunks at a time (now ${run.config.concurrency}).`);
+        lines.push(`Run ${n} parallel searches at a time (now ${run.config.concurrency}).`);
       }
       if (!lines.length) return fail('Give chunk, targetEvents or concurrency.');
       lines.unshift(`Change "${run.config.name}":`);

@@ -44,7 +44,7 @@ export default function EngineSizingGuide(p: {
           <NumberField label="Data to load first (GB)" min={0} value={loadGb} onChange={(v) => setLoadGb(Number.isFinite(v) ? Math.max(0, v) : 0)}
             helperText="A migration or backfill you plan to load into it. 1 TB = 1,000 GB." />
           <NumberField label="Loaded over (hours)" min={1} value={loadHours} onChange={(v) => setLoadHours(Number.isFinite(v) ? Math.max(1, v) : 24)}
-            helperText="How long the load takes. Fewer chunks at a time makes it longer and the engine smaller." />
+            helperText="How long the load takes. Fewer parallel searches at a time makes it longer and the engine smaller." />
         </div>
       )}
       <NumberField
@@ -75,7 +75,7 @@ export default function EngineSizingGuide(p: {
       <Table aria-label="Lakehouse engine sizes" columns={columns} items={rows} visibleColumns={['label', 'perDay', 'fits', 'pick']} density="compact" />
       <Text variant="body-sm-normal" color="subtle">
         Size is the raw data an engine takes in a day. A backfill or migration counts as ingest while it runs, so a fast run over a lot of data
-        needs a bigger engine than the data alone suggests; fewer chunks at a time spreads it out. Engines are billed by size plus storage until
+        needs a bigger engine than the data alone suggests; fewer parallel searches at a time spreads it out. Engines are billed by size plus storage until
         deleted, and can be resized later in Cribl Search.
       </Text>
     </div>

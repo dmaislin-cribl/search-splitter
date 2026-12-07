@@ -6,6 +6,7 @@ import { useTour } from '../components/Tour';
 import { CACHE_DATASET_PREFIX, ENGINE_SIZES } from '../../shared/types';
 import SKILL from '../../skills/search-splitter/SKILL.md?raw';
 import FlowDemo from '../components/flow/FlowDemo';
+import DeliveryExplainer from '../components/DeliveryExplainer';
 import { CoordinatorDiagram, RecoveryDiagram, TuningDiagram } from '../components/flow/ConceptDiagrams';
 
 async function copySkill() {
@@ -78,7 +79,7 @@ export default function DocsPage() {
 
         <h2 id="how-it-flows">How each delivery moves data</h2>
         <p>
-          Every run goes through the same six steps: pick the data, plan the chunks, run the searches, check the counts, deliver,
+          Every run goes through the same six steps: pick the data, plan the chunks, run the searches, validate (check the counts), deliver,
           and notify. What happens at the check and delivery steps depends on the delivery you choose. Each diagram below plays an
           example run with made-up data (nothing touches your Cribl data); click a step to read what it does. New run shows the
           same diagram for the run you are setting up, and every run page shows it live. The Notify box says when the run notifies and
@@ -87,25 +88,32 @@ export default function DocsPage() {
         </p>
         <h3 id="flow-lake">Cribl Lake cache: collect, check, then deliver</h3>
         <p>Best when the totals must be proven before anything lands, or when one read should feed several destinations.</p>
+        <DeliveryExplainer method="lake" />
         <div className="flow-demo-card"><FlowDemo method="lake" fixed /></div>
         <h3 id="flow-direct">Direct to Stream</h3>
         <p>Fastest for big replays: every Search executor sends in parallel, and Stream routes the events wherever they need to go.</p>
+        <DeliveryExplainer method="direct" />
         <div className="flow-demo-card"><FlowDemo method="direct" fixed /></div>
         <h3 id="flow-export-lake">Export to a Lake dataset</h3>
         <p>Keeps the events in a Cribl Lake dataset, new or existing, with exact per-chunk counts from the event tags.</p>
+        <DeliveryExplainer method="export-lake" />
         <div className="flow-demo-card"><FlowDemo method="export-lake" fixed /></div>
         <h3 id="flow-export-search">Export to a Lakehouse dataset</h3>
         <p>Migrates Lake or S3 data into Lakehouse, creating the engine and dataset if needed.</p>
+        <DeliveryExplainer method="export-search" />
         <div className="flow-demo-card"><FlowDemo method="export-search" fixed /></div>
         <h3 id="flow-search">Search only</h3>
         <p>Runs the searches and keeps the results in Cribl Search history, for summaries and investigations that send nothing.</p>
+        <DeliveryExplainer method="search" />
         <div className="flow-demo-card"><FlowDemo method="search" fixed /></div>
 
         <h2>Pages</h2>
         <h3 id="page-runs">Runs</h3>
         <p>
           The home page. Cards show runs going now (and chunks left), runs that need attention, Lake cache runs ready to send, and
-          events moved. <em>Start from a goal</em> lists six common jobs, each opening New run with the delivery chosen. The table
+          events moved. <em>Start from a goal</em> lists six common jobs, each opening New run with the delivery chosen. On New run the goals are tiles
+          that say which delivery each one uses; picking one explains it underneath: what it does, why you&apos;d choose it, what to
+          watch for and what is left afterwards. The Delivery choice and Welcome&apos;s example run show the same explanation. The table
           lists every run with status, progress, delivery, time range and events. Filter by text or status, open a run, use the row
           menu to run it again, use the trashcan on its row, or select runs and choose <em>Delete runs</em> (you can also delete their search jobs).
         </p>
@@ -122,7 +130,10 @@ export default function DocsPage() {
           Whether the server-side engine is working: when it last did work, how many runs are waiting, its Cribl API calls, errors and
           throttles by area (Search, Stream, Lake, Lakehouse, KV, alerts, AI), its 20 most recent errors, and each waiting run with why:
           your commit and deploy in Stream, another run changing the same Worker Group, Cribl throttling new searches, a setup error, or a run
-          saved by a newer version of the app (shown, but not driven, until you upgrade). It refreshes every 30 seconds. <em>Alert searches</em>
+          saved by a newer version of the app (shown, but not driven, until you upgrade). It refreshes every 30 seconds. Choose an area&apos;s
+          <em>Errors</em> count to see its recent failed calls: the time, method, path and HTTP status, what it means, Cribl&apos;s message,
+          and whether it is <em>Expected</em> (handled by the app, such as 404 on a KV key not saved yet or 409 on something that already
+          exists) or <em>Needs a look</em>. Each engine error has an <em>In Logs</em> link. <em>Alert searches</em>
           lists the app&apos;s alert saved searches, when each last alerted and when the app deletes it, with <em>Delete</em>.
         </p>
         <h3 id="page-logs">Logs</h3>
@@ -145,7 +156,7 @@ export default function DocsPage() {
         <p>
           New run opens <strong>step by step</strong>: five steps (Data, Time and chunks, How it runs, Delivery and checks, Notify and
           review), one section at a time, with <em>Previous</em> and <em>Next</em> at the bottom. Above the steps, a preview of the run
-          draws your datasets, chunk dates, chunks at a time and destinations, and plays the run as an animation, labelled
+          draws your datasets, chunk dates, parallel searches at a time and destinations, and plays the run as an animation, labelled
           <em> Preview</em> because nothing runs until you start it. Click any box in the preview to jump to its step. The last step
           lists every choice with a <em>Change</em> link, then <em>Start run</em> or <em>Schedule…</em>. Choose
           <strong> All on one page</strong> at the top right to see every setting at once, as before; both layouts edit the same run.
@@ -153,7 +164,7 @@ export default function DocsPage() {
         </p>
         <ul>
           <li><strong>Search.</strong> Name the run and write the KQL query. The dataset picker sets <code>dataset=&quot;…&quot;</code>; pick several to read them together (see Several datasets in one run). <em>Fields</em> chooses which fields reach the destination, renaming or combining them across datasets, or adds a count by a field. <em>Test on the first chunk</em> runs the query over one window. Problems with the query (for example an <code>export</code> or <code>send</code> already in it) show under the query, followed by <em>Query tips</em>. <em>Ask Billy</em> opens a conversation with the Cribl AI Copilot.</li>
-          <li><strong>Time range.</strong> Start and end in Local or UTC time, or a quick range. New runs start with the last 24 whole hours, and quick ranges end on the hour too; edit either end to any minute. <em>Recommended chunks</em> (on by default) sizes the chunks for you and shows a table of other sizes with what to expect from each. <em>Smaller chunks</em> and <em>Larger chunks</em> step the size, and <em>Use</em> picks a size from the table. Run order (oldest or newest first) and chunks at a time can be set by hand.</li>
+          <li><strong>Time range.</strong> Start and end in Local or UTC time, or a quick range: Last 5 minutes, 15 minutes, hour, 4 hours, 24 hours, 7 days or 30 days. New runs start with the last 24 whole hours. Quick ranges under a day end at the current minute; a day or longer ends on the hour; edit either end to any minute. <em>Recommended chunks</em> (on by default) sizes the chunks for you and shows a table of other sizes with what to expect from each. <em>Smaller chunks</em> and <em>Larger chunks</em> step the size, and <em>Use</em> picks a size from the table. Run order (oldest or newest first) and parallel searches at a time can be set by hand.</li>
           <li><strong>Delivery.</strong> Direct to Stream, Cribl Lake cache, Export to a Lake dataset, Export to a Search (Lakehouse) dataset, or Search only. Each has its own options, described under Delivery below.</li>
           <li><strong>Limits, retries and extra fields.</strong> The row limit to watch for, automatic retries, how long before a chunk is canceled, auto-split, and extra fields added to every event.</li>
           <li><strong>Chunk plan and Summary.</strong> Every window, and a summary of what will happen. Start (or Ctrl+Enter, Cmd+Enter on a Mac) once nothing needs fixing, or choose <em>Schedule…</em> to start it later or on repeat.</li>
@@ -162,11 +173,17 @@ export default function DocsPage() {
         <p>
           <strong>How the data is moving</strong> shows the run&apos;s diagram live: running chunks pulse, data moves along the arrows
           into the step that is working, the count check and each destination fill as they progress, and a bar under every step shows
-          how far it has got, with events, events a minute, chunks at a time and time left beside the title. Click a step to open its
+          how far it has got, with events, events a minute, parallel searches at a time and time left beside the title. Click a step to open its
           detail (the Chunks, Validation, Activity or Results tab).
         </p>
         <p>
-          The header shows status, progress, events and time left, with Pause or Resume, Stop, Retry unfinished, Deliver (or Deliver N failed batches again; Send to Stream on older Lake cache runs) and Run again. The
+          <strong>Run status</strong>, at the top, shows the whole run on one screen. Its first line says what is happening and what, if
+          anything, you need to do, with the button for it: <em>Deliver</em> when the cache is complete, <em>Show the steps</em> when Stream
+          needs a commit and deploy, <em>Resume</em> or <em>Retry unfinished</em>. Under it are the progress, events, time left and engine
+          heartbeat, then one tile per stage: the six steps (Pick the data, Plan the chunks, Run the searches, Validate, Deliver, Notify),
+          then Stream for routed runs and the latest activity. A tile turns yellow when the run waits for you and red when a stage failed;
+          click it for its detail. The header has Pause or Resume, Stop, Retry unfinished, Deliver (or Deliver N failed batches again; Send
+          to Stream on older Lake cache runs) and Run again. <em>How the data is moving</em> draws the same run as a live diagram, and the
           timeline shows the whole range; select a segment to filter the chunks. Tabs:
         </p>
         <ul>
@@ -326,7 +343,7 @@ export default function DocsPage() {
         <p>
           New run shows a recommendation. It adds up the searches the new runs and the runs already going would run at once, and
           compares that with your Usage Group&apos;s concurrent-search limit when the app can read it as a number (otherwise
-          Settings&apos; <em>Most chunks at a time</em>). For a single run, <em>When to start</em> offers Now, In N minutes, or After
+          Settings&apos; <em>Most parallel searches at a time</em>). For a single run, <em>When to start</em> offers Now, In N minutes, or After
           another run finishes. Schedules have <em>Spread start by up to</em>: each start moves by a stable 0 to N minutes, so schedules
           due at the same time don&apos;t launch together, and the time range each run covers stays the same. Whatever you choose,
           the engine still slows down on its own when Cribl throttles or its search queue is full.
@@ -462,8 +479,15 @@ export default function DocsPage() {
 
         <h3 id="alerts">Alerts</h3>
         <p>
-          Under <em>Alerts</em> in New run (and in a schedule), choose to alert if a run fails or finishes with errors, or whenever it
-          finishes. The Runs page shows a banner for those runs until you dismiss it. Under <em>Notify</em>, also pick any of the
+          <em>Post a short System Message at each stage</em> (on by default) puts one line in the Cribl notification bell when the run
+          starts, goes on hold in Stream, has its cache ready to deliver, starts delivering, and finishes or fails, for example{' '}
+          <code>&quot;fw replay&quot;: cache ready, 30,000 events. Choose Deliver in Search Splitter.</code> The app posts these itself, so they
+          appear at once. Notifications to targets are one short line too.
+          Under <em>Alerts</em> in New run (and in a schedule), tick any combination: <em>If it fails or finishes with errors</em>,{' '}
+          <em>When it finishes with no errors</em> and, for Lake cache runs, <em>When the cache is complete</em> (every chunk is in and the
+          totals were checked, before anything is delivered). A Lake cache run&apos;s success reads <em>When it is delivered to the
+          destinations</em>, so ticking both gives two notifications: cache ready, then delivered. Nothing ticked means no alert. The Runs
+          page shows a banner for finished runs that alerted until you dismiss it. Under <em>Notify</em>, also pick any of the
           notification targets set up in Cribl (System Messages, which is the Cribl notification bell; Webhook, Slack, PagerDuty, Amazon SNS,
           Email), the same ones Cribl Search alerts use. Email targets need recipients. Under <em>Test before the run</em>, <em>Send test email</em> sends one now and shows
           Cribl&apos;s error if it can&apos;t. <em>Send test message</em> puts a test message in System Messages now, and <em>Send test alert</em>
@@ -522,7 +546,10 @@ export default function DocsPage() {
             Stream group to a Splunk HEC Destination. Custom URLs need the Search Admin role and an address Cribl Search can reach.</li>
           <li>
             <strong>Cribl Lake cache.</strong> Each chunk is tagged and saved to a temporary dataset (<code>{CACHE_DATASET_PREFIX}&lt;run id&gt;</code>).
-            The app counts the cache until the totals settle, then waits for you to choose <em>Deliver</em>. Only the latest
+            The app counts the cache until the totals settle, then waits for you to choose <em>Deliver</em> (unless <em>Deliver
+            automatically when the cache is complete</em> is on). While it waits, the run page asks <em>The cache is complete: deliver it
+            now?</em>, with what goes where; <em>Not yet</em> keeps it waiting. Tick the <em>When the cache is complete</em> alert to hear
+            about it. Only the latest
             successful attempt of each chunk is counted and delivered, so retried and split chunks are never delivered twice, and the
             tag fields are removed first.
             <br />
@@ -626,9 +653,11 @@ export default function DocsPage() {
             says what your commit and deploy would bring along.
           </li>
           <li>
-            <strong>Cribl Lake and Lakehouse.</strong> Under <em>Cribl Lake datasets</em>, pick a Lake dataset or name a new one. The run
+            <strong>Cribl Lake and Lakehouse.</strong> Under <em>Cribl Lake datasets (optional)</em>, pick a Lake dataset or name a new one,
+            then choose <em>Add dataset</em>; it is listed under <em>This run writes to</em>. You create nothing in Stream: the run
             creates the dataset if it is new, adds a Cribl Lake Destination for it (<code>search_splitter_lake_&lt;dataset&gt;</code>, the same
-            settings Cribl uses for one made in Stream) and routes to it, alone or with other Destinations. A Lake Destination the run created is removed with
+            settings Cribl uses for one made in Stream) and routes to it, alone or with other Destinations. These app Destinations are
+            not listed under <em>Stream Destinations</em>, so the dataset is chosen in one place only. A Lake Destination the run created is removed with
             the rest at cleanup (the dataset stays); one that was already there is reused and left alone. For a Lakehouse dataset, pick the group&apos;s Cribl Lakehouse Destination (type
             <code>cribl_search_engine</code>); the app doesn&apos;t create those.
           </li>
@@ -753,7 +782,7 @@ export default function DocsPage() {
           time only queue behind that one node. Three safeguards, under <em>Limits, retries and extra fields</em> in New run, are on for new runs:
         </p>
         <ul>
-          <li><strong>Tune chunks at a time to throughput.</strong> The run starts at about half your setting and adds one chunk at a time while
+          <li><strong>Tune parallel searches at a time to throughput.</strong> The run starts at about half your setting and adds one chunk at a time while
             events delivered per minute rise by at least 10%. When one more stops helping, it steps back, holds for 15 minutes, then tries again.
             It never runs more than your setting. The run&apos;s settings line shows the current number, for example <em>2 of up to 4 at a time</em>.</li>
           <li><strong>Start chunks at least N seconds apart</strong> (10 by default), so their searches and their delivery don&apos;t all begin together.</li>
@@ -777,7 +806,7 @@ export default function DocsPage() {
             <code>join</code> or similar, the card explains that send would gather on the coordinator too, without offering the switch.</li>
           <li><strong>Remove sort</strong> for Direct to Stream queries that sort: sorting is per chunk anyway and keeps send on one node.
             <code>summarize</code>, <code>join</code>, <code>limit</code> and similar are explained only, because removing them changes what is sent.</li>
-          <li><strong>Turn on throughput tuning</strong> when it is off and 3 or more chunks run at once.</li>
+          <li><strong>Turn on throughput tuning</strong> when it is off and 3 or more searches run in parallel.</li>
         </ul>
         <p>
           <em>Keep my choice</em> folds a card into a one-line note (<em>Show why</em> opens it again), and the Start summary still lists what
@@ -788,7 +817,7 @@ export default function DocsPage() {
         <p>
           In a run&apos;s <strong>…</strong> menu once a chunk has finished. It reruns the slowest finished chunk&apos;s window as a count-only
           search, without its export or send, so nothing is written, and compares the two times. If reading alone is much faster, delivery is the
-          slow part (for exports, the coordinator): try Direct to Stream, fewer chunks at a time, or throughput tuning. If it takes about as long,
+          slow part (for exports, the coordinator): try Direct to Stream, fewer parallel searches at a time, or throughput tuning. If it takes about as long,
           the source is: use smaller chunks, filter earlier, keep fewer fields. The result stays on the run&apos;s page. When delivery is the slow part of an export, <em>Open in New run with Direct to Stream</em> copies the settings with send instead; nothing starts until you choose Start, so cover only the time the run has not delivered. Keep the dialog open while
           it runs; one test can be skewed by other searches running at the same time.
         </p>
@@ -877,14 +906,14 @@ export default function DocsPage() {
           An engine&apos;s size is the raw data it takes in per day, from Nano (75 GB) to 2X-Large (9.6 TB). A backfill or migration counts as
           ingest while it runs, on top of any data that keeps arriving. The app spreads the run&apos;s estimated data over its expected duration
           and recommends the smallest size with 25% headroom. Loads shorter than 6 hours are averaged over 6 hours, on the assumption that an engine evens out a short burst. When New run creates an engine, and under <strong>Datasets → New engine</strong>,
-          the sizing guide shows every size and the recommendation. Fewer chunks at a time spreads a big migration out, so it fits a smaller
+          the sizing guide shows every size and the recommendation. Fewer parallel searches at a time spreads a big migration out, so it fits a smaller
           engine. Engines are billed by size plus storage until you delete them in Cribl Search; the app never deletes or resizes them.
         </p>
 
         <h2>Settings reference</h2>
         <ul>
           <li><strong>Server status check interval.</strong> Seconds between checks inside each one-minute engine tick. Lower is faster but uses more of the app&apos;s API budget.</li>
-          <li><strong>Chunks at a time (default and maximum).</strong> How many chunk searches one run keeps going. Each run has its own; several runs add up.</li>
+          <li><strong>Parallel searches at a time (default and maximum).</strong> How many chunk searches one run keeps going. Each run has its own; several runs add up.</li>
           <li><strong>Automatic retries per chunk.</strong> How many times a failed chunk is tried again, with a growing delay.</li>
           <li><strong>Cancel a chunk after.</strong> Minutes before a chunk search that hasn&apos;t finished is canceled (60 by default, up to 24 hours).</li>
           <li><strong>Row limit to watch for.</strong> A chunk returning at least this many rows may be incomplete. New runs use the Usage Group&apos;s results limit when Cribl reports one.</li>
@@ -912,7 +941,7 @@ export default function DocsPage() {
         <h2>Common questions</h2>
         <h3>Can I run more than one run at once?</h3>
         <p>
-          Yes. Start another run while one is going and both run side by side, each with its own chunks at a time. If Cribl Search
+          Yes. Start another run while one is going and both run side by side, each with its own parallel searches at a time. If Cribl Search
           limits new searches, chunks wait and try again (they show Throttled) without using up a retry.
         </p>
         <h3>Can I pause a run?</h3>

@@ -127,7 +127,7 @@ export default function ValidationTab({ run }: { run: Run }) {
               <Text variant="body-md-semibold">{c.label}</Text>
               <Text variant="body-sm-normal" color="subtle">{c.detail}</Text>
             </div>
-            <Pill variant="muted" appearance={CHECK_PILL[c.state][0]}>{c.optional ? 'Off' : CHECK_PILL[c.state][1]}</Pill>
+            <Pill variant="muted" appearance={c.waiting && c.state === 'unknown' ? 'warning' : CHECK_PILL[c.state][0]}>{c.optional ? 'Off' : c.waiting && c.state === 'unknown' ? 'Waiting' : CHECK_PILL[c.state][1]}</Pill>
           </div>
         ))}
         {run.countsRefresh && (

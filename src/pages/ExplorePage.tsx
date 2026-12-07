@@ -112,15 +112,20 @@ export default function ExplorePage() {
                   const ds = data?.find((d) => d.id === r.id);
                   const can = ds ? del.check(ds) : undefined;
                   return (
-                    <div className="row-tight">
-                      {r.migratable && (
-                        <Button size="sm" variant="tertiary" leadingIcon={Lakehouse} onClick={() => navigate('/runs/new', { state: migrateState(r.id) })}>
-                          Migrate to Lakehouse
-                        </Button>
-                      )}
-                      {ds && can?.ok && (
-                        <IconButton icon={Trash} size="sm" variant="tertiary" aria-label={`Delete dataset ${r.id}`} onClick={() => del.ask(ds)} />
-                      )}
+                    // Two fixed slots on one line, so every row's buttons line up whichever ones it has.
+                    <div className="table-actions">
+                      <span className="table-actions-main">
+                        {r.migratable && (
+                          <Button size="sm" variant="tertiary" leadingIcon={Lakehouse} onClick={() => navigate('/runs/new', { state: migrateState(r.id) })}>
+                            Migrate to Lakehouse
+                          </Button>
+                        )}
+                      </span>
+                      <span className="table-actions-icon">
+                        {ds && can?.ok && (
+                          <IconButton icon={Trash} size="sm" variant="tertiary" aria-label={`Delete dataset ${r.id}`} onClick={() => del.ask(ds)} />
+                        )}
+                      </span>
                     </div>
                   );
                 }}

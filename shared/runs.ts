@@ -34,7 +34,7 @@ export function validateConfig(config: RunConfig, settings: Settings): string[] 
     errors.push(`This would create ${n.toLocaleString()} chunks. The limit is ${settings.maxChunks.toLocaleString()}. Use a larger chunk size or a shorter time range.`);
   }
   if (!(config.concurrency >= 1 && config.concurrency <= settings.maxConcurrency)) {
-    errors.push(`Run between 1 and ${settings.maxConcurrency} chunks at a time.`);
+    errors.push(`Run between 1 and ${settings.maxConcurrency} parallel searches at a time.`);
   }
   for (const f of config.extraFields) {
     const e = validateExtraField(f);

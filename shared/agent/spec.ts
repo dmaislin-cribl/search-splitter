@@ -157,13 +157,18 @@ export interface RunSpec {
   adaptive?: boolean;
   /** Restart a chunk with no progress after this many minutes (0 = off). Default 15. */
   stallMinutes?: number;
-  /** Tune chunks at a time to throughput. Default true. */
+  /** Tune parallel searches at a time to throughput. Default true. */
   tuneConcurrency?: boolean;
   /** Seconds between chunk starts. Default 10. */
   launchGapSeconds?: number;
   extraFields?: ExtraField[];
   tags?: string[];
+  /** Older form: 'failure' = alertEvents ['failure'], 'always' = ['failure', 'success']. */
   alert?: 'off' | 'failure' | 'always';
+  /** What to alert on, any combination: failure, success (lake: delivered), cache_ready (lake only). Wins over alert. */
+  alertEvents?: Array<'failure' | 'success' | 'cache_ready'>;
+  /** A short System Message at each stage (started, on hold, ready to deliver, delivering, finished). Default true. */
+  stageMessages?: boolean;
   /** Cribl notification targets for the alert (ids from list_notification_targets); email targets need `to`. */
   alertTargets?: Array<{ id: string; type?: string; to?: string }>;
   /** Older callers: alert to Stream. Still accepted, no longer advertised. */
@@ -237,9 +242,12 @@ export function configFromSpec(spec: RunSpec, settings: Settings, opts: { runId:
   const lakeVersion = spec.lakeVersion ?? 'v2';
   const retention = spec.retentionDays ?? 30;
   const suffix = spec.datasetSuffix ?? true;
-  const alert = spec.alert && spec.alert !== 'off'
+  const alertEvs = (spec.alertEvents?.length
+    ? (['failure', 'cache_ready', 'success'] as const).filter((e) => spec.alertEvents!.includes(e) && (e !== 'cache_ready' || delivery === 'lake'))
+    : spec.alert === 'always' ? (['failure', 'success'] as const) : spec.alert === 'failure' ? (['failure'] as const) : []) as Array<'failure' | 'success' | 'cache_ready'>;
+  const alert = alertEvs.length
     ? {
-        on: spec.alert,
+        events: alertEvs,
         ...(spec.alertTargets?.length ? { notify: spec.alertTargets.filter((t) => t?.id).map((t) => ({ id: String(t.id), ...(t.type ? { type: String(t.type) } : {}), ...(t.to ? { to: String(t.to) } : {}) })) } : {}),
         ...(spec.alertUrl ? { send: { group: CUSTOM_URL_GROUP, url: spec.alertUrl.trim() } } : spec.alertGroup ? { send: { group: spec.alertGroup } } : {}),
       }
@@ -299,6 +307,7 @@ export function configFromSpec(spec: RunSpec, settings: Settings, opts: { runId:
     tuneConcurrency: (spec.tuneConcurrency ?? true) || undefined,
     launchGapSeconds: (spec.launchGapSeconds ?? DEFAULT_LAUNCH_GAP_SECONDS) || undefined,
     alert,
+    stageMessages: spec.stageMessages ?? true,
     verifyCounts: spec.verifyCounts || undefined,
     lateRecountMinutes: spec.lateRecountMinutes || undefined,
   };

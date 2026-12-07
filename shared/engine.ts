@@ -8,7 +8,7 @@
 //
 // The code lives in shared/engine/; this file is the public surface.
 
-export { queueAlert, sendTestAlert, shouldAlert, type QueueResult } from './engine/alerts.js';
+export { cacheAlertDue, queueAlert, sendTestAlert, shouldAlert, type QueueResult } from './engine/alerts.js';
 export { ADAPT_SHARE, THROTTLE_RECOVER_MS, adaptChunks, isQueueFull, retrySafe } from './engine/chunks.js';
 export { applyCommand } from './engine/commands.js';
 export { CREATE_RETRY_MS, type EngineDeps, LAUNCH_GRACE_MS, VERIFY_DEADLINE_MS, VERIFY_INTERVAL_MS, clip, isChunkTerminal, isTransient, log, permissionHint, runtimeGrant } from './engine/core.js';

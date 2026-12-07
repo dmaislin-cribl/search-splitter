@@ -1,6 +1,5 @@
 import {
   Alert,
-  BooleanPillter,
   Breadcrumb,
   Breadcrumbs,
   Button,
@@ -38,7 +37,7 @@ import { LATE_RECOUNT_MAX_MINUTES } from '../../shared/countCheck';
 import { rowLimitApplies } from '../../shared/limits';
 import { lakeNameConflict } from '../../shared/datasets';
 import { cacheDatasetId, newRunId, validateConfig, withDatasetSuffix } from '../../shared/runs';
-import { CACHE_DATASET_PREFIX, ENGINE_SIZE_INFO, type CacheDestination, type ChunkOrder, type EngineSize, type DeliveryMode, type EngineKind, type ExportKind, type ExtraField, type LakeSearchVersion, type NotifyTarget, type RunConfig, type StreamRouting, type TimeZoneMode } from '../../shared/types';
+import { CACHE_DATASET_PREFIX, ENGINE_SIZE_INFO, type AlertEvent, type CacheDestination, type ChunkOrder, type EngineSize, type DeliveryMode, type EngineKind, type ExportKind, type ExtraField, type LakeSearchVersion, type NotifyTarget, type RunConfig, type StreamRouting, type TimeZoneMode } from '../../shared/types';
 import EngineBanner from '../components/EngineBanner';
 import LakehouseTarget, { NEW_ENGINE } from '../components/LakehouseTarget';
 import FieldsDrawer from '../components/FieldsDrawer';
@@ -47,8 +46,8 @@ import SaveTemplateModal from '../components/SaveTemplateModal';
 import type { RunTemplate } from '../../shared/templates';
 import ResultsLimitPanel from '../components/ResultsLimitPanel';
 import EventTagsPanel from '../components/EventTagsPanel';
-import RunAlertPanel, { alertFrom, type AlertWhen } from '../components/RunAlertPanel';
-import { describeTarget } from '../../shared/notify';
+import RunAlertPanel, { alertFrom } from '../components/RunAlertPanel';
+import { alertEvents, alertWhenText, describeTarget } from '../../shared/notify';
 import ChunkQueriesDrawer from '../components/ChunkQueriesDrawer';
 import DestinationsPanel from '../components/newrun/DestinationsPanel';
 import { describeDestination, validateDestinations } from '../../shared/deliver';
@@ -77,9 +76,11 @@ import { currentUser } from '../lib/env';
 import { approachAdvice, type Advice } from '../../shared/advice';
 import ApproachAdvice from '../components/newrun/ApproachAdvice';
 import { DEFAULT_LAUNCH_GAP_SECONDS, DEFAULT_STALL_MINUTES, flowStartLimit } from '../../shared/flow';
-import { floorToHour, fmtDuration, fmtNum, fromInputValue, toInputValue, tzLabel } from '../lib/format';
+import { floorToHour, quickRange, fmtDuration, fmtNum, fromInputValue, toInputValue, tzLabel } from '../lib/format';
 import { useAppState } from '../lib/hooks';
-import { TEMPLATES, choiceFor, templateRunState, type NewRunState } from '../lib/templates';
+import { TEMPLATES, choiceFor, templateRunState, type NewRunState, type TemplateId } from '../lib/templates';
+import DeliveryExplainer, { DELIVERY_ICON } from '../components/DeliveryExplainer';
+import { DELIVERY_GUIDE } from '../../shared/deliveryGuide';
 import HelpTip, { HelpHeading, WithHelp } from '../components/HelpTip';
 import DraftPreview from '../components/flow/DraftPreview';
 import type { FlowStepId } from '../../shared/flowModel';
@@ -104,6 +105,10 @@ const UNITS = [
 ];
 
 const QUICK = [
+  { label: 'Last 5 minutes', sec: 300 },
+  { label: 'Last 15 minutes', sec: 900 },
+  { label: 'Last hour', sec: 3600 },
+  { label: 'Last 4 hours', sec: 4 * 3600 },
   { label: 'Last 24 hours', sec: 86_400 },
   { label: 'Last 7 days', sec: 7 * 86_400 },
   { label: 'Last 30 days', sec: 30 * 86_400 },
@@ -141,9 +146,13 @@ export default function NewRunPage() {
   const [order, setOrder] = useState<ChunkOrder>(from?.order ?? 'oldest');
   const [concurrency, setConcurrency] = useState(from?.concurrency ?? settings.defaultConcurrency);
   const [startChoice, setStartChoice] = useState<StartChoice>(DEFAULT_START);
+  // The goal picked under "Start from a goal" (two goals can share a delivery, so track the goal itself).
+  const [goalId, setGoalId] = useState<TemplateId | undefined>(template?.id);
   const [choice, setChoice] = useState<DeliveryChoice>(
     initial.exportTo ? `export-${initial.exportTo.kind}` : from ? choiceFor(from) : template?.delivery ?? 'direct',
   );
+  // A goal stays picked only while the delivery is still the one it chose.
+  const goal = TEMPLATES.find((t) => t.id === goalId && t.delivery === choice);
   const delivery: DeliveryMode = choice.startsWith('export-') ? 'export' : (choice as DeliveryMode);
   const exportKind: ExportKind = choice === 'export-search' ? 'search' : 'lake';
   const [exportDataset, setExportDataset] = useState(initial.exportTo?.datasetId ?? from?.export?.create?.baseId ?? from?.export?.datasetId ?? '');
@@ -199,7 +208,8 @@ export default function NewRunPage() {
   const [stallMin, setStallMin] = useState(from ? from.stallMinutes ?? 0 : DEFAULT_STALL_MINUTES);
   const [tune, setTune] = useState(from ? !!from.tuneConcurrency : true);
   const [launchGap, setLaunchGap] = useState(from ? from.launchGapSeconds ?? 0 : DEFAULT_LAUNCH_GAP_SECONDS);
-  const [alertWhen, setAlertWhen] = useState<AlertWhen>(from?.alert?.on ?? 'off');
+  const [alertEvs, setAlertEvs] = useState<AlertEvent[]>(alertEvents(from?.alert));
+  const [stageMsgs, setStageMsgs] = useState(from?.stageMessages ?? true);
   const [alertNotify, setAlertNotify] = useState<NotifyTarget[]>(from?.alert?.notify ?? []);
   const [ackSecrets, setAckSecrets] = useState(false);
   const [ackOverlap, setAckOverlap] = useState(false);
@@ -224,7 +234,7 @@ export default function NewRunPage() {
   const [teeTouched, setTeeTouched] = useState(!!from);
   const [teeNote, setTeeNote] = useState<string>();
   // Recommended chunks are on by default for a new run. Run again keeps the earlier run's sizing until
-  // you turn them back on. Changing the size, unit or chunks at a time yourself turns them off.
+  // you turn them back on. Changing the size, unit or parallel searches at a time yourself turns them off.
   const [autoSize, setAutoSize] = useState(!from);
   const [preset, setPreset] = useState<PresetId>('balanced');
   const sizeGen = useRef(0);
@@ -374,7 +384,8 @@ export default function NewRunPage() {
     stallMinutes: stallMin > 0 ? stallMin : undefined,
     tuneConcurrency: tune || undefined,
     launchGapSeconds: launchGap > 0 ? launchGap : undefined,
-    alert: alertFrom(alertWhen, alertNotify),
+    alert: alertFrom(alertEvs, delivery === 'lake', alertNotify),
+    stageMessages: stageMsgs,
     verifyCounts: verifyCounts || undefined,
     lateRecountMinutes: lateRecount > 0 ? lateRecount : undefined,
   };
@@ -770,7 +781,7 @@ export default function NewRunPage() {
       }
       const created = destinations.filter((d) => d.export?.create);
       if (created.length) lines.push(`${created.map((d) => `${describeDestination(d)}${d.kind === 'search' ? ` (on engine ${d.export!.create!.engineId})` : ''}`).join(', ')} ${created.length === 1 ? 'is' : 'are'} created before the first batch if missing.`);
-      lines.push(autoSend ? 'Delivery starts automatically once the cache is complete.' : 'Nothing is delivered until you choose Deliver.');
+      lines.push(autoSend ? 'Deliver automatically is on: delivery starts once the cache is complete and its totals check out, with no further confirmation.' : 'Deliver automatically is off: when the cache is complete the run waits, and the run page asks you to confirm before anything is delivered.');
     }
     if (delivery === 'search') lines.push('Results stay in Cribl Search; nothing is sent.');
     if (delivery === 'export') {
@@ -914,7 +925,7 @@ export default function NewRunPage() {
             </div>
             <div className="row">
               {QUICK.map((q) => (
-                <Button key={q.label} size="sm" variant="secondary" onClick={() => { const e = floorToHour(nowSec(), tz); setEndText(toInputValue(e, tz)); setStartText(toInputValue(e - q.sec, tz)); }}>
+                <Button key={q.label} size="sm" variant="secondary" onClick={() => { const r = quickRange(q.sec, nowSec(), tz); setEndText(toInputValue(r.latest, tz)); setStartText(toInputValue(r.earliest, tz)); }}>
                   {q.label}
                 </Button>
               ))}
@@ -1011,7 +1022,7 @@ export default function NewRunPage() {
   const runControls = (
     <>
             <NumberField
-              label="Chunks at a time"
+              label="Parallel searches at a time"
               min={1}
               max={settings.maxConcurrency}
               value={concurrency}
@@ -1066,6 +1077,7 @@ export default function NewRunPage() {
               <RadioTile value="export-search" icon={<Lakehouse />} description="Each chunk writes its events to a Search dataset on a lakehouse engine. Use this to migrate Lake or S3 data into Lakehouse.">Export to a Search dataset (Lakehouse)</RadioTile>
               <RadioTile value="search" icon={<Search />} description="Run the searches only. Results stay in Cribl Search history.">Search only</RadioTile>
             </RadioGroup>
+            <DeliveryExplainer method={choice} />
             <ApproachAdvice
               advice={advice}
               kept={keptAdvice}
@@ -1209,6 +1221,9 @@ export default function NewRunPage() {
                 />
                 <Checkbox checked={deleteAfter} onChange={(e) => setDeleteAfter(e.target.checked)}>Delete the cache dataset once every destination has its data</Checkbox>
                 <Checkbox checked={autoSend} onChange={(e) => setAutoSend(e.target.checked)}>Deliver automatically when the cache is complete (no confirmation)</Checkbox>
+                <Text variant="body-sm-normal" color="subtle">{autoSend
+                  ? 'Delivery starts as soon as the cache is complete and its totals check out, with no pop-up. It never starts on its own for an empty cache or one whose counts differ from the source.'
+                  : 'Off: the run stops when the cache is complete and waits for you. The run page asks "The cache is complete: deliver it now?" with what will be delivered where, and nothing is delivered until you confirm. Add an alert on "When the cache is complete" below to hear about it.'}</Text>
                 <LakeVersionField value={lakeVersion} onChange={setLakeVersion} />
                 <Text variant="body-sm-normal" color="subtle">Dataset: {config.lake?.datasetId} in Lake {settings.lakeId}, Search {lakeVersion}, retention {settings.cacheRetentionDays} days.</Text>
               </div>
@@ -1224,7 +1239,7 @@ export default function NewRunPage() {
           />
   );
   const alertPanel = (
-          <RunAlertPanel when={alertWhen} setWhen={setAlertWhen} notify={alertNotify} setNotify={setAlertNotify} legacySend={!!from?.alert?.send} />
+          <RunAlertPanel events={alertEvs} setEvents={setAlertEvs} lakeCache={delivery === 'lake'} stageMessages={stageMsgs} setStageMessages={setStageMsgs} notify={alertNotify} setNotify={setAlertNotify} legacySend={!!from?.alert?.send} />
   );
   const verifyControl = (
                 <div className="stack-xs">
@@ -1278,7 +1293,7 @@ export default function NewRunPage() {
                 </div>
                 <div className="field-pair">
                   <div className="stack-sm">
-                    <Checkbox checked={tune} onChange={(e) => setTune(e.target.checked)}>Tune chunks at a time to throughput</Checkbox>
+                    <Checkbox checked={tune} onChange={(e) => setTune(e.target.checked)}>Tune parallel searches at a time to throughput</Checkbox>
                     <Text variant="body-sm-normal" color="subtle">
                       {`Starts at ${flowStartLimit(concurrency)} of your ${concurrency} and adds one at a time while events per minute keep rising. When one more chunk stops helping (often because every export goes through the Search coordinator), it steps back and tries again later. Never runs more than ${concurrency}.`}
                     </Text>
@@ -1318,7 +1333,7 @@ export default function NewRunPage() {
   const WIZARD: Array<{ title: string; flow: FlowStepId; intro: string }> = [
     { title: 'Data', flow: 'data', intro: 'Choose the datasets and write the query each chunk runs. Test it on the first chunk before going on.' },
     { title: 'Time and chunks', flow: 'plan', intro: 'Set the range, then how to split it. Recommended chunks measures your data and picks a size for you.' },
-    { title: 'How it runs', flow: 'run', intro: 'How many chunks run at once, when the run starts, and how it recovers from failures and slow searches.' },
+    { title: 'How it runs', flow: 'run', intro: 'How many searches run in parallel, when the run starts, and how it recovers from failures and slow searches.' },
     { title: 'Delivery and checks', flow: 'deliver', intro: 'Where the events go, and how the app proves they all arrived.' },
     { title: 'Notify and review', flow: 'notify', intro: 'Who hears when the run ends, then check everything and start.' },
   ];
@@ -1349,7 +1364,7 @@ export default function NewRunPage() {
   );
   const runIntro = (
     <div className="stack-sm">
-      <HelpHeading help="Chunks at a time, when the run starts, and the safeguards that keep it moving.">How it runs</HelpHeading>
+      <HelpHeading help="Parallel searches at a time, when the run starts, and the safeguards that keep it moving.">How it runs</HelpHeading>
       <Text variant="body-sm-normal" color="subtle">
         {`${fmtNum(n)} ${n === 1 ? 'search' : 'searches'} run on Cribl, ${concurrency} at a time${tune ? ' (tuned to throughput, starting at ' + flowStartLimit(concurrency) + ')' : ''}. Failed chunks retry ${retries} ${retries === 1 ? 'time' : 'times'}${stallMin > 0 ? `, a chunk with no progress for ${stallMin} minutes restarts` : ''}, and you can pause, resume or resize the run while it goes.`}
       </Text>
@@ -1360,7 +1375,7 @@ export default function NewRunPage() {
     { step: 1, label: 'Time and chunks', value: timeOk ? `${fmtNum(n)} chunks of ${config.chunkLabel}, ${tzLabel(tz)}${costLine ? `; ${costLine}` : ''}` : 'Not set yet' },
     { step: 2, label: 'How it runs', value: `${concurrency} at a time${tune ? ', throughput tuning on' : ''}, ${retries} ${retries === 1 ? 'retry' : 'retries'} per chunk, timeout ${timeoutMin} minutes${stallMin > 0 ? `, restart after ${stallMin} minutes without progress` : ''}` },
     { step: 3, label: 'Delivery and checks', value: `${destinationText(config)}${verifyCounts ? '; counts verified against the source' : ''}${lateRecount > 0 ? `; late data recounted after ${lateRecount} minutes` : ''}${tagsOn ? `; tags in ${tagField}` : ''}` },
-    { step: 4, label: 'Notify', value: config.alert ? `${config.alert.on === 'always' ? 'When it finishes' : 'If it fails'}, ${config.alert.notify?.length ? `in the app and to ${config.alert.notify.map(describeTarget).join(', ')}` : 'in the app'}` : 'In the app only' },
+    { step: 4, label: 'Notify', value: config.alert ? `${alertWhenText(config.alert, !!config.lake)}, ${config.alert.notify?.length ? `in the app and to ${config.alert.notify.map(describeTarget).join(', ')}` : 'in the app'}` : 'In the app only' },
   ];
   const wizardBody = (
     <div className="stack-lg">
@@ -1383,7 +1398,7 @@ export default function NewRunPage() {
         <>
           {deliveryPanel}
           <div className="panel stack-md">
-            <HelpHeading help="How the app proves every event arrived.">Check the counts</HelpHeading>
+            <HelpHeading help="How the app proves every event arrived.">Validate</HelpHeading>
             <Text variant="body-sm-normal" color="subtle">
               {delivery === 'lake'
                 ? 'The Lake cache is counted and compared with what the chunks wrote before anything is delivered.'
@@ -1461,19 +1476,22 @@ export default function NewRunPage() {
           {fresh && (
             <div className="row">
               <WithHelp label="Start from a goal" help="Pick a common job to choose its delivery for you. You can change anything afterwards."><Text variant="body-sm-semibold" color="subtle">Start from a goal</Text></WithHelp>
-              {TEMPLATES.map((t) => (
-                <BooleanPillter
-                  key={t.id}
-                  label={t.title}
-                  checked={choice === t.delivery && (!t.query || query === t.query)}
-                  onPress={() => {
-                    setChoice(t.delivery);
-                    if (t.query && !query.trim()) setQuery(t.query);
-                  }}
-                />
-              ))}
             </div>
           )}
+          {fresh && (
+            <RadioGroup name="goal" aria-label="Start from a goal" layout="horizontal" value={goal?.id ?? ''} onChange={(e) => {
+              const t = TEMPLATES.find((x) => x.id === e.target.value);
+              if (!t) return;
+              setGoalId(t.id);
+              setChoice(t.delivery);
+              if (t.query && !query.trim()) setQuery(t.query);
+            }}>
+              {TEMPLATES.map((t) => (
+                <RadioTile key={t.id} value={t.id} icon={DELIVERY_ICON[t.delivery]} description={`Uses ${DELIVERY_GUIDE[t.delivery].label}`}>{t.title}</RadioTile>
+              ))}
+            </RadioGroup>
+          )}
+          {fresh && goal && <DeliveryExplainer method={goal.delivery} goal={goal} />}
           {fresh && saved.length > 0 && (
             <div className="row">
               <WithHelp label="Start from a template" help="Templates you saved with Save as template (see Templates). Picking one fills in every setting; the range becomes the same length of time, ending now."><Text variant="body-sm-semibold" color="subtle">Start from a template</Text></WithHelp>
@@ -1569,7 +1587,7 @@ export default function NewRunPage() {
                       <dd>{advice.filter((a) => a.action).map((a) => `${a.action!.label}${keptAdvice.has(a.id) ? ' (you kept your choice)' : ''}`).join('; ')}. See Delivery for why.</dd>
                     </>
                   )}
-                  {config.alert && (<><dt>Alert</dt><dd>{`${config.alert.on === 'always' ? 'When it finishes' : 'If it fails'}, ${config.alert.notify?.length ? `in the app and to ${config.alert.notify.map(describeTarget).join(', ')}` : 'in the app'}`}</dd></>)}
+                  {config.alert && (<><dt>Alert</dt><dd>{`${alertWhenText(config.alert, !!config.lake)}, ${config.alert.notify?.length ? `in the app and to ${config.alert.notify.map(describeTarget).join(', ')}` : 'in the app'}`}</dd></>)}
                 </dl>
                 {!(view === 'wizard' && wstep === WIZARD.length - 1) && safeguards}
                 {errors.length > 0 && (

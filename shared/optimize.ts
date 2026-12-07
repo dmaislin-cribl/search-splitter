@@ -242,7 +242,7 @@ export function queryTips(input: TipInput): QueryTip[] {
       id: 'export-coordinator',
       level: 'info',
       title: 'Every export goes through the coordinator',
-      detail: 'Cribl Search writes exported events from its coordinator, so chunks running at once share one node, and more chunks at a time can stop helping. Throughput tuning (on by default) finds the number that moves the most. For the fastest bulk move, Direct to Stream sends from the executors in parallel, and Stream can write to Lake or S3.',
+      detail: 'Cribl Search writes exported events from its coordinator, so chunks running at once share one node, and more parallel searches at a time can stop helping. Throughput tuning (on by default) finds the number that moves the most. For the fastest bulk move, Direct to Stream sends from the executors in parallel, and Stream can write to Lake or S3.',
     });
   }
 

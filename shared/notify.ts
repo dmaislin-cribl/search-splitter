@@ -29,12 +29,55 @@
 
 import { ALERT_SEARCH_PREFIX, ALERTS_DATASET } from './ids.js';
 import { kqlString } from './query.js';
-import type { NotifyTarget, Run, RunConfig } from './types.js';
+import type { AlertEvent, NotifyTarget, Run, RunAlert, RunConfig } from './types.js';
 
 /** What an alert event says about a run (a real one, or Send test alert's pretend one). */
 export type AlertSubject = Pick<Run, 'id' | 'status' | 'chunks'> & { config: Pick<RunConfig, 'name' | 'delivery'> };
 
 export type { NotifyTarget };
+
+/** What a run alerts on, reading runs saved before 1.3.12 (`on`) too. */
+export function alertEvents(alert: Pick<RunAlert, 'events' | 'on'> | undefined): AlertEvent[] {
+  if (!alert) return [];
+  if (alert.events) return ALERT_EVENT_ORDER.filter((e) => alert.events!.includes(e));
+  return alert.on === 'always' ? ['failure', 'success'] : ['failure'];
+}
+
+export const ALERT_EVENT_ORDER: AlertEvent[] = ['failure', 'cache_ready', 'success'];
+
+/** The label for each alert event; a Lake cache run's success is its delivery. */
+export function alertEventLabel(e: AlertEvent, lakeCache: boolean): string {
+  if (e === 'failure') return 'If it fails or finishes with errors';
+  if (e === 'cache_ready') return 'When the cache is complete (totals checked, before delivery)';
+  return lakeCache ? 'When it is delivered to the destinations' : 'When it finishes with no errors';
+}
+
+/** Short form for summaries: "If it fails, when the cache is complete, when delivered". */
+export function alertWhenText(alert: Pick<RunAlert, 'events' | 'on'> | undefined, lakeCache: boolean): string {
+  const short: Record<AlertEvent, string> = { failure: 'if it fails', cache_ready: 'when the cache is complete', success: lakeCache ? 'when delivered' : 'when it succeeds' };
+  const ev = alertEvents(alert);
+  const both = ev.includes('failure') && ev.includes('success');
+  const parts = both ? [...(ev.includes('cache_ready') ? [short.cache_ready] : []), lakeCache ? 'when delivered or if it fails' : 'when it finishes'] : ev.map((e) => short[e]);
+  const t = parts.join(', ');
+  return t ? t[0].toUpperCase() + t.slice(1) : 'No alert';
+}
+
+/** Whether a finished run with this status alerts. Runs before 1.3.12 that alerted always also alert when stopped. */
+export function alertsOnStatus(alert: Pick<RunAlert, 'events' | 'on'> | undefined, status: string): boolean {
+  if (!alert) return false;
+  const ev = alertEvents(alert);
+  if (status === 'failed' || status === 'completed_with_errors') return ev.includes('failure');
+  if (status === 'completed') return ev.includes('success');
+  return !alert.events && alert.on === 'always';
+}
+
+/** Keeps only the events that apply to the delivery (cache_ready needs a Lake cache); none = no alert. */
+export function alertFor(events: AlertEvent[], lakeCache: boolean, notify: NotifyTarget[], send?: RunAlert['send']): RunAlert | undefined {
+  const ev = ALERT_EVENT_ORDER.filter((e) => events.includes(e) && (e !== 'cache_ready' || lakeCache));
+  if (!ev.length) return undefined;
+  const targets = notify.filter((t) => t.id).map((t) => (t.type === 'smtp' ? t : { id: t.id, type: t.type }));
+  return { events: ev, ...(targets.length ? { notify: targets } : {}), ...(send ? { send } : {}) };
+}
 
 export const ALERTS_LAKE = 'default';
 export { ALERTS_DATASET } from './ids.js';
@@ -67,8 +110,8 @@ export const SYSTEM_EMAIL_TARGET = 'system_email';
 
 /** The message every alert notification sends. Cribl's {{searchResultsUrl}} is not used: for a
  * saved search owned by an app it opens "Pack … not found". */
-export const ALERT_MESSAGE = 'Search Splitter run alert.\n{{resultSet}}\nOpen the Search Splitter app, Runs, to see each run (run_id above). Logs in the app shows the searches and this notification.';
-export const ALERT_SUBJECT = 'Search Splitter run alert';
+export const ALERT_MESSAGE = 'Search Splitter: {{resultSet}}';
+export const ALERT_SUBJECT = 'Search Splitter';
 
 export interface NotificationTarget {
   id: string;
@@ -168,7 +211,11 @@ export function notifyEventQuery(run: AlertSubject, alert: string, nowSec: numbe
 }
 
 export function alertMessage(run: Pick<AlertSubject, 'status' | 'config'>, done: number, total: number, failed: number): string {
-  return `Search Splitter run "${run.config.name}" finished ${run.status.replaceAll('_', ' ')}: ${done} of ${total} chunks completed${failed ? `, ${failed} failed` : ''}.`;
+  const name = `"${run.config.name}"`;
+  if (run.status === 'completed') return `${name} finished: ${done} of ${total} chunks.`;
+  if (run.status === 'failed') return `${name} failed: ${done} of ${total} chunks done${failed ? `, ${failed} failed` : ''}.`;
+  if (run.status === 'completed_with_errors') return `${name} finished with errors: ${failed} of ${total} chunks failed.`;
+  return `${name} ${run.status === 'canceled' ? 'was stopped' : run.status.replaceAll('_', ' ')}: ${done} of ${total} chunks done.`;
 }
 
 /** Saved-search names allow only letters, digits, spaces, "_" and "-" (max 256): Cribl refuses
@@ -184,7 +231,7 @@ export function alertSavedSearch(alert: string, runName: string, nowMs: number) 
     id: alertSavedSearchId(alert),
     name: alertSavedSearchName(runName, alert),
     description: 'Created by the Search Splitter app for one run alert. It runs once, a minute or two after the run finishes, notifies the alert\'s targets, and the app deletes it about 30 minutes later.',
-    query: `dataset=${kqlString(ALERTS_DATASET)} | where alert_id == ${kqlString(alert)} | project _time, run_name, status, message, chunks, chunks_completed, chunks_failed, run_id`,
+    query: `dataset=${kqlString(ALERTS_DATASET)} | where alert_id == ${kqlString(alert)} | project message, run_id`,
     earliest: ALERT_EARLIEST,
     latest: ALERT_LATEST,
     schedule: { enabled: true, cronSchedule: onceCron(alertFireAt(nowMs)), tz: 'UTC', jitterPercent: 0, keepLastN: 1, notifications: { disabled: false } },
@@ -257,7 +304,7 @@ export interface SystemMessage {
 }
 
 export function testAlertMessage(targets: NotifyTarget[]): string {
-  return `Search Splitter test alert for ${targets.map(describeTarget).join(', ')}. If you can read this, run alerts reach this target.`;
+  return `Test alert: run alerts reach ${targets.map(describeTarget).join(', ')}.`;
 }
 
 export function systemTestMessage(nowMs: number, user?: string): SystemMessage {
@@ -265,7 +312,7 @@ export function systemTestMessage(nowMs: number, user?: string): SystemMessage {
     id: `search_splitter_test_${nowMs.toString(36)}`,
     severity: 'info',
     title: 'Search Splitter test message',
-    text: `This is a test from the Search Splitter app${user ? `, sent by ${user}` : ''}. Run alerts to System Messages show here. You can dismiss this message.`,
+    text: `Test message${user ? ` from ${user}` : ''}: run messages will show here.`,
     time: nowMs,
   };
 }

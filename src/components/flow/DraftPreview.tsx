@@ -21,7 +21,7 @@ interface Props {
 
 /**
  * New run's live preview: the run being set up, drawn with your datasets, range, chunk dates,
- * chunks at a time and destinations, and animated as a pretend run (labelled Preview; nothing runs
+ * parallel searches at a time and destinations, and animated as a pretend run (labelled Preview; nothing runs
  * until Start). Owns its animation clock so the form does not re-render on every frame.
  */
 function DraftPreview({ config, eventsPerChunk, selected, onSelect }: Props) {

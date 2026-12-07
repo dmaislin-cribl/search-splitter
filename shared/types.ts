@@ -95,7 +95,7 @@ export interface ChunkProgress {
 }
 
 export interface FlowState {
-  /** Chunks at a time right now. */
+  /** Parallel searches at a time right now. */
   limit: number;
   /** Epoch ms the current limit started being measured. */
   since: number;
@@ -424,11 +424,21 @@ export interface RunConfig {
   /** Minutes after the run finishes to count each chunk's window again and report chunks that
    * gained events (data that arrived late). 0 or missing = off. Reports only; nothing is resent. */
   lateRecountMinutes?: number;
+  /** Post a short Cribl System Message (the notification bell) at each stage: started, on hold in
+   * Stream, ready to deliver, delivering, finished or failed (shared/stageMessages.ts). */
+  stageMessages?: boolean;
 }
 
+/** What a run alerts on. failure: it failed or finished with errors. success: it finished with no
+ * errors (for a Lake cache run, the cache was delivered). cache_ready: Lake cache runs only, every
+ * chunk is in the cache and the totals were checked, before anything is delivered. */
+export type AlertEvent = 'failure' | 'success' | 'cache_ready';
+
 export interface RunAlert {
-  /** When to alert: only on failure (failed or completed with errors), or on every finish. */
-  on: 'failure' | 'always';
+  /** What to alert on, any combination (shared/notify.ts alertEvents). Missing on runs before 1.3.12. */
+  events?: AlertEvent[];
+  /** Before 1.3.12: only on failure, or on every finish. Read only when `events` is missing. */
+  on?: 'failure' | 'always';
   /** Cribl notification targets (Webhook, Slack, PagerDuty, SNS, Email) to notify, through one
    * scheduled saved search per target (shared/notify.ts). Missing or empty = in-app only. */
   notify?: NotifyTarget[];
@@ -553,6 +563,10 @@ export interface Run {
   pendingCancels?: string[];
   /** When the finish alert was handled, and how. */
   alerted?: { at: number; sent?: boolean; error?: string; notified?: string[] };
+  /** Lake cache runs alerting on cache_ready: the alert sent when the cache was complete and checked. */
+  cacheAlerted?: { at: number; error?: string; notified?: string[] };
+  /** Stages whose System Message was posted (RunConfig.stageMessages). */
+  stageMessages?: string[];
   /** Set when the server-side engine hit a permission error and moved the run to the browser. */
   handedOff?: { at: number; reason: string };
   /** Stream Routes the run set up (SendTarget.routing mode 'route'), and their cleanup. */
@@ -583,7 +597,8 @@ export interface RunSummary {
   /** The query, first 2,000 characters (duplicate checks). */
   query?: string;
   finishedAt?: number;
-  alertOn?: RunAlert['on'];
+  /** What the run alerts on (empty or missing = no alert). */
+  alertOn?: AlertEvent[];
   after?: string;
   part?: { n: number; of: number };
   /** Searches at a time (the throttled limit when Cribl is throttling). */
@@ -604,7 +619,7 @@ export interface Command {
   type: CommandType;
   at: number;
   by?: string;
-  /** resize: new size for chunks that have not started (paused runs only), and/or chunks at a time. */
+  /** resize: new size for chunks that have not started (paused runs only), and/or parallel searches at a time. */
   chunkSeconds?: number;
   chunkLabel?: string;
   concurrency?: number;

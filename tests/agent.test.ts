@@ -197,11 +197,11 @@ describe('run commands', () => {
     expect(await callTool(ctx, 'get_run', { runId: 'nope' })).toMatchObject({ status: 'error' });
   });
 
-  it('resizes chunks at a time on a running run', async () => {
+  it('resizes parallel searches at a time on a running run', async () => {
     const { ctx, store } = setup();
     await store.saveRun(createRun(config(), 'backend', 'r1', NOW));
     const ask: any = await callTool(ctx, 'resize_run', { runId: 'r1', concurrency: 4 });
-    expect(ask.summary.join(' ')).toMatch(/4 chunks at a time/);
+    expect(ask.summary.join(' ')).toMatch(/4 parallel searches at a time/);
     await callTool(ctx, 'resize_run', { runId: 'r1', concurrency: 4 }, true);
     expect(await store.takeCommands('r1')).toMatchObject([{ type: 'resize', concurrency: 4 }]);
   });

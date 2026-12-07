@@ -3,7 +3,8 @@ import { leafChunks } from '../chunking.js';
 import { newEngineDestinations } from '../deliver.js';
 import { waitingToStart } from '../stagger.js';
 import type { Run, RunStatus } from '../types.js';
-import { raiseAlert } from './alerts.js';
+import { cacheAlertDue, raiseAlert, raiseCacheAlert } from './alerts.js';
+import { postStageMessage } from './stages.js';
 import { createCache, finalize, verifyCache } from './cache.js';
 import { TERMINAL, adaptChunks, launchChunks, pollChunks, retryCancels } from './chunks.js';
 import { type EngineDeps, clone, errMessage, isChunkTerminal, log } from './core.js';
@@ -79,6 +80,7 @@ export async function stepRun(input: Run, deps: EngineDeps): Promise<StepResult>
         }
       }
     }
+    if (cacheAlertDue(run)) await raiseCacheAlert(run, deps);
     if (run.status === 'waiting_to_send' && run.cache?.sendRequested) {
       if (run.config.lake?.destinations?.length) await deliverAll(run, deps);
       else await sendAndCleanup(run, deps);
@@ -95,6 +97,7 @@ export async function stepRun(input: Run, deps: EngineDeps): Promise<StepResult>
     const last = run.log[run.log.length - 1];
     if (last?.message !== `Engine error: ${msg}`) log(run, now, 'error', `Engine error: ${msg}`);
   }
+  await postStageMessage(run, deps).catch(() => undefined);
   return finish(run, before, now, deps);
 }
 
@@ -104,6 +107,7 @@ async function finishAfterAlert(run: Run, before: string, now: number, deps: Eng
     await checkCleanupLive(run, deps).catch(() => undefined);
   }
   if (TERMINAL.has(run.status) && run.config.alert && !run.alerted) await raiseAlert(run, deps).catch(() => undefined);
+  await postStageMessage(run, deps).catch(() => undefined);
   return finish(run, before, now, deps);
 }
 

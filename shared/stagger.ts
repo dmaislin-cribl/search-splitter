@@ -105,7 +105,7 @@ export interface StartAdvice {
 /**
  * Recommends how to start `runs` new runs of `concurrency` searches each, given what is already
  * running. Capacity is the Usage Group's concurrent-search limit when readable, else Settings'
- * "most chunks at a time" (a conservative stand-in). The engine also backs off on its own when
+ * "most parallel searches at a time" (a conservative stand-in). The engine also backs off on its own when
  * Cribl throttles, so this is about not causing the throttling in the first place.
  */
 export function startAdvice(p: { runs: number; concurrency: number; active: { runs: number; searches: number }; limit?: number; settingsMax: number }): StartAdvice {
@@ -114,7 +114,7 @@ export function startAdvice(p: { runs: number; concurrency: number; active: { ru
   const newSearches = p.runs * p.concurrency;
   const peak = p.active.searches + newSearches;
   const lines: string[] = [];
-  const cap = `${capacity} searches at a time (${capacityFrom === 'usage group' ? 'your Usage Group limit' : "Settings' most chunks at a time; the app could not read your Usage Group's limit"})`;
+  const cap = `${capacity} searches at a time (${capacityFrom === 'usage group' ? 'your Usage Group limit' : "Settings' most parallel searches at a time; the app could not read your Usage Group's limit"})`;
   if (p.active.runs) lines.push(`${p.active.runs} ${p.active.runs === 1 ? 'run is' : 'runs are'} already using about ${p.active.searches} ${p.active.searches === 1 ? 'search' : 'searches'} at a time.`);
 
   if (peak <= capacity) {
@@ -132,7 +132,7 @@ export function startAdvice(p: { runs: number; concurrency: number; active: { ru
     lines.push(`About ${fitTogether} of these runs fit at a time. Staggered starts spread the load; back to back is gentlest.`);
     return { mode: 'staggered', staggerMinutes: 15, peak, capacity, capacityFrom, lines };
   }
-  lines.push(p.runs > 1 ? 'Run them back to back.' : 'Start it after the current runs finish, or lower its chunks at a time.');
+  lines.push(p.runs > 1 ? 'Run them back to back.' : 'Start it after the current runs finish, or lower its parallel searches at a time.');
   return { mode: 'sequential', peak, capacity, capacityFrom, lines };
 }
 

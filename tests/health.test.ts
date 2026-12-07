@@ -30,7 +30,8 @@ describe('engine health', () => {
     const f = stats.wrap(async () => new Response('', { status: answers.shift() }), () => 42);
     for (let i = 0; i < 3; i++) await f('/api/v1/m/default_search/search/jobs?x=1');
     await expect(stats.wrap(async () => { throw new Error('down'); })('/api/v1/m/default/routes/default')).rejects.toThrow('down');
-    expect(stats.byClass.search).toEqual({ calls: 3, errors: 2, throttled: 1, last: { status: 500, at: 42, path: '/m/default_search/search/jobs' } });
+    expect(stats.byClass.search).toMatchObject({ calls: 3, errors: 2, throttled: 1, last: { status: 500, at: 42, path: '/m/default_search/search/jobs' } });
+    expect(stats.byClass.search?.recent?.map((e) => e.status)).toEqual([500, 429]);
     expect(stats.byClass.stream).toMatchObject({ calls: 1, errors: 1, last: { status: 0 } });
   });
 

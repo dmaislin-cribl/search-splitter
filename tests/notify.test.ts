@@ -63,7 +63,7 @@ describe('alert notification targets: pure parts', () => {
     const n = alertNotification({ id: 'system_email', type: 'smtp', to: 'a@x.io' }, 'aabc');
     expect(n.conf.message).not.toContain('searchResultsUrl');
     expect(n.conf.message).toContain('{{resultSet}}');
-    expect(n.targetConfigs[0]).toEqual({ id: 'system_email', conf: { includeResults: true, emailRecipient: { to: 'a@x.io' }, subject: 'Search Splitter run alert', body: n.conf.message } });
+    expect(n.targetConfigs[0]).toEqual({ id: 'system_email', conf: { includeResults: true, emailRecipient: { to: 'a@x.io' }, subject: 'Search Splitter', body: n.conf.message } });
   });
 
   it('ids: one per alert, letters and digits only; email recipients get their own notification', () => {
@@ -93,7 +93,7 @@ describe('alert notification targets: pure parts', () => {
     expect(onceCron(Date.UTC(2026, 11, 31, 23, 59, 0))).toBe('59 23 31 12 *');
     const s = alertSavedSearch('aabc', 'Nightly fw (prod)!', at);
     expect(s.id).toBe(alertSavedSearchId('aabc'));
-    expect(s.query).toBe(`dataset="${ALERTS_DATASET}" | where alert_id == "aabc" | project _time, run_name, status, message, chunks, chunks_completed, chunks_failed, run_id`);
+    expect(s.query).toBe(`dataset="${ALERTS_DATASET}" | where alert_id == "aabc" | project message, run_id`);
     expect(s).toMatchObject({ earliest: '-1h', latest: 'now' });
     expect(s.schedule).toMatchObject({ enabled: true, cronSchedule: '22 12 7 12 *', tz: 'UTC', jitterPercent: 0, notifications: { disabled: false } });
     // Cribl only accepts letters, digits, spaces, _ and - in saved-search names (HTTP 400 otherwise).
@@ -117,7 +117,7 @@ describe('alert notification targets: pure parts', () => {
 
   it('AI spec takes alertTargets; list_notification_targets filters system types', async () => {
     const { config: c } = configFromSpec({ query: 'dataset="a"', earliest: '-1d', chunk: '1h', alert: 'failure', alertTargets: [{ id: 'ops_slack', type: 'slack' }] }, DEFAULT_SETTINGS, { runId: 'x', nowSec: 100_000 });
-    expect(c?.alert).toEqual({ on: 'failure', notify: [{ id: 'ops_slack', type: 'slack' }] });
+    expect(c?.alert).toEqual({ events: ['failure'], notify: [{ id: 'ops_slack', type: 'slack' }] });
     const t = setup({});
     const out = await callTool({ api: t.api, store: t.store, where: 'backend', now: () => 0 }, 'list_notification_targets', {}, false);
     expect((out as { result: Array<{ id: string }> }).result.map((x) => x.id)).toEqual(['system_notifications', 'mail', 'ops_slack']);
@@ -280,7 +280,7 @@ describe('alert tests and alert search cleanup', () => {
     expect(t.cribl.saved.has(r.savedId!)).toBe(true);
     const q = [...t.cribl.jobs.values()].map((j) => j.query).find((x) => x.includes(ALERTS_DATASET))!;
     expect(q).toContain('status="test"');
-    expect(q).toMatch(/Search Splitter test alert for/);
+    expect(q).toMatch(/Test alert: run alerts reach /);
   });
 
   it('Send test message posts one System Message', async () => {

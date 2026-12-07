@@ -44,7 +44,7 @@ const MID = TOP + H / 2;
 const NOTIFY_Y = TOP + H + 46;
 
 const BADGE_MARK: Partial<Record<FlowStepState, string>> = { done: '✓', warning: '!', error: '×', waiting: '‖' };
-const STATE_WORD: Record<FlowStepState, string> = { idle: 'Not started', active: 'In progress', waiting: 'Waiting', done: 'Done', warning: 'Done with warnings', error: 'Stopped', skipped: 'Not used' };
+export const STATE_WORD: Record<FlowStepState, string> = { idle: 'Not started', active: 'In progress', waiting: 'Waiting', done: 'Done', warning: 'Done with warnings', error: 'Stopped', skipped: 'Not used' };
 
 const fmtShort = (n?: number) => (n === undefined ? '—' : n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}K` : fmtNum(n));
 
@@ -237,7 +237,7 @@ export default function FlowDiagram({ model, selected, onSelect, showSteps, badg
                 </>
               )}
               <text className={`flow-verdict${ck.matched ? ' is-match' : ''}`} x={BOX.check.x + 14} y={TOP + 220}>
-                {ck.matched === true ? '✓ Totals match' : ck.matched === false ? '≠ Totals differ' : ck.kind === 'chunk' ? (ck.issues ? '! Check the chunks' : '✓ Nothing dropped') : live('check') ? 'Counting…' : ck.kind === 'cache' ? 'Checked before delivery' : 'Checked after the run'}
+                {ck.matched === true ? '✓ Totals match' : ck.matched === false ? '≠ Totals differ' : ck.kind === 'chunk' ? (ck.issues ? '! Check the chunks' : '✓ Nothing dropped') : live('check') ? 'Validating…' : ck.kind === 'cache' ? 'Checked before delivery' : 'Checked after the run'}
               </text>
             </>)}
   

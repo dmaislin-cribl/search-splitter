@@ -3,6 +3,63 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.12
+
+- **Every delivery option explains itself.** Picking a delivery (Lake cache, Direct to Stream, Export
+  to Lake, Export to Lakehouse, Search only) now shows what it does, why you'd choose it, what to
+  watch for and what is left afterwards. The same explanation appears under New run's Delivery
+  choice, under its goals, in Welcome's example run and above each method's diagram in Help.
+- **Start from a goal picks one goal.** Choosing *Summarize a long range* no longer also selects
+  *Search a long range* (both use Search only). The goals are now tiles that say which delivery each
+  uses, matching Welcome's method tiles, and the Runs page's goal cards name it too.
+- **Shorter quick ranges.** The time range now offers Last 5 minutes, Last 15 minutes, Last hour and
+  Last 4 hours next to Last 24 hours, 7 days and 30 days. Ranges under a day end at the current
+  minute; a day or longer still ends on the hour.
+- **"Chunks at a time" is now "Parallel searches at a time"** on New run, Settings, Change… on a
+  running run, Help, the Welcome demo and the agent. Saved runs and settings are unchanged.
+- **The chunk-size table no longer runs under the Summary.** It scrolls sideways inside its column.
+- **Alerts: tick any combination.** *Alerts* (New run and Schedule) are now checkboxes instead of
+  one choice: *If it fails or finishes with errors*, *When it finishes with no errors* and, for Lake
+  cache runs, *When the cache is complete (totals checked, before delivery)*. For a Lake cache run
+  the success alert reads *When it is delivered to the destinations*, so ticking both gives two
+  notifications: one when the cache is ready, one when it has been delivered. Nothing ticked means
+  no alert. Runs, templates and schedules saved before 1.3.12 keep alerting as before. The agent
+  takes `alertEvents` (`failure`, `success`, `cache_ready`); `alert` still works. Schedules now keep
+  the notification targets chosen in New run (they were dropped when the schedule set the alert).
+- **The run page shows the whole run on one screen.** A new *Run status* card at the top replaces the
+  four metric cards. Its first line says what is happening and what to do next, with the button for
+  it: for a Lake cache run whose cache is complete, *The cache is complete and checked: N events.
+  Nothing goes to … until you choose Deliver*, next to **Deliver**. Under it are the progress,
+  events, time and engine, then one tile per stage (the six steps, plus Stream and the latest
+  activity), yellow when the run waits for you and red when a stage failed, each one click from its
+  detail. The diagram below no longer repeats the step tiles.
+- **"Check the counts" is now "Validate"**, matching the Validation tab it opens. In Validation,
+  *Everything in the cache was sent* says *Waiting* and why (the cache is ready and waiting for you
+  to choose Deliver) instead of *Unknown · Not sent yet*.
+- **System Messages at each stage.** New runs post one short line to the Cribl notification bell
+  when they start, go on hold in Stream, have the cache ready to deliver, start delivering, and
+  finish or fail. On by default; turn it off under *Alerts* (`stageMessages` for the agent). A stage
+  already covered by an alert to System Messages is not posted twice.
+- **Shorter notifications.** Alerts to Slack, email and the other targets now carry one line
+  (`Search Splitter: "fw replay" finished: 24 of 24 chunks.`) instead of every field of the alert
+  event; the email subject is *Search Splitter*. Test messages are shorter too.
+- **Dig into Health errors.** Each area's *Errors* count on Health opens its recent failed calls:
+  time, method, path, HTTP status, what it means, Cribl's message, and *Expected* (the app handles
+  it: a KV key not saved yet, something that already exists, throttling) or *Needs a look*. Counts
+  that are all expected say so instead of showing red. Engine errors link to Logs.
+- **Datasets: a tidier Actions column.** *Migrate to Lakehouse* and the delete icon sit on one line,
+  in the same place on every row.
+- **A clear pop-up when the cache is ready.** With *Deliver automatically* off, opening (or
+  watching) a Lake cache run whose cache is complete asks *The cache is complete: deliver it now?*,
+  with what goes where. *Not yet* keeps it waiting. New run says under the checkbox what each
+  setting does, and the Start dialog says so too.
+- **Lake datasets in a Stream route are easier to follow.** Under *Cribl Lake datasets (optional)*,
+  pick or name a dataset and choose *Add dataset*. The added datasets show as *This run writes to*,
+  each saying the Stream side is handled for you (or already set up by an earlier run and reused),
+  and the form folds into *Add another Lake dataset*. The app's own `search_splitter_lake_*`
+  Destinations no longer appear in the *Stream Destinations* list as a second, oddly named way to
+  pick the same thing, and summaries say *Lake dataset fw_replay* instead of the Destination id.
+
 ## 1.3.11
 
 - **The Notify box says who gets what.** In the flow diagram (Welcome, Help, New run and every run

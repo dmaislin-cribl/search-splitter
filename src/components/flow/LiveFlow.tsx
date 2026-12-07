@@ -34,7 +34,7 @@ export default function LiveFlow({ run, onOpen }: { run: Run; onOpen: (step: Flo
         <div className="row-between">
           <div className="stack-xs">
             <Card.Title>How the data is moving</Card.Title>
-            <Card.Description>{`${METHOD_LABEL[model.method]}. Click a step for its detail.`}</Card.Description>
+            <Card.Description>{`${METHOD_LABEL[model.method]}. Click a step for its detail; Run status above has each step's progress.`}</Card.Description>
           </div>
           <div className="row-tight">
             {live && <span className="live-dot" aria-hidden="true" />}
@@ -51,7 +51,7 @@ export default function LiveFlow({ run, onOpen }: { run: Run; onOpen: (step: Flo
         </div>
       </Card.Header>
       <Card.Content>
-        <FlowDiagram model={model} onSelect={onOpen} showSteps collapsed={view.collapsed} onToggleCollapsed={view.toggle} size={view.size} onSizeChange={view.setSize} title="How this run moves data" />
+        <FlowDiagram model={model} onSelect={onOpen} collapsed={view.collapsed} onToggleCollapsed={view.toggle} size={view.size} onSizeChange={view.setSize} title="How this run moves data" />
       </Card.Content>
     </Card>
   );

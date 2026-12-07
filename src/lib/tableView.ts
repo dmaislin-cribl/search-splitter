@@ -37,9 +37,9 @@ export function filterAndSort<T extends Record<string, unknown>>(
 /** Filter text and header sorting for a Capra Table. */
 export function useTableView<T extends Record<string, unknown>>(
   rows: T[],
-  opts: { text: (r: T) => string; sortValue?: (r: T, column: string) => unknown; initialSort?: SortDescriptor },
+  opts: { text: (r: T) => string; sortValue?: (r: T, column: string) => unknown; initialSort?: SortDescriptor; initialFilter?: string },
 ) {
-  const [filter, setFilter] = useState('');
+  const [filter, setFilter] = useState(opts.initialFilter ?? '');
   const [sortDescriptor, setSortDescriptor] = useState<SortDescriptor | undefined>(opts.initialSort);
   const items = useMemo(
     () => filterAndSort(rows, filter, sortDescriptor, opts.text, opts.sortValue),

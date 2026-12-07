@@ -5,10 +5,10 @@ import {
   DEMO_DATASETS, DEMO_DEFAULTS, demoModel, METHOD_LABEL, STEP_TITLE, stepExplanation, type DemoChoices, type FlowMethod, type FlowStepId,
 } from '../../../shared/flowModel';
 import FlowDiagram from './FlowDiagram';
+import DeliveryExplainer, { DeliveryTiles } from '../DeliveryExplainer';
 import { usePanelView } from '../../lib/collapse';
 import { useFlowClock } from './useFlowClock';
 
-const METHODS: FlowMethod[] = ['lake', 'direct', 'export-lake', 'export-search', 'search'];
 const RANGES = [{ key: '7', text: '7 days' }, { key: '30', text: '30 days' }, { key: '365', text: '1 year' }];
 const SIZES = [{ key: '3600', text: '1 hour' }, { key: '21600', text: '6 hours' }, { key: '86400', text: '1 day' }, { key: '604800', text: '1 week' }];
 const LANES = [{ key: '2', text: '2' }, { key: '4', text: '4' }, { key: '8', text: '8' }];
@@ -28,7 +28,7 @@ const one = (k: Set<Key>) => String([...k][0]);
 
 /**
  * An animated, made-up run (no Cribl calls) drawn with the same diagram as real runs. Pick a method,
- * datasets, range, chunk size and chunks at a time, and the diagram redraws; click a step to read
+ * datasets, range, chunk size and parallel searches at a time, and the diagram redraws; click a step to read
  * what it does for that method.
  */
 export default function FlowDemo({ method = DEMO_DEFAULTS.method, fixed, controls, periodMs = 16_000, collapseKey }: Props) {
@@ -47,13 +47,10 @@ export default function FlowDemo({ method = DEMO_DEFAULTS.method, fixed, control
   return (
     <div className="stack-md" ref={ref}>
       {!fixed && !collapsed && (
-        <ToggleButtonGroup
-          aria-label="Delivery method"
-          disallowEmptySelection
-          selectedKeys={new Set([c.method])}
-          onSelectionChange={(k) => set({ method: one(k) as FlowMethod })}
-          items={METHODS.map((m) => ({ key: m, text: METHOD_LABEL[m] }))}
-        />
+        <>
+          <DeliveryTiles value={c.method} onChange={(m) => set({ method: m })} />
+          <DeliveryExplainer method={c.method} />
+        </>
       )}
       {controls && !collapsed && (
         <div className="flow-demo-controls">
@@ -75,8 +72,8 @@ export default function FlowDemo({ method = DEMO_DEFAULTS.method, fixed, control
             <ToggleButtonGroup size="sm" aria-label="Chunk size" disallowEmptySelection selectedKeys={new Set([String(c.chunkSeconds)])} onSelectionChange={(k) => set({ chunkSeconds: Number(one(k)) })} items={SIZES} />
           </div>
           <div className="stack-xs">
-            <Text variant="body-sm-semibold">3. At a time</Text>
-            <ToggleButtonGroup size="sm" aria-label="Chunks at a time" disallowEmptySelection selectedKeys={new Set([String(c.concurrency)])} onSelectionChange={(k) => set({ concurrency: Number(one(k)) })} items={LANES} />
+            <Text variant="body-sm-semibold">3. Parallel searches</Text>
+            <ToggleButtonGroup size="sm" aria-label="Parallel searches at a time" disallowEmptySelection selectedKeys={new Set([String(c.concurrency)])} onSelectionChange={(k) => set({ concurrency: Number(one(k)) })} items={LANES} />
           </div>
           <div className="stack-xs">
             <Text variant="body-sm-semibold">4 and 6. Extras</Text>

@@ -38,7 +38,7 @@ import { runAgainState } from '../lib/templates';
 import { JobLink } from '../components/JobViewer';
 import RunResultsTab from '../components/RunResultsTab';
 import ValidationTab from '../components/ValidationTab';
-import { ChunkStatusPill, EnginePill, Metric, RunStatusPill, StepPill } from '../components/common';
+import { ChunkStatusPill, EnginePill, RunStatusPill, StepPill } from '../components/common';
 import { deleteRun, moveRun, sendCommand } from '../lib/actions';
 import { browserEngine } from '../lib/browserEngine';
 import { fmtAgo, fmtDuration, fmtNum, fmtStamp, fmtTime, tzLabel } from '../lib/format';
@@ -49,6 +49,7 @@ import ResizeModal from '../components/ResizeModal';
 import SaveTemplateModal from '../components/SaveTemplateModal';
 import ChunkQueriesDrawer from '../components/ChunkQueriesDrawer';
 import DiagnoseModal, { DiagnosisView } from '../components/DiagnoseModal';
+import RunOverview, { type NextAction, type OverviewTarget } from '../components/RunOverview';
 import { slowestChunk, type Diagnosis } from '../../shared/flow';
 import { runReport } from '../../shared/report';
 
@@ -158,6 +159,16 @@ export default function RunDetailPage() {
     };
   }, [run, pct]);
 
+  // Deliver automatically off: when the cache is complete, ask right away (once per page load) instead
+  // of leaving a run that just waits.
+  const [readyPrompt, setReadyPrompt] = useState(false);
+  const prompted = useRef(new Set<string>());
+  useEffect(() => {
+    if (!run || run.status !== 'waiting_to_send' || run.cache?.sendRequested || run.config.lake?.autoSend || prompted.current.has(run.id)) return;
+    prompted.current.add(run.id);
+    setReadyPrompt(true);
+  }, [run]);
+
   // Say so when the run finishes while you're watching.
   const lastStatus = useRef(run?.status);
   useEffect(() => {
@@ -208,6 +219,14 @@ export default function RunDetailPage() {
   const leaves = leafChunks(run.chunks);
   const stats = runStats(run, Date.now());
   const done = stats.completed;
+  /** One click deeper from a Run status tile: a tab, or a card further down the page. */
+  const openTarget = (t: OverviewTarget) => {
+    const scroll = (id: string) => setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+    if (t === 'stream' || t === 'flow') return scroll(`run-${t}`);
+    if (t === 'cache') { if (tab !== 'chunks') navigate(`/runs/${run.id}`); return scroll('run-cache'); }
+    navigate(`/runs/${run.id}${t === 'chunks' ? '' : `/${t}`}`);
+    scroll('run-detail');
+  };
   const failed = stats.failed;
   const unfinished = leaves.filter((c) => c.status !== 'completed').length;
   const active = needsEngine(run);
@@ -264,7 +283,8 @@ export default function RunDetailPage() {
   const multi = !!run.config.lake?.destinations?.length;
   const failedBatches = run.cache?.deliveries?.filter((b) => b.status === 'failed').length ?? 0;
   const sendLabel = multi ? (failedBatches ? `Deliver ${failedBatches} failed ${failedBatches === 1 ? 'batch' : 'batches'} again` : 'Deliver') : 'Send to Stream';
-  const confirmSend = () => {
+  /** What Deliver (or Send to Stream) will do, for its confirmation and the cache-ready pop-up. */
+  const sendLines = (): string[] => {
     if (multi) {
       const dests = runDestinations(run.config);
       const lines = failedBatches
@@ -277,8 +297,7 @@ export default function RunDetailPage() {
             `It is delivered to ${dests.map(describeDestination).join(', ')}, in batches of chunks, ${run.config.concurrency} ${run.config.concurrency === 1 ? 'search' : 'searches'} at a time.`,
           ];
       lines.push(run.config.lake?.deleteAfterSend ? 'The cache is deleted once every destination has its data.' : 'The cache is kept until you delete it.');
-      Modal.confirm({ title: `${sendLabel}?`, content: lines.join(' '), confirmButtonText: sendLabel, onConfirm: () => command('send', 'Send', 'Delivery started.') });
-      return;
+      return lines;
     }
     const lines = [
       `The cache dataset "${run.config.lake?.datasetId}" holds ${fmtNum(run.cache?.verifyCount)} events from ${leaves.length} chunks.`,
@@ -286,8 +305,39 @@ export default function RunDetailPage() {
       run.config.lake?.deleteAfterSend ? 'The dataset is deleted after the send succeeds.' : 'The dataset is kept until you delete it.',
     ];
     if (run.cache?.send === 'failed') lines.push('An earlier send failed part-way, so some events may already be at the destination and could arrive twice. Check the destination first.');
-    Modal.confirm({ title: 'Send to Stream?', content: lines.join(' '), confirmButtonText: 'Send to Stream', onConfirm: () => command('send', 'Send', 'Send started.') });
+    return lines;
   };
+  const startSend = () => command('send', 'Send', multi ? 'Delivery started.' : 'Send started.');
+  const confirmSend = () => Modal.confirm({ title: `${sendLabel}?`, content: sendLines().join(' '), confirmButtonText: sendLabel, onConfirm: startSend });
+
+  // The Run status card's top line: what is happening and what, if anything, you need to do.
+  const destText = run.cache ? runDestinations(run.config).map(describeDestination).join(', ') : '';
+  const held = (run.streamSetup ?? []).filter((x) => x.awaiting && x.state === 'pending');
+  const cleanupGroups = [...new Set((run.streamSetup ?? []).filter((x) => x.cleanupUncommitted).map((x) => x.group))];
+  const next: NextAction = (() => {
+    if (canSend && run.status === 'waiting_to_send') return {
+      appearance: 'warning',
+      text: `The cache is complete and checked: ${fmtNum(run.cache?.verifyCount)} events from ${fmtNum(leaves.length)} chunks. Nothing goes to ${destText || 'the destinations'} until you choose ${sendLabel}.`,
+      action: { label: sendLabel, onClick: confirmSend, pending: busy === 'Send' },
+    };
+    if (canSend) return { appearance: 'danger', text: `Delivery failed part-way. Fix the cause, then choose ${sendLabel}.`, action: { label: sendLabel, onClick: confirmSend, pending: busy === 'Send' } };
+    if (run.status === 'waiting_to_send' && run.cache?.sendRequested) return { appearance: 'info', text: `Delivering the cache to ${destText}.` };
+    if (held.length && run.status === 'running') return { appearance: 'warning', text: `On hold: commit and deploy Worker Group ${[...new Set(held.map((x) => x.group))].join(', ')} in Stream. The run starts sending by itself once it is deployed.`, action: { label: 'Show the steps', onClick: () => openTarget('stream') } };
+    if (paused) return { appearance: 'warning', text: `Paused. ${fmtNum(unfinished)} ${unfinished === 1 ? 'chunk is' : 'chunks are'} waiting.`, action: { label: 'Resume', onClick: () => void command('resume', 'Resume', 'Resuming. The next chunks start within a minute.'), pending: busy === 'Resume' } };
+    if (run.status === 'running') return {
+      appearance: failed ? 'warning' : 'info',
+      text: run.countCheck && run.countCheck.state !== 'completed' && run.countCheck.state !== 'failed'
+        ? 'Every chunk is in. Counting the source to compare with what was delivered.'
+        : run.cache && !run.config.export && run.cache.verify === 'running'
+          ? 'Every chunk is in the cache. Counting it until the totals settle.'
+          : `Running: ${fmtNum(done)} of ${fmtNum(leaves.length)} chunks done${failed ? `, ${fmtNum(failed)} failed (retried automatically)` : ''}${stats.etaMs !== undefined ? `, ≈ ${fmtDuration(stats.etaMs)} left` : ''}. Nothing for you to do.${run.config.delivery === 'lake' ? (run.config.lake?.autoSend ? ' When the cache is complete it is delivered automatically.' : ` When the cache is complete, this line asks you to choose ${sendLabel}.`) : ''}`,
+    };
+    if (canRetry) return { appearance: 'danger', text: `${run.status === 'failed' ? 'Failed' : 'Finished with errors'}: ${fmtNum(unfinished)} ${unfinished === 1 ? 'chunk' : 'chunks'} not done.`, action: { label: 'Retry unfinished', onClick: confirmRetry, pending: busy === 'Retry' } };
+    if (cleanupGroups.length) return { appearance: 'warning', text: `Finished. To make the Stream cleanup live, commit and deploy Worker Group ${cleanupGroups.join(', ')}.`, action: { label: 'Show the steps', onClick: () => openTarget('stream') } };
+    if (run.status === 'completed') return { appearance: 'success', text: `Finished: ${fmtNum(events)} events${destText ? ` delivered to ${destText}` : ''} in ${fmtDuration(stats.elapsedMs)}.` };
+    if (run.status === 'canceled') return { appearance: 'default', text: 'Stopped. Finished chunks are kept; Run again or Retry unfinished carries on.' };
+    return { appearance: 'default', text: run.status.replaceAll('_', ' ') };
+  })();
 
   const confirmDeleteCache = () =>
     Modal.danger({
@@ -341,7 +391,7 @@ export default function RunDetailPage() {
               <Menu.Item label="Download report (Markdown)" onPress={downloadReport} />
               <Menu.Item label="Show the query each chunk runs" onPress={() => setQueriesOpen(true)} />
               {slowestChunk(run) && <Menu.Item label="Diagnose slowness" onPress={() => setDiagOpen(true)} />}
-              {run.status === 'running' && <Menu.Item label="Change chunks at a time" onPress={() => setResizeOpen(true)} />}
+              {run.status === 'running' && <Menu.Item label="Change parallel searches at a time" onPress={() => setResizeOpen(true)} />}
               {active && <Menu.Item label="Copy settings to a new run" onPress={() => navigate('/runs/new', { state: runAgainState(run) })} />}
               <Menu.Item label="Save as template" onPress={() => setTemplateOpen(true)} />
               <Menu.Item label="Logs: searches, errors and alerts" onPress={() => navigate(`/logs?run=${encodeURIComponent(run.id)}`)} />
@@ -366,6 +416,26 @@ export default function RunDetailPage() {
       />
       <DiagnoseModal run={run} isOpen={diagOpen} onClose={() => setDiagOpen(false)} onDone={setDiagnosis} />
       <ChunkQueriesDrawer isOpen={queriesOpen} onClose={() => setQueriesOpen(false)} config={run.config} runId={run.id} chunks={leaves} tz={run.config.timeZone} />
+      <Modal
+        isOpen={readyPrompt && canSend && run.status === 'waiting_to_send'}
+        title={`The cache is complete: ${multi ? 'deliver it' : 'send it to Stream'} now?`}
+        onIsOpenChange={(o) => !o && setReadyPrompt(false)}
+        onClose={() => setReadyPrompt(false)}
+        footer={
+          <Modal.FooterActions>
+            <Button variant="secondary" onClick={() => setReadyPrompt(false)}>Not yet</Button>
+            <Button variant="primary" leadingIcon={Stream} pending={busy === 'Send'} onClick={() => { setReadyPrompt(false); void startSend(); }}>{sendLabel}</Button>
+          </Modal.FooterActions>
+        }
+      >
+        <div className="stack-sm">
+          <Alert appearance="info" layout="inline" title="Waiting for you">
+            {`Deliver automatically was off for "${run.config.name}", so nothing has been ${multi ? 'delivered' : 'sent'}. Every chunk is in the cache and the totals were checked.`}
+          </Alert>
+          {sendLines().map((l) => <Text key={l} variant="body-sm-normal">{l}</Text>)}
+          <Text variant="body-sm-normal" color="subtle">{`Not yet keeps the run waiting. Choose ${sendLabel} at the top of the run whenever you are ready.`}</Text>
+        </div>
+      </Modal>
       <div className="content">
         {!canDrive(run) && (
           <div className="span-12">
@@ -459,44 +529,20 @@ export default function RunDetailPage() {
           </div>
         )}
 
-        <div className="span-3">
-          <Metric
-            label="Progress"
-            help="Share of chunks finished. Split chunks are replaced by their two halves."
-            value={`${Math.round(stats.fraction * 100)}%`}
-            hint={`${fmtNum(done)} of ${fmtNum(leaves.length)} chunks${failed ? ` · ${fmtNum(failed)} failed` : ''}${stats.running ? ` · ${stats.running} running` : ''}${run.chunks.length !== leaves.length ? ` · ${run.chunks.length - leaves.length} split` : ''}`}
-          />
-        </div>
-        <div className="span-3">
-          <Metric
-            label={run.cache && !run.config.export ? 'Events in cache' : 'Events'}
-            help="Events the chunks returned, exported or sent, counted from each chunk's Cribl Search job."
-            value={fmtNum(events)}
-            hint={run.config.lake?.destinations?.length && run.cache?.deliveries
-              ? (() => { const p = deliveryProgress(run.config.lake!.destinations!, run.cache!.deliveries); const done = p.filter((x) => x.total && x.completed === x.total).length; return `Delivered to ${done} of ${p.length} destinations`; })()
-              : run.cache?.sendEvents !== undefined ? `${fmtNum(run.cache.sendEvents)} delivered` : stats.eventsPerMinute !== undefined ? `${fmtNum(stats.eventsPerMinute)} per minute` : undefined}
-          />
-        </div>
-        <div className="span-3">
-          <Metric
-            label={run.status === 'running' || paused ? 'Time left' : 'Duration'}
-            help="Estimated from the typical chunk duration and how many waves of chunks remain. Before any chunk finishes, it uses the estimate New run made. While paused, it is the time left once you resume."
-            value={run.status === 'running' || paused ? (stats.etaMs !== undefined ? `≈ ${fmtDuration(stats.etaMs)}${paused ? ' after Resume' : ''}` : 'Estimating…') : fmtDuration(stats.elapsedMs)}
-            hint={`${run.status === 'running' || paused ? `${fmtDuration(stats.elapsedMs)} so far${stats.totalMs !== undefined ? ` · ≈ ${fmtDuration(stats.totalMs)} in total` : ''} · ` : ''}started ${fmtStamp(run.startedAt ?? run.createdAt)}${stats.typicalChunkMs ? ` · ${fmtDuration(stats.typicalChunkMs)} per chunk` : ''}`}
-          />
-        </div>
-        <div className="span-3"><Metric help="When the server-side engine last checked this run. It checks every minute; if it stops, a banner says so." label="Engine heartbeat" value={fmtAgo(run.heartbeat?.at)} hint={run.engine === 'backend' ? 'Server-side, every minute' : 'In this browser'} /></div>
         <div className="span-12">
+          <RunOverview run={run} next={next} onOpen={openTarget} />
+        </div>
+        <div className="span-12" id="run-flow">
           <LiveFlow run={run} onOpen={(step) => navigate(`/runs/${run.id}${step === 'check' ? '/validation' : step === 'notify' || step === 'data' || step === 'plan' ? '/activity' : step === 'deliver' && run.config.delivery === 'search' ? '/results' : ''}`)} />
         </div>
         <RunProgressDialog run={run} />
         {run.lateCheck && <div className="span-12"><LateDataCard run={run} /></div>}
         {run.streamSetup?.length || routedTargetsOf(run.config).length ? (
-          <div className="span-12">
+          <div className="span-12" id="run-stream">
             <StreamRoutingCard run={run} busy={busy === 'Clean up the Stream Route'} onCleanup={(mode) => act('Clean up the Stream Route', () => sendCommand(run, 'cleanupStream', mode ? { cleanupMode: mode } : {}), 'Cleanup requested. The engine does it within a minute.')} onCheckCleanup={() => act('Check the Stream cleanup', () => sendCommand(run, 'checkCleanup'), 'The app checks Stream within a minute.')} />
           </div>
         ) : null}
-        <div className="span-12 panel">
+        <div className="span-12 panel" id="run-detail">
           <RunTimeline run={run} selected={segment} onSelect={(sg) => { setSegment(sg); if (sg && tab !== 'chunks') navigate(`/runs/${run.id}`); }} />
         </div>
 
@@ -559,7 +605,7 @@ function ChunksTab({ run, segment, onClearSegment }: { run: Run; segment?: Segme
   return (
     <>
       {c && (
-        <div className="span-12">
+        <div className="span-12" id="run-cache">
           <Card>
             <Card.Header>
               <Card.Title>{run.config.export ? `Export to ${run.config.export.kind === 'lake' ? 'Lake' : 'Search'} dataset` : 'Lake cache'}</Card.Title>

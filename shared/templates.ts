@@ -115,7 +115,7 @@ function templateProblem(raw: unknown): string | undefined {
   if (typeof c.query !== 'string' || !c.query.trim()) return 'it has no query.';
   if (!(typeof c.chunkSeconds === 'number' && c.chunkSeconds > 0)) return 'it has no chunk size.';
   if (!['search', 'direct', 'lake', 'export'].includes(String(c.delivery))) return 'its delivery is not one the app knows.';
-  if (!(typeof c.concurrency === 'number' && c.concurrency >= 1)) return 'it has no chunks at a time.';
+  if (!(typeof c.concurrency === 'number' && c.concurrency >= 1)) return 'it has no parallel searches at a time.';
   if (!(typeof t.rangeSeconds === 'number' && t.rangeSeconds >= 0)) return 'it has no range length.';
   return undefined;
 }

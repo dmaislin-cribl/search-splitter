@@ -49,7 +49,7 @@ export async function checkCounts(run: Run, deps: EngineDeps): Promise<void> {
       k.error = `Could not read the count: ${errMessage(e)}`;
     }
   }
-  // Launch more, up to the run's chunks at a time.
+  // Launch more, up to the run's parallel searches at a time.
   let inFlight = leaves.filter((c) => c.check?.jobId).length;
   for (const c of chunksToCount(leaves)) {
     if (inFlight >= run.config.concurrency) break;

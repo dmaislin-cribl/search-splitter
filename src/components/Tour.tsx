@@ -22,7 +22,7 @@ export const TOUR_STEPS: TourStep[] = [
     to: '/',
     body: [
       'The Runs page shows what is running, what needs attention, what is ready to send and how many events have moved.',
-      'Start from a goal (for example, backfill to Stream or migrate to Lakehouse) to open New run with the delivery already chosen. Select runs to delete them, or open one to follow it.',
+      'Start from a goal (for example, backfill to Stream or migrate to Lakehouse) to open New run with the delivery already chosen; New run explains what that delivery does, why to pick it and what it leaves behind. Select runs to delete them, or open one to follow it.',
     ],
   },
   {
@@ -54,14 +54,14 @@ export const TOUR_STEPS: TourStep[] = [
   {
     title: 'Runs execute on Cribl',
     body: [
-      'A server-side engine runs every run on Cribl with the app\'s approved permissions. Close the browser and the run keeps going. You can run several at once; each keeps its own chunks at a time.',
+      'A server-side engine runs every run on Cribl with the app\'s approved permissions. Close the browser and the run keeps going. You can run several at once; each keeps its own parallel searches at a time.',
       'Because the app starts the searches, Cribl Search History lists them under All History with the user search-splitter.',
     ],
   },
   {
     title: 'Following a run',
     body: [
-      'How the data is moving shows the same diagram live: chunks pulse while they run, data moves into the step that is working, and a progress bar under each step shows how far it has got. Click a step for its detail; the Notify box lists each alert target and what it gets. The timeline shows every chunk, so failures stand out. The Chunks tab has each chunk\'s status, events and search job. Results searches what the run wrote, Validation checks coverage and counts, and Activity has the log.',
+      'Run status, at the top, shows the whole run on one screen: one line saying what is happening and what to do next (with its button, such as Deliver when the cache is ready), the progress, events, time and engine, and one tile per stage (Pick the data, Plan the chunks, Run the searches, Validate, Deliver, Notify, plus Stream and the latest activity). Click a tile for its detail. How the data is moving below draws the same run as a live diagram; the Notify box lists each alert target and what it gets. The timeline shows every chunk, so failures stand out. The Chunks tab has each chunk\'s status, events and search job. Results searches what the run wrote, Validation checks coverage and counts, and Activity has the log.',
       'Pause lets running chunks finish and starts no more until you Resume. Stop cancels running searches. Retry unfinished runs the failed or stopped chunks again and keeps the finished ones. Run again copies the settings to a new run. If a run is slow, Diagnose slowness in its … menu tells you whether reading or delivering the data is the slow part.',
     ],
   },
@@ -94,7 +94,7 @@ export const TOUR_STEPS: TourStep[] = [
     to: '/docs',
     body: [
       'Point at any ? to see what an area does. Help, in the menu, explains every feature, setting and permission, with answers to common questions.',
-      'Settings holds the defaults for new runs: chunks at a time, retries, the row limit, the time zone, the Worker Group and the Lake cache.',
+      'Settings holds the defaults for new runs: parallel searches at a time, retries, the row limit, the time zone, the Worker Group and the Lake cache.',
     ],
   },
 ];

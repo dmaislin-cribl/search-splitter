@@ -4,7 +4,7 @@
 //
 // * Stall detection: a running chunk whose job metrics stop moving for stallMinutes is canceled
 //   and retried where that is safe (split in half if it stalls again).
-// * Throughput tuning: chunks at a time starts at about half the run's setting and climbs one at a
+// * Throughput tuning: parallel searches at a time starts at about half the run's setting and climbs one at a
 //   time while events delivered per minute keep rising; when one more chunk adds less than
 //   FLOW_GAIN, it steps back and holds, then probes again later.
 // * Launch gap: chunks start at least launchGapSeconds apart.
@@ -70,7 +70,7 @@ export function flowWindowMs(run: Run): number {
 export const flowStartLimit = (concurrency: number): number => Math.max(1, Math.ceil(concurrency / 2));
 
 /**
- * Updates the run's throughput tuning and returns its limit on chunks at a time (never above
+ * Updates the run's throughput tuning and returns its limit on parallel searches at a time (never above
  * config.concurrency), plus a log line when the limit changed. `pending` = chunks are waiting to
  * launch; without them there is nothing to measure, so the window restarts.
  */
@@ -83,7 +83,7 @@ export function tuneFlow(run: Run, now: number, pending: boolean): { limit: numb
   const moved = movedEvents(run);
   if (!run.flow) {
     run.flow = { limit: flowStartLimit(max), since: now, movedAtStart: moved, rates: {} };
-    return { limit: run.flow.limit, message: `Throughput tuning: starting at ${run.flow.limit} of up to ${max} chunks at a time, adding one while events per minute keep rising.` };
+    return { limit: run.flow.limit, message: `Throughput tuning: starting at ${run.flow.limit} of up to ${max} parallel searches at a time, adding one while events per minute keep rising.` };
   }
   const f = run.flow;
   if (f.limit > max) f.limit = max;
@@ -111,7 +111,7 @@ export function tuneFlow(run: Run, now: number, pending: boolean): { limit: numb
     if (L < max) {
       delete f.rates[L + 1];
       f.limit = L + 1;
-      return { limit: f.limit, message: `Throughput tuning: trying ${f.limit} chunks at a time again.` };
+      return { limit: f.limit, message: `Throughput tuning: trying ${f.limit} parallel searches at a time again.` };
     }
     return { limit: L };
   }
@@ -121,7 +121,7 @@ export function tuneFlow(run: Run, now: number, pending: boolean): { limit: numb
     f.holdUntil = now + FLOW_HOLD_MS;
     return {
       limit: f.limit,
-      message: `Throughput tuning: ${L} chunks at a time delivered ${fmt(rate)} events a minute, no more than ${L - 1} (${fmt(prev)}), so Cribl Search looks saturated (often the coordinator that every export goes through). Running ${L - 1} at a time; trying more again in ${FLOW_HOLD_MS / 60_000} minutes.`,
+      message: `Throughput tuning: ${L} parallel searches at a time delivered ${fmt(rate)} events a minute, no more than ${L - 1} (${fmt(prev)}), so Cribl Search looks saturated (often the coordinator that every export goes through). Running ${L - 1} at a time; trying more again in ${FLOW_HOLD_MS / 60_000} minutes.`,
     };
   }
   if (L < max) {
@@ -195,7 +195,7 @@ export function diagnose(input: { runId: string; chunkId: string; jobId?: string
             : gathers.length
               ? `Remove ${gathers.join(', ')} before send, or do it in Stream: it makes Cribl gather every event on the coordinator first, so one node sends them all.`
               : 'Check that the Stream Worker Group keeps up: when its HTTP Source or a destination pushes back, every send slows down.',
-          'Run fewer chunks at a time, or turn on throughput tuning so the run finds the number that moves the most events.',
+          'Run fewer parallel searches at a time, or turn on throughput tuning so the run finds the number that moves the most events.',
           'Start parts or other runs staggered instead of all at once.',
         ];
   return { runId: input.runId, chunkId: input.chunkId, jobId: input.jobId, at: input.at, chunkMs, readMs, events: input.events, verdict, summary, advice };

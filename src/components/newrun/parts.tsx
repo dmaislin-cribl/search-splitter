@@ -1,4 +1,4 @@
-import { describeDestination, runDestinations } from '../../../shared/deliver';
+import { describeDestination, routedText, runDestinations } from '../../../shared/deliver';
 import type { Key } from 'react-aria-components';
 import {
   Alert,
@@ -124,6 +124,7 @@ export function ChunkOptionsTable({ options, selected, onUse }: { options: Chunk
       <WithHelp label="Chunk size options" help="Smaller chunks mean more searches, each quick and cheap to retry. Larger chunks mean fewer searches with less overhead, but a failure redoes more, and they can reach the row limit or the chunk timeout. Times are estimates from the count or samples, assuming writes take twice as long as a count.">
         <Text variant="body-sm-semibold">Chunk size options</Text>
       </WithHelp>
+      <div className="table-scroll">
       <Table
         aria-label="Chunk size options"
         columns={optionColumns}
@@ -132,6 +133,7 @@ export function ChunkOptionsTable({ options, selected, onUse }: { options: Chunk
         density="compact"
         renderActionColumn={(r) => (r.selected ? <Text variant="body-sm-normal" color="subtle">Current</Text> : <Button size="sm" variant="tertiary" disabled={r.verdict === 'blocked'} onClick={() => onUse(r)}>Use</Button>)}
       />
+      </div>
     </div>
   );
 }
@@ -151,7 +153,7 @@ export function destinationText(c: RunConfig): string {
     case 'search':
       return 'Cribl Search history';
     case 'direct':
-      return c.send?.group === CUSTOM_URL_GROUP ? (c.send.url || 'Custom URL') : `Stream group ${c.send?.group ?? 'default'}${c.send?.routing?.mode === 'route' && c.send.routing.outputs.length ? `, routed to ${c.send.routing.outputs.join(', ')}` : ''}`;
+      return c.send?.group === CUSTOM_URL_GROUP ? (c.send.url || 'Custom URL') : `Stream group ${c.send?.group ?? 'default'}${c.send?.routing?.mode === 'route' && c.send.routing.outputs.length ? `, routed to ${routedText(c.send.routing.outputs, c.send.routing.lakeOutputs)}` : ''}`;
     case 'lake':
       return `Lake cache, then ${runDestinations(c).map((d) => {
         const x = d.export?.create;

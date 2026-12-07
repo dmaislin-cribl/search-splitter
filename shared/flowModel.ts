@@ -9,7 +9,7 @@
 import { leafChunks, planChunks } from './chunking.js';
 import { deliveryProgress, runDestinations } from './deliver.js';
 import { datasetsInQuery } from './query.js';
-import { normalizeRecipients, SYSTEM_MESSAGES_TARGET } from './notify.js';
+import { alertWhenText, normalizeRecipients, SYSTEM_MESSAGES_TARGET } from './notify.js';
 import type { CacheDestination, Chunk, DeliveryBatch, NotifyTarget, Run, RunConfig, SendTarget } from './types.js';
 
 export type FlowMethod = 'direct' | 'lake' | 'export-lake' | 'export-search' | 'search';
@@ -51,7 +51,7 @@ export interface FlowModel {
   /** Chunks drawn by each cell (1 when every chunk has its own). */
   perCell: number;
   rows: FlowRow[];
-  /** Chunks at a time. */
+  /** Parallel searches at a time. */
   lanes: number;
   check: { kind: 'cache' | 'verify' | 'tags' | 'chunk'; title: string; source?: number; delivered?: number; matched?: boolean; progress?: number; issues?: number };
   destinations: FlowDest[];
@@ -78,7 +78,7 @@ export const STEP_TITLE: Record<FlowStepId, string> = {
   data: 'Pick the data',
   plan: 'Plan the chunks',
   run: 'Run the searches',
-  check: 'Check the counts',
+  check: 'Validate',
   deliver: 'Deliver',
   notify: 'Notify',
 };
@@ -306,15 +306,15 @@ export function modelFromRun(run: Run, opts: ModelOptions): FlowModel {
     ? { state: 'skipped', detail: 'No notification for this run' }
     : run.alerted
       ? { state: run.alerted.error ? 'warning' : 'done', progress: 1, detail: run.alerted.error ? `Notification problem: ${short(run.alerted.error, 60)}` : `Notified ${notify.join(', ')}` }
-      : { state: ended ? 'active' : 'idle', detail: `${alert.on === 'always' ? 'When it finishes' : 'If it fails'}: ${notify.join(', ')}` };
+      : { state: ended ? 'active' : 'idle', detail: `${alertWhenText(alert, !!cfg.lake)}: ${notify.join(', ')}` };
   const notifyAll = (alert?.notify ?? []).filter((t) => t.id).map(notifyPhrase);
-  const when = alert?.on === 'always' ? 'When it finishes (success or failure), send' : 'If it fails, send';
+  const when = `${alertWhenText(alert, !!cfg.lake)}, send`;
   const notifyLine = !alert
     ? 'Notify: off for this run (in-app status only)'
     : run.alerted?.error
       ? `Notification problem: ${short(run.alerted.error, 90)}`
       : !notifyAll.length
-        ? `${alert.on === 'always' ? 'When it finishes' : 'If it fails'}: a banner on the Runs page only (no Cribl notification target chosen)`
+        ? `${alertWhenText(alert, !!cfg.lake)}: a banner on the Runs page only (no Cribl notification target chosen)`
         : fitNotifyLine(run.alerted ? 'Sent' : when, notifyAll);
 
   const steps: Record<FlowStepId, FlowStep> = {
@@ -482,7 +482,7 @@ export function demoConfig(c: DemoChoices): RunConfig {
     timeZone: 'utc',
     extraFields: [],
     verifyCounts: c.verify || undefined,
-    alert: c.notify ? { on: 'always', notify: [{ id: 'slack_soc', type: 'slack' }, { id: 'system_email', type: 'smtp', to: 'someuser@example.com' }] } : undefined,
+    alert: c.notify ? { events: c.method === 'lake' ? ['failure', 'cache_ready', 'success'] : ['failure', 'success'], notify: [{ id: 'slack_soc', type: 'slack' }, { id: 'system_email', type: 'smtp', to: 'someuser@example.com' }] } : undefined,
   };
 }
 

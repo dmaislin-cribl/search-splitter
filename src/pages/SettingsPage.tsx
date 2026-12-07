@@ -55,10 +55,10 @@ export default function SettingsPage() {
         </div>
 
         <div className="span-6 panel stack-md">
-          <HelpHeading help="Starting values for New run: chunks at a time, retries, time limits, the row limit, the time zone and the Worker Group.">Run defaults</HelpHeading>
+          <HelpHeading help="Starting values for New run: parallel searches at a time, retries, time limits, the row limit, the time zone and the Worker Group.">Run defaults</HelpHeading>
           <div className="field-pair">
-            <NumberField label="Chunks at a time (default)" min={1} max={s.maxConcurrency} value={s.defaultConcurrency} onChange={num('defaultConcurrency', 1, 20)} />
-            <NumberField label="Chunks at a time (maximum)" min={1} max={20} value={s.maxConcurrency} onChange={num('maxConcurrency', 1, 20)} />
+            <NumberField label="Parallel searches at a time (default)" min={1} max={s.maxConcurrency} value={s.defaultConcurrency} onChange={num('defaultConcurrency', 1, 20)} />
+            <NumberField label="Parallel searches at a time (maximum)" min={1} max={20} value={s.maxConcurrency} onChange={num('maxConcurrency', 1, 20)} />
             <NumberField label="Automatic retries per chunk" min={0} max={10} value={s.retries} onChange={num('retries', 0, 10)} />
             <NumberField label="Cancel a chunk after (minutes)" min={1} max={1440} value={s.jobTimeoutMinutes} onChange={num('jobTimeoutMinutes', 1, 1440)} />
             <NumberField label="Row limit to watch for" min={0} value={s.defaultRowLimit} onChange={num('defaultRowLimit', 0, 10_000_000)}

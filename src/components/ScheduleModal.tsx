@@ -1,10 +1,10 @@
 import { Alert, Button, Checkbox, Modal, NumberField, Radio, RadioGroup, SelectField, Text, TextField, Toast, type Key } from '@capra/core';
-import { describeTarget } from '../../shared/notify';
+import { ALERT_EVENT_ORDER, alertEventLabel, alertEvents, alertFor, describeTarget } from '../../shared/notify';
 import { useEffect, useMemo, useState } from 'react';
 import { countChunks } from '../../shared/chunking';
 import { MAX_STAGGER_MINUTES, schedulesAtSameTime } from '../../shared/stagger';
 import { CONTINUE_MAX_PERIODS, describeSchedule, newScheduleId, validateSchedule, windowFor, type RepeatUnit, type Schedule } from '../../shared/schedules';
-import type { RunConfig, Settings, TimeZoneMode } from '../../shared/types';
+import type { AlertEvent, RunConfig, Settings, TimeZoneMode } from '../../shared/types';
 import { store } from '../lib/clients';
 import { currentUser } from '../lib/env';
 import { fmtNum, fmtTime, fromInputValue, toInputValue, tzLabel } from '../lib/format';
@@ -47,13 +47,15 @@ export default function ScheduleModal({ isOpen, onClose, config: runConfig, sett
   const [amount, setAmount] = useState(existing?.every?.amount ?? 1);
   const [unit, setUnit] = useState<RepeatUnit>(existing?.every?.unit ?? 'days');
   const [lagMin, setLagMin] = useState(existing?.lagSeconds !== undefined ? existing.lagSeconds / 60 : 15);
-  const [alertOn, setAlertOn] = useState<'off' | 'failure' | 'always'>(runConfig.alert?.on ?? 'off');
+  const lakeCache = runConfig.delivery === 'lake';
+  const [alertEvs, setAlertEvs] = useState<AlertEvent[]>(alertEvents(runConfig.alert));
   const [jitterMin, setJitterMin] = useState(existing?.jitterMinutes ?? 0);
   const [continueGood, setContinueGood] = useState(!!existing?.continueFromLastGood);
   const [others, setOthers] = useState<Schedule[]>([]);
   const config: RunConfig = useMemo(
-    () => ({ ...runConfig, alert: alertOn === 'off' ? undefined : { on: alertOn, send: runConfig.alert?.send } }),
-    [runConfig, alertOn],
+    // Keeps the targets chosen in New run; only what to alert on is set here.
+    () => ({ ...runConfig, alert: alertFor(alertEvs, lakeCache, runConfig.alert?.notify ?? [], runConfig.alert?.send) }),
+    [runConfig, alertEvs, lakeCache],
   );
   const [saving, setSaving] = useState(false);
   const [submitted, setSubmitted] = useState(false);
@@ -66,12 +68,12 @@ export default function ScheduleModal({ isOpen, onClose, config: runConfig, sett
     setAmount(existing?.every?.amount ?? 1);
     setUnit(existing?.every?.unit ?? 'days');
     setLagMin(existing?.lagSeconds !== undefined ? existing.lagSeconds / 60 : 15);
-    setAlertOn(runConfig.alert?.on ?? 'off');
+    setAlertEvs(alertEvents(runConfig.alert));
     setJitterMin(existing?.jitterMinutes ?? 0);
     setContinueGood(!!existing?.continueFromLastGood);
     setSubmitted(false);
     store.schedules().then(setOthers, () => setOthers([]));
-  }, [isOpen, existing, runConfig.name, runConfig.alert?.on, tz]);
+  }, [isOpen, existing, runConfig.name, runConfig.alert, tz]);
 
   const startAt = fromInputValue(startText, tz) ?? 0;
   const draft: Schedule = useMemo(
@@ -177,12 +179,15 @@ export default function ScheduleModal({ isOpen, onClose, config: runConfig, sett
             )}
           </>
         )}
-        <RadioGroup name="schedule-alert" aria-label="Alert" layout="horizontal" value={alertOn} onChange={(e) => setAlertOn(e.target.value as typeof alertOn)}>
-          <Radio value="off">No alert</Radio>
-          <Radio value="failure">Alert if a run fails</Radio>
-          <Radio value="always">Alert after every run</Radio>
-        </RadioGroup>
-        {alertOn !== 'off' && (
+        <div className="stack-xs" role="group" aria-label="Alert">
+          <Text variant="body-sm-semibold">Alert each run (any combination; none = no alert)</Text>
+          <div className="alert-events">
+            {ALERT_EVENT_ORDER.filter((e) => e !== 'cache_ready' || lakeCache).map((e) => (
+              <Checkbox key={e} checked={alertEvs.includes(e)} onChange={(ev) => setAlertEvs(ev.target.checked ? [...alertEvs.filter((x) => x !== e), e] : alertEvs.filter((x) => x !== e))}>{alertEventLabel(e, lakeCache)}</Checkbox>
+            ))}
+          </div>
+        </div>
+        {!!config.alert && (
           <Text variant="body-sm-normal" color="subtle">{config.alert?.notify?.length ? `Alerts also go to ${config.alert.notify.map(describeTarget).join(', ')}, as set in New run.` : 'Alerts show on the Runs page. To notify Slack, email, PagerDuty, SNS or a webhook as well, choose notification targets under Alerts in New run.'}</Text>
         )}
         {existing && <Text variant="body-sm-normal" color="subtle">{`Editing keeps the schedule's history (${existing.runIds.length} ${existing.runIds.length === 1 ? 'run' : 'runs'} so far). The next start is the time above.`}</Text>}

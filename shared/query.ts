@@ -133,7 +133,7 @@ export function validateSendTarget(target: SendTarget): string | undefined {
   if (target.group && target.group !== 'default' && !GROUP_ID.test(target.group)) return 'The Worker Group id contains invalid characters.';
   const r = target.routing;
   if (r?.mode === 'route') {
-    if (!r.outputs.length) return 'Choose at least one Stream Destination, or choose "I\'ll set up Stream myself".';
+    if (!r.outputs.length) return 'Choose at least one Stream Destination or add a Cribl Lake dataset, or choose "I\'ll set up Stream myself".';
     if (r.outputs.length > MAX_ROUTED_OUTPUTS) return `Choose at most ${MAX_ROUTED_OUTPUTS} Stream Destinations.`;
     if (new Set(r.outputs).size !== r.outputs.length) return 'A Stream Destination is listed twice.';
     if (r.outputs.some((o) => !/^[A-Za-z0-9_.:-]+$/.test(o))) return 'A Stream Destination id contains invalid characters.';

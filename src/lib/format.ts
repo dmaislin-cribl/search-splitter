@@ -49,6 +49,15 @@ export function floorToHour(sec: number, tz: TimeZoneMode): number {
   return fromInputValue(`${toInputValue(sec, tz).slice(0, 13)}:00`, tz) ?? Math.floor(sec / 3600) * 3600;
 }
 
+/**
+ * A "Last …" quick range ending now. Under a day it ends at the current minute (the inputs show
+ * minutes); a day or more ends at the start of the hour, so day and hour chunks line up.
+ */
+export function quickRange(seconds: number, now: number, tz: TimeZoneMode): { earliest: number; latest: number } {
+  const latest = seconds < 86_400 ? Math.floor(now / 60) * 60 : floorToHour(now, tz);
+  return { earliest: latest - seconds, latest };
+}
+
 export function fromInputValue(value: string, tz: TimeZoneMode): number | undefined {
   const m = value.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/);
   if (!m) return undefined;
