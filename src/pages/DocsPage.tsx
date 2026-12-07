@@ -491,8 +491,8 @@ export default function DocsPage() {
           notification targets set up in Cribl (System Messages, which is the Cribl notification bell; Webhook, Slack, PagerDuty, Amazon SNS,
           Email), the same ones Cribl Search alerts use. Email targets need recipients. Under <em>Test before the run</em>, <em>Send test email</em> sends one now and shows
           Cribl&apos;s error if it can&apos;t. <em>Send test message</em> puts a test message in System Messages now, and <em>Send test alert</em>
-          sends a test through the same path as a run&apos;s alert to every picked target, within about 1 to 3 minutes. Notifications have
-          <em>Include search results</em> on, so the alert rows are in the message. No target yet? Choose <em>New target…</em> to create a Slack, Webhook, PagerDuty, Amazon
+          sends a test through the same path as a run&apos;s alert to every picked target, within about 1 to 3 minutes. Each notification is
+          one line from the alert, such as <code>Search Splitter: &quot;fw replay&quot; finished: 24 of 24 chunks.</code>, with no result table. No target yet? Choose <em>New target…</em> to create a Slack, Webhook, PagerDuty, Amazon
           SNS or Email target without leaving the app. You review exactly what will be created before it is saved. Targets are shared
           across your Cribl org (Cribl Search alerts can use them too), creating one usually needs an admin role, and secrets such as
           webhook URLs and keys go straight to Cribl and are never saved in the app. The app never edits or deletes targets.

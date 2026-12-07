@@ -19,10 +19,10 @@ There are three ways to install. All three give you the same app, and upgrading 
 Choose **Import from URL** and paste:
 
 ```
-https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.12/search-splitter-1.3.12.tgz
+https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.13/search-splitter-1.3.13.tgz
 ```
 
-That link installs version 1.3.12. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
+That link installs version 1.3.13. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
 
 ### Option 2: Import from Git
 
@@ -37,10 +37,10 @@ Leave the branch or tag empty. [search-splitter-app](https://github.com/dmaislin
 ### Option 3: Download the release and import from file
 
 1. Open the [latest release](https://github.com/dmaislin-cribl/search-splitter/releases/latest).
-2. Under **Assets**, download `search-splitter-1.3.12.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
+2. Under **Assets**, download `search-splitter-1.3.13.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
 3. In Cribl, choose **Import from file** and select the downloaded `.tgz`.
 
-To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.12.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
+To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.13.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
 
 ### After installing
 
@@ -115,7 +115,7 @@ Search Splitter is a Cribl app for pulling back more data than a single search m
   * Duplicate guard. Before a Direct to Stream, Lake cache or export run delivers a time range an earlier run already delivered to the same destination, Start asks you to confirm.
   * Secret and personal data checks on extra fields, tags and send URLs, before they are copied into every event.
   * System Messages at each stage (on by default): one short line in the Cribl notification bell when a run starts, goes on hold in Stream, has its cache ready to deliver, starts delivering, and finishes or fails, e.g. `"fw replay": cache ready, 30,000 events. Choose Deliver in Search Splitter.` Turn it off under **Alerts**.
-  * Alerts. Tick any combination: if a run fails or finishes with errors, when it finishes with no errors and, for Lake cache runs, when the cache is complete (before delivery), so a good Lake cache run can notify twice: cache ready, then delivered. Each gives a banner on the Runs page, and optionally a notification to any Cribl notification target (System Messages, the Cribl notification bell; Webhook, Slack, PagerDuty, Amazon SNS, Email), the same targets Cribl Search alerts use. Under **Test before the run**, **Send test email** sends one email through an Email target right away and shows Cribl's delivery error if it fails. **Send test message** puts one test message in System Messages now. **Send test alert** sends a test through the same path as a run's alert (alert event, saved search, notification) to every picked target, within about 1 to 3 minutes. Notifications have **Include search results** on, so the alert rows arrive in the message (and as a table in email). **New target…** creates a Slack, Webhook, PagerDuty, Amazon SNS or Email target from the app, after you review it. The app writes one alert event to the Lake dataset `search_splitter_alerts`, and a scheduled saved search per target (`search_splitter_alert_<target>`, created on first use) sends the notification within about 10 minutes.
+  * Alerts. Tick any combination: if a run fails or finishes with errors, when it finishes with no errors and, for Lake cache runs, when the cache is complete (before delivery), so a good Lake cache run can notify twice: cache ready, then delivered. Each gives a banner on the Runs page, and optionally a notification to any Cribl notification target (System Messages, the Cribl notification bell; Webhook, Slack, PagerDuty, Amazon SNS, Email), the same targets Cribl Search alerts use. Under **Test before the run**, **Send test email** sends one email through an Email target right away and shows Cribl's delivery error if it fails. **Send test message** puts one test message in System Messages now. **Send test alert** sends a test through the same path as a run's alert (alert event, saved search, notification) to every picked target, within about 1 to 3 minutes. Each notification is one line from the alert (`Search Splitter: "fw replay" finished: 24 of 24 chunks.`), with no result table. **New target…** creates a Slack, Webhook, PagerDuty, Amazon SNS or Email target from the app, after you review it. The app writes one alert event to the Lake dataset `search_splitter_alerts`, and a scheduled saved search per target (`search_splitter_alert_<target>`, created on first use) sends the notification within about 10 minutes.
   * Run report and chunk queries. Download a Markdown report of any run, and see the exact query each chunk runs, before or after starting.
   * Continue from the last good chunk (schedule option). When a repeated run ends without completing every chunk, the next run starts where its completed chunks stop, so the period it missed is searched again (at most 7 periods back).
   * Scheduled runs. From New run, choose **Schedule…** to start the run once at a set time, or repeat it every N hours, days or weeks over the period that just ended (with an optional wait for late data), so repeated runs leave no gaps or overlaps. Keep as many schedules as you need on the **Schedules** page; missed starts catch up one a minute. **Edit** changes a schedule's name, timing and alert in place; **Edit run settings** opens it in New run, where **Update schedule…** saves into the same schedule.
@@ -604,7 +604,7 @@ npm run package    # build and pack build/search-splitter-<version>.tgz (bumps t
 |---|---|
 | App Name | Search Splitter |
 | App ID | search-splitter |
-| Version | 1.3.12 |
+| Version | 1.3.13 |
 | Author | David Maislin & Kevin Morris |
 | Support Model | community-built |
 | Support Label | Community Built |

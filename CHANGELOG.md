@@ -3,6 +3,14 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.13
+
+- **Alert emails show the message.** Notifications now use `{{resultSet[0].message}}`, so email,
+  Slack and the other targets get one line, such as `Search Splitter: "fw replay" finished: 24 of
+  24 chunks.` Before, email showed the placeholder `{{resultSet}}` itself. *Include search results*
+  is now off on the app's notifications, so no result table is added. Alerts already queued keep
+  the old template; the next alert uses the new one.
+
 ## 1.3.12
 
 - **Every delivery option explains itself.** Picking a delivery (Lake cache, Direct to Stream, Export

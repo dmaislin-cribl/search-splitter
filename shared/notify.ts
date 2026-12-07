@@ -110,7 +110,11 @@ export const SYSTEM_EMAIL_TARGET = 'system_email';
 
 /** The message every alert notification sends. Cribl's {{searchResultsUrl}} is not used: for a
  * saved search owned by an app it opens "Pack … not found". */
-export const ALERT_MESSAGE = 'Search Splitter: {{resultSet}}';
+// {{resultSet[0].message}} inserts one field of the alert search's single result, the same way for
+// every target. The full {{resultSet}} is a table: email renders it only as a note ("results in the
+// table below"), or left it unreplaced (1.3.12, seen on system_email), and Slack and the others add
+// the table after it. Field references need no "Include search results" (Cribl's notification tests).
+export const ALERT_MESSAGE = 'Search Splitter: {{resultSet[0].message}}';
 export const ALERT_SUBJECT = 'Search Splitter';
 
 export interface NotificationTarget {
@@ -249,13 +253,11 @@ export function alertNotification(t: NotifyTarget, alert: string) {
     disabled: false,
     conf: { savedQueryId, triggerType: 'resultsCount', triggerComparator: '>', triggerCount: 0, message },
     targets: [t.id],
-    // includeResults: Cribl Search renders the full {{resultSet}} only with "Include search results"
-    // on, and newer Leaders refuse the notification without it (Notifications.ts). Email then also
-    // gets the alert rows as an inline table.
+    // includeResults off: the message names one field, so no result table is attached or inlined.
     targetConfigs: [
       t.type === 'smtp'
-        ? { id: t.id, conf: { includeResults: true, emailRecipient: { to }, subject: ALERT_SUBJECT, body: message } }
-        : { id: t.id, conf: { includeResults: true } },
+        ? { id: t.id, conf: { includeResults: false, emailRecipient: { to }, subject: ALERT_SUBJECT, body: message } }
+        : { id: t.id, conf: { includeResults: false } },
     ],
   };
 }
