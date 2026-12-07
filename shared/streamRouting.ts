@@ -43,6 +43,22 @@ export function touchesOutputs(s: Pick<StreamSetup, 'routerId' | 'lakeOutputs'>)
 }
 
 export const PASSTHRU = 'passthru';
+
+/** A Cribl Lake Destination's default Max file open time: Stream stages events on its Workers and
+ * writes a file to Lake only when it closes (Cribl's schema default maxFileOpenTimeSec: 300). */
+export const LAKE_STAGING_SECONDS = 300;
+
+/** The Cribl Lake Destinations a routing sends to: the ones the app creates and existing ones picked. */
+export function lakeDestinationsOf(r: Pick<StreamRouting, 'outputs' | 'lakeOutputs' | 'lakeDestinations'>): string[] {
+  const ids = [...(r.lakeOutputs ?? []).map((l) => lakeOutputId(l.datasetId)), ...(r.lakeDestinations ?? [])];
+  return [...new Set(ids)].filter((id) => r.outputs.includes(id));
+}
+
+/** Why events sent through Stream show up in Lake minutes later. */
+export function lakeStagingText(ids: string[]): string {
+  const which = ids.length === 1 ? `the Cribl Lake Destination ${ids[0]}` : `the Cribl Lake Destinations ${ids.join(', ')}`;
+  return `Events sent to ${which} are staged first: Stream collects them in files on its Worker Nodes and writes each file to Lake when it closes, after ${LAKE_STAGING_SECONDS} seconds by default (Max file open time on the Destination). So events can take about ${LAKE_STAGING_SECONDS / 60} minutes to show in the Lake dataset after a chunk sends them, and a little longer to be searchable. The run's own counts don't wait for this; search the dataset after that delay.`;
+}
 export { MAX_ROUTED_OUTPUTS };
 /** After deploying, wait this long for the group to report the new version before starting anyway. */
 export const DEPLOY_WAIT_MS = 3 * 60_000;

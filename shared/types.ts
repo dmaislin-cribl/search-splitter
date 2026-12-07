@@ -181,6 +181,9 @@ export interface StreamRouting {
   /** Route mode: Cribl Lake Destinations the app creates (id search_splitter_lake_<dataset>) and
    * routes to, each for a Lake dataset it creates first if asked. Their ids are also in `outputs`. */
   lakeOutputs?: LakeOutputPlan[];
+  /** Route mode: existing Destinations among `outputs` that are Cribl Lake (type cribl_lake), noted
+   * when they were picked, so the app can explain Lake's staging delay. */
+  lakeDestinations?: string[];
   /** Route mode: the Pipeline the Route sends events through (default passthru, unchanged). */
   pipeline?: string;
 }

@@ -105,7 +105,7 @@ export default function DocsPage() {
           The home page. Cards show runs going now (and chunks left), runs that need attention, Lake cache runs ready to send, and
           events moved. <em>Start from a goal</em> lists six common jobs, each opening New run with the delivery chosen. The table
           lists every run with status, progress, delivery, time range and events. Filter by text or status, open a run, use the row
-          menu to run it again, or select runs and choose <em>Delete runs</em> (you can also delete their search jobs).
+          menu to run it again, use the trashcan on its row, or select runs and choose <em>Delete runs</em> (you can also delete their search jobs).
         </p>
         <h3 id="page-templates">Templates</h3>
         <p>
@@ -573,6 +573,16 @@ export default function DocsPage() {
             Router (or only disables the Route, or keeps both, as you chose), commits only those files and deploys, even with your browser
             closed. Retry puts the Route back. A cleanup that fails doesn&apos;t change the run&apos;s outcome; the run page&apos;s <em>Stream routing</em>
             card shows why and offers <strong>Clean up now</strong>, which can also remove a Route you kept.
+          </li>
+          <li>
+            <strong>Dialogs while it waits.</strong> A commit and deploy can take a few moments, so the run page shows <em>Setting up
+            Stream</em> or <em>Cleaning up Stream</em> while it happens, and <em>Checking the counts</em> while count checks run. Close
+            them any time; the run keeps going.
+          </li>
+          <li>
+            <strong>Lake data arrives about 5 minutes later.</strong> A Cribl Lake Destination stages events in files on the Worker
+            Nodes and writes each file when it closes, after 300 seconds by default (<em>Max file open time</em>). Search the Lake
+            dataset about 5 minutes after a chunk sends; the run&apos;s own counts don&apos;t wait for it.
           </li>
           <li>
             <strong>Commit and deploy.</strong> When you pick a Worker Group, New run checks it first (read-only): which files have

@@ -2,7 +2,7 @@ import { Alert, Button, Checkbox, Radio, RadioGroup, SelectField, Text, Toast, t
 import { Copy, Reload } from '@capra/icons';
 import { useEffect, useState } from 'react';
 import { CUSTOM_URL_GROUP, lakeOutputId, MAX_ROUTED_OUTPUTS, targetMarker } from '../../../shared/query';
-import { checkCriblHttp, CRIBL_HTTP_ID, MARKER_FIELD, PASSTHRU, pickableOutputs, preflightAdvice, readPreflight, routeFilter, type Preflight, type SourceCheck } from '../../../shared/streamRouting';
+import { checkCriblHttp, CRIBL_HTTP_ID, lakeDestinationsOf, lakeStagingText, MARKER_FIELD, PASSTHRU, pickableOutputs, preflightAdvice, readPreflight, routeFilter, type Preflight, type SourceCheck } from '../../../shared/streamRouting';
 import type { StreamRouting } from '../../../shared/types';
 import { api } from '../../lib/clients';
 import { HelpHeading } from '../HelpTip';
@@ -83,6 +83,14 @@ export default function StreamTargetPanel({ group, routing, onChange, runId, tar
       .map((id) => ({ id, label: id, description: 'cribl_lake (added when the run starts)' })),
   ];
   const chosen = routing.outputs;
+  // Remember which picked Destinations are Cribl Lake, so the run can explain Lake's staging delay.
+  const lakeTyped = (info?.outputs ?? []).filter((o) => o.type === 'cribl_lake' && chosen.includes(o.id)).map((o) => o.id);
+  const lakeKey = lakeTyped.join(',');
+  useEffect(() => {
+    if (!info?.outputs || (routing.lakeDestinations ?? []).join(',') === lakeKey) return;
+    onChange({ ...routing, lakeDestinations: lakeKey ? lakeKey.split(',') : undefined });
+  }, [lakeKey, info?.outputs]); // eslint-disable-line react-hooks/exhaustive-deps
+  const toLake = lakeDestinationsOf({ ...routing, lakeDestinations: lakeTyped });
   const pipeline = routing.pipeline || PASSTHRU;
   const via = pipeline === PASSTHRU ? 'passthru' : `Pipeline ${pipeline}`;
   const pipelineItems = [...new Set([PASSTHRU, ...(info?.pipelines ?? []), pipeline])].map((id) => ({
@@ -157,6 +165,7 @@ export default function StreamTargetPanel({ group, routing, onChange, runId, tar
             }}
           />
           <LakeRouteTargets group={group} routing={routing} onChange={onChange} />
+          {toLake.length > 0 && <Alert appearance="info" layout="inline" title="Lake data arrives about 5 minutes later">{lakeStagingText(toLake)}</Alert>}
           <SelectField
             label="Pipeline"
             canSearch

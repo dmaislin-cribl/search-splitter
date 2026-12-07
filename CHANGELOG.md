@@ -3,8 +3,16 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
-## Unreleased
+## 1.3.6
 
+- **Dialogs while the run waits:** Setting up Stream and Cleaning up Stream (a commit and deploy can take
+  a few moments), and Checking the counts, Recounting late data and Checking the Lake cache.
+- **Lake staging explained:** routing to a Cribl Lake Destination says events arrive about 5 minutes later
+  (Stream stages them for 300 seconds by default), on New run, in the Start confirm and on the run page.
+- **Delete a run from its row:** the Runs table has a trashcan on each finished, failed, stopped or paused
+  run (greyed out while it runs). Ticking several and choosing Delete runs still works.
+- **Fixed:** step by step, the Review step didn't show the "Deliver them anyway" box that the duplicate
+  delivery error asked for (it was only in the Summary card). The errors now name the box.
 - **Alerts:** Send test email, Send test message and Send test alert are grouped under Test before the
   run, with their buttons in one column and each result under its description.
 

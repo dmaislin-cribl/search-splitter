@@ -34,6 +34,7 @@ import LiveFlow from '../components/flow/LiveFlow';
 import LateDataCard from '../components/LateDataCard';
 import { canDrive, NEWER_RUN_TEXT } from '../../shared/migrate';
 import StreamRoutingCard from '../components/StreamRoutingCard';
+import RunProgressDialog from '../components/RunProgressDialog';
 import { routedTargets as routedTargetsOf } from '../../shared/streamRouting';
 import { runAgainState } from '../lib/templates';
 import { JobLink } from '../components/JobViewer';
@@ -496,6 +497,7 @@ export default function RunDetailPage() {
         <div className="span-12">
           <LiveFlow run={run} onOpen={(step) => navigate(`/runs/${run.id}${step === 'check' ? '/validation' : step === 'notify' || step === 'data' || step === 'plan' ? '/activity' : step === 'deliver' && run.config.delivery === 'search' ? '/results' : ''}`)} />
         </div>
+        <RunProgressDialog run={run} />
         {run.lateCheck && <div className="span-12"><LateDataCard run={run} /></div>}
         {run.streamSetup?.length || routedTargetsOf(run.config).length ? (
           <div className="span-12">

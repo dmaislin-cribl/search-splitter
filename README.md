@@ -19,10 +19,10 @@ There are three ways to install. All three give you the same app, and upgrading 
 Choose **Import from URL** and paste:
 
 ```
-https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.5/search-splitter-1.3.5.tgz
+https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.6/search-splitter-1.3.6.tgz
 ```
 
-That link installs version 1.3.5. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
+That link installs version 1.3.6. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
 
 ### Option 2: Import from Git
 
@@ -37,10 +37,10 @@ Leave the branch or tag empty. [search-splitter-app](https://github.com/dmaislin
 ### Option 3: Download the release and import from file
 
 1. Open the [latest release](https://github.com/dmaislin-cribl/search-splitter/releases/latest).
-2. Under **Assets**, download `search-splitter-1.3.5.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
+2. Under **Assets**, download `search-splitter-1.3.6.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
 3. In Cribl, choose **Import from file** and select the downloaded `.tgz`.
 
-To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.5.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
+To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.6.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
 
 ### After installing
 
@@ -136,7 +136,7 @@ Search Splitter is a Cribl app for pulling back more data than a single search m
   * Search job viewer. Select a chunk's search job to open it inside the app (Cribl Search can't be shown in the app's frame). See the job's query, time range, status and results as a table (choose the columns), as events, or as a field summary, page through them, and filter a page. **Rerun read-only** runs the query again without its `export` or `send` stage, so nothing is written twice. **Search these results** queries the job's stored results with `dataset="$vt_results" jobId="…"` without rerunning it.
   * Results tab. Every run that wrote to a dataset has a **Results** tab with a search box and example searches made for that run: its dataset, its `sc_run` tag, the fields it kept with `| project`, and its chunk size. Examples cover the latest events, events over time, a check that every kept field arrived, top values and measures over time, events per chunk attempt, and excluding retried attempts.
   * Delete datasets. Lakehouse datasets and Cribl Lake datasets you created can be deleted from **Datasets**, after you type the dataset name. `main`, the engine metrics datasets, built-in Lake datasets, federated datasets and datasets a run is writing to can't be deleted.
-  * Delete runs. Select runs on the Runs page and choose **Delete runs**, optionally also deleting their search jobs from Cribl Search history. Running runs can't be deleted.
+  * Delete runs. Use the trashcan on a run's row, or select runs on the Runs page and choose **Delete runs** (the run page's **⋯** menu has **Delete run** too), optionally also deleting their search jobs from Cribl Search history. Running runs can't be deleted.
   * Pause, Resume, Stop, Retry unfinished, and Deliver (Send to Stream on older Lake cache runs) from any browser, at any time.
   * Validation tab: coverage, completion, row-limit and dropped-event checks.
   * Activity log for every run.
@@ -279,6 +279,10 @@ Open **Datasets** and choose a dataset.
 
 Before Start, the confirmation lists exactly what the run changes in each Worker Group. Only one run changes a group's Routing table at a time; another run shows "Waiting for another Search Splitter run to finish changing …" until it is done. Each write is read back, and if someone saved Routes at the same moment, the app applies its Route again on top of their table.
 
+While the app commits and deploys (setup before the first chunk, and cleanup after the run), the run page shows a **Setting up Stream** or **Cleaning up Stream** dialog: a commit and deploy can take a few moments. Close it any time; the run keeps going. Count checks show a **Checking the counts** dialog the same way (also **Recounting late data** and **Checking the Lake cache**).
+
+**Lake data arrives about 5 minutes later.** A Cribl Lake Destination stages events in files on the Worker Nodes and writes each file to Lake when it closes, after 300 seconds by default (**Max file open time** on the Destination). So events sent through Stream to a Lake Destination (one the app creates, or an existing `cribl_lake` one you pick) can take about 5 minutes to appear in the Lake dataset, and a little longer to be searchable. New run, the Start confirmation, the dialog and the run's Stream routing card say so. The run's own counts use what `send` reported, so they don't wait for it.
+
 The run page's **Stream routing** card shows the Route, Output Router, commits, what the run is waiting for, and its cleanup, with **Clean up now** when a cleanup failed or a Route was kept. QuickConnect is never used, because on `in_cribl_http` it would catch every sender's events.
 
 ### Staging results in Cribl Lake
@@ -414,6 +418,12 @@ None. The app makes no calls outside Cribl.
 * Without backend functions, new runs can't start. Runs that older builds started on the browser engine still advance only while a tab has the app open; move them with **Run on Cribl**.
 
 ## Troubleshooting
+
+### Events routed to a Lake Destination aren't in the dataset yet
+Stream stages them for up to 300 seconds (the Destination's **Max file open time**) before writing to Lake. Search the dataset about 5 minutes after the chunk sent them. Lower **Max file open time** on the Destination if you need them sooner, at the cost of more, smaller files.
+
+### Start says earlier runs delivered this time range
+The **This would deliver the same events again** warning (in **Review** step by step, or in **Summary** on one page) lists them. Tick **Deliver them anyway** to start anyway, or start after the earlier run's end.
 
 ### A run shows "The engine hasn't checked in recently"
 The server-side engine hasn't advanced the run for several minutes. Check that backend functions are enabled and the app's schedule is listed under App Settings > Schedules. The run picks up where it left off when the engine is back.
@@ -567,7 +577,7 @@ npm run package    # build and pack build/search-splitter-<version>.tgz (bumps t
 |---|---|
 | App Name | Search Splitter |
 | App ID | search-splitter |
-| Version | 1.3.5 |
+| Version | 1.3.6 |
 | Author | David Maislin & Kevin Morris |
 | Support Model | community-built |
 | Support Label | Community Built |

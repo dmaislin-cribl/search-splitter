@@ -1,6 +1,6 @@
 import { Alert, Button, Card, Modal, Pill, Text } from '@capra/core';
 import type { Run, StreamSetup } from '../../shared/types';
-import { configFiles, MARKER_FIELD, PASSTHRU, pipelineOf, routedTargets, routeFilter, shortFiles, touchesOutputs } from '../../shared/streamRouting';
+import { configFiles, lakeDestinationsOf, lakeStagingText, MARKER_FIELD, PASSTHRU, pipelineOf, routedTargets, routeFilter, shortFiles, touchesOutputs } from '../../shared/streamRouting';
 import { CUSTOM_URL_GROUP } from '../../shared/query';
 import { HelpHeading } from './HelpTip';
 
@@ -106,6 +106,11 @@ export default function StreamRoutingCard({ run, busy, onCleanup }: { run: Run; 
                       : `The app ${s.written ? 'disabled' : 'removed'} the Route in the Routing table but, as chosen, did not commit or deploy. In Stream, commit ${shortFiles(configFiles(s.group, { router: !!s.routerId }))} and deploy ${s.group}.`}
                   </Alert>
                 )}
+                {(() => {
+                  const r = routedTargets(run.config).find((t) => t.key === s.key)?.send.routing;
+                  const lake = r ? lakeDestinationsOf(r) : [];
+                  return lake.length > 0 && <Text variant="body-sm-normal" color="subtle">{lakeStagingText(lake)}</Text>;
+                })()}
                 {s.error && <Alert appearance={s.state === 'failed' ? 'danger' : 'warning'} layout="inline">{s.error}</Alert>}
                 {(keptOrFailed || canRemoveDisabled) && (
                   <div className="row-tight">

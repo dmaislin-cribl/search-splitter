@@ -51,7 +51,7 @@ import { describeTarget } from '../../shared/notify';
 import ChunkQueriesDrawer from '../components/ChunkQueriesDrawer';
 import DestinationsPanel from '../components/newrun/DestinationsPanel';
 import { describeDestination, validateDestinations } from '../../shared/deliver';
-import { plannedSetups, planStreamChanges, routedTargets, type StreamChangePlan } from '../../shared/streamRouting';
+import { lakeDestinationsOf, lakeStagingText, plannedSetups, planStreamChanges, routedTargets, type StreamChangePlan } from '../../shared/streamRouting';
 import StreamTargetPanel, { DEFAULT_ROUTING } from '../components/newrun/StreamTargetPanel';
 import { OverlapWarning, SecretFindings } from '../components/newrun/Safeguards';
 import { scanConfig } from '../../shared/secrets';
@@ -396,13 +396,13 @@ export default function NewRunPage() {
       : [];
   errors.push(...engineBlockers);
   const findings = useMemo(() => scanConfig(config), [JSON.stringify(config.extraFields), JSON.stringify(config.tags?.templates), config.send?.url, config.alert?.send?.url]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (findings.length && !ackSecrets) errors.push('Check the possible secrets or personal data below, then tick the box.');
+  if (findings.length && !ackSecrets) errors.push('Check the possible secrets or personal data in that warning, then tick its box.');
   const target = deliveryTarget(config);
   const overlaps = useMemo(
     () => (summaries && earliest !== undefined && latest !== undefined ? findOverlaps(config, summaries, target) : []),
     [summaries, target, earliest, latest, query, delivery], // eslint-disable-line react-hooks/exhaustive-deps
   );
-  if (overlaps.length && !ackOverlap) errors.push('Earlier runs delivered this time range to the same destination. Confirm below to deliver it again.');
+  if (overlaps.length && !ackOverlap) errors.push('Earlier runs delivered this time range to the same destination. To deliver it again, tick "Deliver them anyway" in that warning.');
   const n = earliest !== undefined && latest !== undefined ? countChunks(earliest, latest, chunkSeconds) : 0;
   const parts = n > settings.maxChunks ? splitIntoParts(config, settings.maxChunks) : undefined;
   const plan = useMemo(
@@ -783,7 +783,11 @@ export default function NewRunPage() {
     }
     const changes = planStreamChanges(plannedSetups(runIdPreview, config), (x) => routedTargets(config).find((t) => t.key === x.key)?.send.routing);
     if (changes.length && splitParts) lines.push('Each part adds and cleans up its own Route; a reusable Route is shared by every part.');
-    if (verifyCounts) lines.push(`Afterwards it counts the source for each chunk (${fmtNum(n)} count searches) and compares with what was delivered.`);
+    const deploying = changes.filter((c) => c.deploy !== 'manual');
+    if (deploying.length) lines.push(`Before the first chunk, the app commits its Stream changes and deploys Worker Group ${[...new Set(deploying.map((c) => c.group))].join(', ')}, and it does that again to clean up when the run ends. A commit and deploy can take a few moments; the run page shows a dialog while it happens.`);
+    const toLake = routedTargets(config).flatMap((t) => (t.send.routing ? lakeDestinationsOf(t.send.routing) : []));
+    if (toLake.length) lines.push(lakeStagingText(toLake));
+    if (verifyCounts) lines.push(`Afterwards it counts the source for each chunk (${fmtNum(n)} count searches) and compares with what was delivered. That takes a while; the run page shows a dialog while it checks.`);
     if (lateRecount > 0) lines.push(`${lateRecount} minutes after it finishes, it counts each chunk again (${fmtNum(n)} more count searches) and reports any data that arrived late. Nothing is resent.`);
     if (delivery === 'export') {
       lines.push(exportTee ? 'Each chunk keeps its events in its search job (tee=true), so you can open them in the job viewer or Cribl Search.' : 'Each chunk keeps only export statistics in its search job (tee=false).');
@@ -804,6 +808,27 @@ export default function NewRunPage() {
       onConfirm: () => doStart(),
     });
   }
+
+  // Warnings that need a tick or a choice before Start. The wizard shows them in its Review step,
+  // next to the list of what still blocks Start; otherwise they are in the Summary card.
+  const safeguards = (
+    <>
+      {approval.length > 0 && (
+        <Alert appearance="warning" layout="inline" title="Needs approval to start">
+          <ul className="tight-list">{approval.map((a) => <li key={a}>{a}</li>)}</ul>
+          <Text variant="body-sm-normal">Start asks you to confirm by typing the run name, and the run records who approved it. Change the thresholds in Settings.</Text>
+        </Alert>
+      )}
+      <SecretFindings findings={findings} ack={ackSecrets} setAck={setAckSecrets} />
+      <OverlapWarning overlaps={overlaps} tz={tz} ack={ackOverlap} setAck={setAckOverlap} />
+      {parts && (
+        <Alert appearance="info" layout="inline" title={`Too many chunks for one run: split it into ${parts.length} runs`}
+          action={{ label: `Start ${parts.length} runs`, onClick: () => onStart(true) }}>
+          {`${fmtNum(n)} chunks is over the ${fmtNum(settings.maxChunks)} allowed per run. The app can create ${parts.length} runs of about ${fmtNum(Math.ceil(n / parts.length))} chunks each, with no gaps or overlaps, started as chosen in "How the runs start". Or use a larger chunk size.`}
+        </Alert>
+      )}
+    </>
+  );
 
   const showErr = (cond: boolean) => submitted && cond;
 
@@ -1395,6 +1420,7 @@ export default function NewRunPage() {
                 </div>
               ))}
             </dl>
+            {safeguards}
             {errors.length > 0 && (
               <Alert appearance={submitted ? 'danger' : 'info'} layout="inline" title={submitted ? 'Fix these before starting' : 'Still needed'}>
                 <ul className="tight-list">{errors.map((e) => <li key={e}>{e}</li>)}</ul>
@@ -1555,20 +1581,7 @@ export default function NewRunPage() {
                   )}
                   {config.alert && (<><dt>Alert</dt><dd>{`${config.alert.on === 'always' ? 'When it finishes' : 'If it fails'}, ${config.alert.notify?.length ? `in the app and to ${config.alert.notify.map(describeTarget).join(', ')}` : 'in the app'}`}</dd></>)}
                 </dl>
-                {approval.length > 0 && (
-                  <Alert appearance="warning" layout="inline" title="Needs approval to start">
-                    <ul className="tight-list">{approval.map((a) => <li key={a}>{a}</li>)}</ul>
-                    <Text variant="body-sm-normal">Start asks you to confirm by typing the run name, and the run records who approved it. Change the thresholds in Settings.</Text>
-                  </Alert>
-                )}
-                <SecretFindings findings={findings} ack={ackSecrets} setAck={setAckSecrets} />
-                <OverlapWarning overlaps={overlaps} tz={tz} ack={ackOverlap} setAck={setAckOverlap} />
-                {parts && (
-                  <Alert appearance="info" layout="inline" title={`Too many chunks for one run: split it into ${parts.length} runs`}
-                    action={{ label: `Start ${parts.length} runs`, onClick: () => onStart(true) }}>
-                    {`${fmtNum(n)} chunks is over the ${fmtNum(settings.maxChunks)} allowed per run. The app can create ${parts.length} runs of about ${fmtNum(Math.ceil(n / parts.length))} chunks each, with no gaps or overlaps, started as chosen in "How the runs start". Or use a larger chunk size.`}
-                  </Alert>
-                )}
+                {!(view === 'wizard' && wstep === WIZARD.length - 1) && safeguards}
                 {errors.length > 0 && (
                   <Alert appearance={submitted ? 'danger' : 'info'} layout="inline" title={submitted ? 'Fix these before starting' : 'Still needed'}>
                     <ul className="tight-list">{errors.map((e) => <li key={e}>{e}</li>)}</ul>

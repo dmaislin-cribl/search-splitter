@@ -75,6 +75,7 @@ body { background: token('color.background.application'); }
 /* ---- Shared helpers added in the UI pass ---- */
 .stack-xs { display: flex; flex-direction: column; gap: token('spacing.xs'); }
 .row-tight { display: flex; flex-wrap: wrap; align-items: center; gap: token('spacing.sm'); }
+.row-tight.nowrap { flex-wrap: nowrap; }
 .tight-list { margin: 0; padding-inline-start: token('spacing.lg'); }
 .progress-cell { min-width: 160px; }
 

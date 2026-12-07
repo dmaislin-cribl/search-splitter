@@ -18,6 +18,7 @@ import {
   Toast,
   defineColumns,
   Spinner,
+  IconButton,
 } from '@capra/core';
 import { Copy, Database, Lakehouse, Plus, Search, Stream, Trash, Upload } from '@capra/icons';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
@@ -157,7 +158,7 @@ export default function RunsPage() {
     const ids = selected === 'all' ? new Set(rows.map((r) => r.id)) : new Set([...selected].map(String));
     return all.filter((r) => ids.has(r.id));
   };
-  const isActive = (r: RunSummary) => r.status === 'running' || r.status === 'waiting_to_send';
+  const isActive = (r: Pick<RunSummary, 'status'>) => r.status === 'running' || r.status === 'waiting_to_send';
 
   const start = (id: TemplateId) => navigate('/runs/new', { state: { template: id } });
 
@@ -281,9 +282,14 @@ export default function RunsPage() {
                   onSelectionChange={setSelected}
                   density="compact"
                   renderActionColumn={(r) => (
-                    <div className="row-tight">
+                    <div className="row-tight nowrap">
                       <Button size="sm" variant="tertiary" leadingIcon={Copy} onClick={() => void runAgain(r.id)}>Run again</Button>
                       {r.status === 'running' && <Button size="sm" variant="tertiary" onClick={() => void stop(r.id, r.name)}>Stop</Button>}
+                      {isActive(r) ? (
+                        <IconButton size="sm" variant="tertiary" icon={Trash} aria-label={`Stop ${r.name} before deleting it`} disabled />
+                      ) : (
+                        <IconButton size="sm" variant="tertiary" appearance="danger" icon={Trash} aria-label={`Delete ${r.name}`} onClick={() => setDeleting(all.filter((x) => x.id === r.id))} />
+                      )}
                     </div>
                   )}
                 />
