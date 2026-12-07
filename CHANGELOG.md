@@ -3,6 +3,37 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.7
+
+- **You commit and deploy in Stream; the app never does.** Its policies no longer grant commit or
+  deploy, and the choice "The app commits its files and deploys" is gone. When a run routes to Stream
+  Destinations, the app adds the Route, Output Router, Lake dataset, Lake Destination or Source change
+  it needs, then holds the run. A dialog (**Commit and deploy in Stream to start sending**), the run
+  page and the Runs list (**On hold**) say which files to commit and which Worker Group to deploy. The
+  run checks every 30 seconds and starts sending by itself once the group runs that version. If the
+  Route was already committed by hand, there is nothing to commit and the run starts at once.
+- **Remove everything the run added.** The default cleanup now also removes the Cribl Lake
+  Destinations the run created, unless another Route or Output Router still sends to one (Lake
+  datasets and their events stay). After cleanup, the run page asks you to commit and deploy again
+  (**Commit and deploy in Stream to finish the cleanup**).
+- **Warnings instead of refusals:** if the files to commit already hold someone else's uncommitted
+  edits, or the group has committed changes nobody deployed, New run and the run log say your commit
+  or deploy includes them; the run no longer fails for it.
+- The hold lists only the files that actually changed (an existing Lake Destination no longer adds
+  `outputs.yml`).
+- Billy and the MCP tools: `routeDeploy` and `deployOthers` are ignored.
+- **Validation, chunk by chunk:** one verdict for the run (No dropped data found, Some evidence needs
+  review, Not fully verified) with tiles for chunks verified and events counted, sent and dropped, and
+  a table giving every chunk its own verdict and reason. Checks you didn't turn on show Off and don't
+  hold the verdict back. `get_run` returns the verdict too.
+- **First and last events:** on any chunk, two read-only searches of its window show its earliest and
+  latest events and say whether they fall inside the window (a time-zone or `_time` check).
+- **Refresh counts from Cribl:** reads missing send metrics, export statistics or result counts from
+  the chunks' search jobs again, without rerunning anything.
+- **Cache datasets:** lists the caches the older Search Chunker app left (`SearchChunker_RunCache_…`),
+  shows when each was created and when retention removes it, adds **Run stopped** (ended before
+  sending), and marks a cache that should have been deleted after sending as Orphaned, with the reason.
+
 ## 1.3.6
 
 - **Dialogs while the run waits:** Setting up Stream and Cleaning up Stream (a commit and deploy can take

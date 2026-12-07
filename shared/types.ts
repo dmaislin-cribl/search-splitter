@@ -169,14 +169,13 @@ export interface StreamRouting {
   /** Turn the group's Cribl HTTP Source on at setup if it is off. */
   enableSource?: boolean;
   /** Route mode: use one standing Route per Worker Group and Destination set, shared by every run
-   * that sends there. The first run adds it (commit + deploy); later runs find it and start without
-   * a deploy. It is never removed automatically (`cleanup` does not apply). */
+   * that sends there. The first run adds it (you commit and deploy); later runs find it and start
+   * without another deploy. It is never removed automatically (`cleanup` does not apply). */
   reuse?: boolean;
-  /** Route mode: who commits and deploys. 'auto' (default): the app commits only its files and
-   * deploys. 'manual': the app writes the Route and waits for someone to commit and deploy in Stream. */
+  /** Ignored since 1.3.7: the app never commits or deploys; every routed run waits for the user to
+   * commit and deploy in Stream. Kept so older saved runs, schedules and templates still load. */
   deploy?: 'auto' | 'manual';
-  /** Auto deploy: also make other people's committed-but-undeployed changes in the group live.
-   * Without it the app commits its own files and waits for someone to deploy in Stream. */
+  /** Ignored since 1.3.7 (see `deploy`). */
   deployOthers?: boolean;
   /** Route mode: Cribl Lake Destinations the app creates (id search_splitter_lake_<dataset>) and
    * routes to, each for a Lake dataset it creates first if asked. Their ids are also in `outputs`. */
@@ -211,19 +210,23 @@ export interface StreamSetup {
   pipeline?: string;
   /** Reusable Route: it was already in place, so this run committed and deployed nothing. */
   reused?: boolean;
-  /** Waiting for someone to act in Stream: 'commit' (manual mode: commit and deploy the files) or
-   * 'deploy' (the app committed, but deploying would publish other people's changes). */
+  /** On hold, waiting for someone to act in Stream (the app never commits or deploys): 'commit'
+   * (commit the files and deploy the group) or 'deploy' (committed; the group isn't running it yet). */
   awaiting?: 'commit' | 'deploy';
   /** The version the group ran when the app wrote its changes; a deploy is seen as a change from it. */
   baseVersion?: string;
   /** Other people's committed, undeployed files in the group, found before deploying. */
   othersUndeployed?: string[];
-  /** Cleanup changed the Routing table but left committing and deploying to the user. */
+  /** Cleanup changed Stream; the user commits and deploys to finish it. */
   cleanupUncommitted?: boolean;
+  /** The config files the user needs to commit in Stream, for the hold or the cleanup. */
+  commitFiles?: string[];
   /** Cribl Lake Destinations to create (copied from the routing). Kept after the run. */
   lakeOutputs?: LakeOutputPlan[];
   /** Lake Destinations and datasets this setup created. */
   createdOutputs?: string[];
+  /** Cribl Lake Destinations from createdOutputs that cleanup removed. */
+  removedOutputs?: string[];
   createdDatasets?: string[];
   outputs: string[];
   state: 'pending' | 'ready' | 'failed';
@@ -515,6 +518,8 @@ export interface Run {
   /** IDs of the last commands applied, so a command read twice acts once. */
   appliedCommands?: string[];
   updatedAt: number;
+  /** Refresh counts from Cribl (Validation): when it last ran and what it found. */
+  countsRefresh?: { at: number; updated: number; missing: number };
   /** Who last advanced the run, for the UI's "engine heartbeat". */
   heartbeat?: { by: EngineKind; at: number };
   /** Start only after this run has finished (runs split back to back). */
@@ -576,10 +581,12 @@ export interface RunSummary {
   /** Searches at a time (the throttled limit when Cribl is throttling). */
   concurrency?: number;
   startAt?: number;
+  /** On hold until someone commits and deploys in Stream: the Worker Groups and what each needs. */
+  streamHold?: Array<{ group: string; awaiting: 'commit' | 'deploy' }>;
 }
 
 /** `retryFailed` only resets chunks that already failed, so it is safe while a run is going. */
-export type CommandType = 'stop' | 'retry' | 'retryFailed' | 'send' | 'deleteCache' | 'pause' | 'resume' | 'resize' | 'cleanupStream';
+export type CommandType = 'stop' | 'retry' | 'retryFailed' | 'send' | 'deleteCache' | 'pause' | 'resume' | 'resize' | 'cleanupStream' | 'refreshCounts';
 
 export interface Command {
   id: string;

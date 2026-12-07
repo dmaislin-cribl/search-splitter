@@ -10,7 +10,7 @@ import { useAppState } from '../lib/hooks';
 
 const CLASS_LABEL: Record<EndpointClass, string> = {
   search: 'Search jobs',
-  stream: 'Stream (Routes, Destinations, commit, deploy)',
+  stream: 'Stream (Routes, Destinations, Git status)',
   lake: 'Cribl Lake',
   lakehouse: 'Lakehouse engines and Search datasets',
   kv: "The app's KV store",
@@ -111,7 +111,7 @@ export default function HealthPage() {
             <Card.Content>
               <div className="stack-xs">
                 <Text variant="heading-sm">{health ? fmtNum(health.waiting.length) : '—'}</Text>
-                <Text variant="body-sm-normal" color="subtle">Runs waiting for a commit or deploy in Stream, another run, or Cribl&apos;s throttling.</Text>
+                <Text variant="body-sm-normal" color="subtle">Runs on hold until you commit and deploy in Stream, waiting for another run, or slowed by Cribl&apos;s throttling.</Text>
               </div>
             </Card.Content>
           </Card>

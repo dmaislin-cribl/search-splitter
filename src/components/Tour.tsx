@@ -47,7 +47,7 @@ export const TOUR_STEPS: TourStep[] = [
     to: '/runs/new',
     body: [
       'Direct to Stream sends each chunk to a Worker Group. Lake cache saves everything first and sends once you confirm. Export writes to a Lake or Lakehouse (Search) dataset you keep. Search only leaves the results in Cribl Search.',
-      'For Stream, Route to Destinations adds a Route that sends only this run\'s events, through passthru or a Pipeline you pick, to the Destinations or Cribl Lake datasets you pick. Start lists exactly what changes in each Worker Group. The app commits and deploys only its own files, waits when other changes would deploy too, or leaves the commit and deploy to you.',
+      'For Stream, Route to Destinations adds a Route that sends only this run\'s events, through passthru or a Pipeline you pick, to the Destinations or Cribl Lake datasets you pick. Start lists exactly what changes in each Worker Group. The app never commits or deploys: the run holds until you commit and deploy in Stream, then starts by itself. When it ends, the app takes out what it added, and you commit and deploy once more.',
       'Exports and sends keep their results in Cribl Search history (tee=true) by default. New Lake datasets are type v2 unless you choose v1. For big exports a Recommended approach card explains when Direct to Stream would be faster; nothing changes unless you choose it.',
     ],
   },
@@ -86,7 +86,7 @@ export const TOUR_STEPS: TourStep[] = [
     to: '/explore',
     body: [
       'Datasets lists every Search dataset you can read: see its fields, build a summary, search it, set up Dataset Intelligence, migrate it to Lakehouse, or delete one you made.',
-      'Search jobs lists the searches you started in the app. Cache datasets lists the temporary Lake caches and lets you delete them.',
+      'Search jobs lists the searches you started in the app. Cache datasets lists the temporary Lake caches (also ones the older Search Chunker app left), with when each expires, flags stopped and orphaned ones, and lets you delete them.',
     ],
   },
   {

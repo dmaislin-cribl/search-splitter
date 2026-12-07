@@ -19,10 +19,10 @@ There are three ways to install. All three give you the same app, and upgrading 
 Choose **Import from URL** and paste:
 
 ```
-https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.6/search-splitter-1.3.6.tgz
+https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.7/search-splitter-1.3.7.tgz
 ```
 
-That link installs version 1.3.6. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
+That link installs version 1.3.7. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
 
 ### Option 2: Import from Git
 
@@ -37,10 +37,10 @@ Leave the branch or tag empty. [search-splitter-app](https://github.com/dmaislin
 ### Option 3: Download the release and import from file
 
 1. Open the [latest release](https://github.com/dmaislin-cribl/search-splitter/releases/latest).
-2. Under **Assets**, download `search-splitter-1.3.6.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
+2. Under **Assets**, download `search-splitter-1.3.7.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
 3. In Cribl, choose **Import from file** and select the downloaded `.tgz`.
 
-To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.6.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
+To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.7.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
 
 ### After installing
 
@@ -104,14 +104,14 @@ Search Splitter is a Cribl app for pulling back more data than a single search m
   * Staggered and cascading starts. New run recommends how to start, from the searches already running and your Usage Group's concurrent-search limit. A single run can start now, in N minutes, or after another run finishes. Schedules can spread each start by a stable 0 to N minutes, so schedules due at the same time don't launch together.
   * Verify counts against the source (option). After the chunks finish, the app counts what the query matches in each chunk's window and compares it with what the chunk delivered: exact per chunk for Lake caches and tagged exports, the send metrics for Direct to Stream. Mismatches show on the Validation tab and in the chunk table, and stop a Lake cache's automatic delivery.
   * Approval for big runs. Runs over the thresholds in Settings (1 TB read or 24 hours of searching by default) must be approved by typing the run name; the run records who approved it.
-  * Stream routing. Direct to Stream (and each Stream destination of a Lake cache run) checks the Worker Group's Cribl HTTP Source (`in_cribl_http`, port 10200), where `send` delivers: it must exist, be on and send to Routes, and the run can turn it on if you ask. Then choose **Route to Destinations** and pick one or more of the group's Destinations: when the run starts, before anything sends, it adds one passthru Route at the top of the Routing table that matches only its own events (they carry `sc_route`), to that Destination or, for several, through one Output Router. It commits only the Routes file (plus the Destinations file for the router), deploys the group and waits for it. When the run finishes, fails or is stopped, the server-side engine removes the Route and router (or disables or keeps them, as you chose), commits and deploys again. Setup and cleanup never commit someone else's pending changes; they stop instead, and the run page's **Stream routing** card offers **Clean up now**. **I'll set up Stream myself** changes nothing in Stream and shows the filter to copy into your own Route. QuickConnect isn't used, because it redirects a whole Source. Choose a reusable Route for repeated or scheduled runs: the first run adds it, later runs to the same Destinations reuse it without a Stream deploy, and it stays until you remove it in Stream. It checks the group before Start for uncommitted and undeployed changes, never deploys other people's work without your say-so, and offers **I'll commit and deploy in Stream** for change-controlled groups. It can also route into a Cribl Lake dataset (new or existing) through a Lake Destination it creates, or to an existing Lakehouse Destination.
+  * Stream routing. Direct to Stream (and each Stream destination of a Lake cache run) checks the Worker Group's Cribl HTTP Source (`in_cribl_http`, port 10200), where `send` delivers: it must exist, be on and send to Routes, and the run can turn it on if you ask. Then choose **Route to Destinations** and pick one or more of the group's Destinations: when the run starts, before anything sends, it adds one passthru Route at the top of the Routing table that matches only its own events (they carry `sc_route`), to that Destination or, for several, through one Output Router. The app never commits or deploys: the run is then **on hold**, and a dialog and the run page say which files to commit and which group to deploy in Stream. The run starts sending by itself once the group runs that version. When the run finishes, fails or is stopped, the server-side engine removes everything the run added (the Route, the router and the Lake Destinations it created), or disables or keeps the Route, as you chose; you commit and deploy once more to finish. The run page's **Stream routing** card offers **Clean up now** when a cleanup failed or a Route was kept. **I'll set up Stream myself** changes nothing in Stream and shows the filter to copy into your own Route. QuickConnect isn't used, because it redirects a whole Source. Choose a reusable Route for repeated or scheduled runs: the first run adds it, later runs to the same Destinations reuse it with nothing to commit, and it stays until you remove it in Stream. Before Start it checks the group for uncommitted and undeployed changes and tells you what your commit and deploy would bring along. It can also route into a Cribl Lake dataset (new or existing) through a Lake Destination it creates, or to an existing Lakehouse Destination.
   * Safe Routing table changes. Only one run at a time changes a Worker Group's Routing table (a lease in the app's KV store), and every write is read back. If someone else saved Routes at the same moment, the app applies its Route again on top of their table, up to three times, and otherwise waits and tries later. Every Stream write is checked against the app's own ids (`search_splitter_*`) before it is sent.
-  * Preview of Stream changes. Start's confirmation (and Billy's plan) lists, per Worker Group, exactly what the run changes: the Route and its filter and Pipeline, an Output Router, Lake datasets and Destinations it creates, the Source it turns on, the files it commits, whether it deploys or waits, and what happens to the Route afterwards.
+  * Preview of Stream changes. Start's confirmation (and Billy's plan) lists, per Worker Group, exactly what the run changes: the Route and its filter and Pipeline, an Output Router, Lake datasets and Destinations it creates, the Source it turns on, the files you will commit and the group you will deploy, and what happens afterwards.
   * Pipeline choice. A routed run sends its events through passthru (unchanged) by default, or through any Pipeline the Worker Group has.
   * Late data. **Recount late data after N minutes** counts every chunk again that long after the run ends and shows the windows that gained events, with **New run for these windows**. It only reports; the new run delivers every event in those windows again. When the range ends at or near now, New run warns and offers to end it 5 minutes earlier.
   * Templates. **Save as template** in New run or on a run's page keeps every setting under a name. Start a run from it on the **Templates** page or in New run; the range defaults to the same length of time, ending now. Export and import templates as JSON to move them between organizations. Billy can list them and start from one.
   * Logs page. This app's lines only, from Cribl's internal logs plus each run's own log: every search a run started and how it ended (failed, canceled, events found, time), when Cribl sent each alert notification, the app's server-side engine, and its warnings and errors. Filter by time, run, area, and warnings and errors only. A run's … menu opens its logs.
-  * Health page. Shows when the server-side engine last did work, its Cribl API calls, errors and throttles by area (Search, Stream, Lake, KV and others), its recent errors, and every run that is waiting and why (a commit or deploy, another run changing the same Worker Group, throttling, or a run saved by a newer version of the app).
+  * Health page. Shows when the server-side engine last did work, its Cribl API calls, errors and throttles by area (Search, Stream, Lake, KV and others), its recent errors, and every run that is waiting and why (on hold for your commit and deploy, another run changing the same Worker Group, throttling, or a run saved by a newer version of the app).
   * Duplicate guard. Before a Direct to Stream, Lake cache or export run delivers a time range an earlier run already delivered to the same destination, Start asks you to confirm.
   * Secret and personal data checks on extra fields, tags and send URLs, before they are copied into every event.
   * Alerts. Alert if a run fails, or whenever it finishes: a banner on the Runs page, and optionally a notification to any Cribl notification target (System Messages, the Cribl notification bell; Webhook, Slack, PagerDuty, Amazon SNS, Email), the same targets Cribl Search alerts use. Under **Test before the run**, **Send test email** sends one email through an Email target right away and shows Cribl's delivery error if it fails. **Send test message** puts one test message in System Messages now. **Send test alert** sends a test through the same path as a run's alert (alert event, saved search, notification) to every picked target, within about 10 minutes. Notifications have **Include search results** on, so the alert rows arrive in the message (and as a table in email). **New target…** creates a Slack, Webhook, PagerDuty, Amazon SNS or Email target from the app, after you review it. The app writes one alert event to the Lake dataset `search_splitter_alerts`, and a scheduled saved search per target (`search_splitter_alert_<target>`, created on first use) sends the notification within about 10 minutes.
@@ -138,9 +138,9 @@ Search Splitter is a Cribl app for pulling back more data than a single search m
   * Delete datasets. Lakehouse datasets and Cribl Lake datasets you created can be deleted from **Datasets**, after you type the dataset name. `main`, the engine metrics datasets, built-in Lake datasets, federated datasets and datasets a run is writing to can't be deleted.
   * Delete runs. Use the trashcan on a run's row, or select runs on the Runs page and choose **Delete runs** (the run page's **⋯** menu has **Delete run** too), optionally also deleting their search jobs from Cribl Search history. Running runs can't be deleted.
   * Pause, Resume, Stop, Retry unfinished, and Deliver (Send to Stream on older Lake cache runs) from any browser, at any time.
-  * Validation tab: coverage, completion, row-limit and dropped-event checks.
+  * Validation tab: one verdict for the run (**No dropped data found**, **Some evidence needs review** or **Not fully verified**) with chunks verified and events counted, sent and dropped; the run-wide checks (coverage, completion, row limit, dropped events, and the source and late-data recounts when on); a **Chunk by chunk** table with each chunk's verdict and reason; **First and last events** for any chunk (two read-only searches of its window that check its events fall inside it); and **Refresh counts from Cribl**, which reads missing figures from the chunks' search jobs again.
   * Activity log for every run.
-  * A Cache datasets page that shows the status of every cache dataset, finds orphans, and deletes them.
+  * A Cache datasets page that lists every cache dataset, including ones the older Search Chunker app left (`SearchChunker_RunCache_…`), with when it was created and when Lake retention removes it. Its status is In use, Waiting to send, Run stopped (the run ended before sending), Kept, Orphaned (no run owns it, or it should have been deleted after sending and wasn't, with the reason) or Deleting. Delete one or all orphans from there.
   * Built-in help: a Welcome page with an architecture diagram on first start, a Help page, a one-minute tour, and fast ? tips on every major area.
 * Intended users: Analysts and platform owners moving data out of Cribl Search, and anyone running a backfill.
 * Works with: Cribl Search, and Cribl Stream through `send`. The Lake cache needs Cribl Lake on Cribl.Cloud. Background execution needs Cribl 4.20 or later with App backend functions enabled.
@@ -267,23 +267,23 @@ Open **Datasets** and choose a dataset.
 
 1. **Source check.** New run checks that `in_cribl_http` exists, is on and sends to Routes. If it's off, you can have the run turn it on.
 2. **Destinations.** Pick one or more of the group's Destinations, up to 10. With one, the Route points straight at it. With several, the Route points at one Output Router that copies every event to each of them. The Route sits at the top of the Routing table and matches only the run's events, which carry `sc_route`. Every other Route is left as it was.
-3. **Cribl Lake datasets.** Under **Cribl Lake datasets**, pick a Lake dataset or name a new one (with retention). The run creates the dataset if it's new, adds a Cribl Lake Destination `search_splitter_lake_<dataset>` and routes to it. That Destination stays after the run. For a Lakehouse dataset, pick the group's existing Cribl Lakehouse Destination (type `cribl_search_engine`); the app doesn't create those.
+3. **Cribl Lake datasets.** Under **Cribl Lake datasets**, pick a Lake dataset or name a new one (with retention). The run creates the dataset if it's new, adds a Cribl Lake Destination `search_splitter_lake_<dataset>` and routes to it. Cleanup removes a Destination the run created (the dataset stays); one that was already there is reused and left alone. For a Lakehouse dataset, pick the group's existing Cribl Lakehouse Destination (type `cribl_search_engine`); the app doesn't create those.
 4. **Pipeline.** The Route uses passthru, so events arrive as Search sent them. Pick another of the group's Pipelines to change them on the way; check the result with **Test**. A reusable Route is one per Destination set and Pipeline.
 5. **Which Route.**
    * **A Route just for this run** adds it at the start and cleans it up at the end: remove, disable or keep.
-   * **A reusable Route** is one per Worker Group and Destination set. The first run adds it, later runs reuse it with no deploy, and it is never removed by the app.
-6. **Commit and deploy.** New run first checks the group, read-only, for uncommitted edits and for committed changes that aren't deployed yet.
-   * **The app commits its files and deploys** (default). It commits only `pipelines/route.yml`, plus `outputs.yml` and `inputs.yml` when it changes them. It stops if those files hold someone else's uncommitted edits. If the group has other people's committed, undeployed changes, it commits and then waits for someone to deploy in Stream, unless you tick **Deploy them too**.
-   * **I'll commit and deploy in Stream.** The app adds the Route and commits and deploys nothing. The run page says what to commit, and the run starts once the group runs the new version. Cleanup works the same way.
+   * **A reusable Route** is one per Worker Group and Destination set. The first run adds it, later runs reuse it with nothing to commit, and it is never removed by the app.
+6. **You commit and deploy.** The app never commits or deploys in Stream, and its policies don't grant it. New run first checks the group, read-only, and warns when the files you will commit already hold someone else's uncommitted edits, or when the group has committed changes nobody deployed yet (your deploy makes them live too).
+   * **Start:** the app adds the Route (and any Output Router, Lake dataset, Lake Destination or Source change), then the run is **on hold**. The dialog **Commit and deploy in Stream to start sending** and the run page list the files to commit (only the ones that changed: `pipelines/route.yml`, plus `outputs.yml` or `inputs.yml` when needed) and the group to deploy. The run checks every 30 seconds and starts sending by itself once the group runs that version. **Stop** ends the wait. If the Route was already committed (by hand, say), there is nothing to commit and the run starts at once.
+   * **After the run:** with **Remove everything the run added** (the default), the app removes the Route, the Output Router and the Cribl Lake Destinations it created, unless another Route or Output Router still sends to one. Lake datasets and their events stay, and so does the Cribl HTTP Source if the run turned it on. Or choose to only disable the Route, or keep everything. Stream keeps running the old version until you commit and deploy again: the dialog **Commit and deploy in Stream to finish the cleanup** (for an hour after the run ends) and the run page's alert list what.
 7. **Manual.** **I'll set up Stream myself** changes nothing in Stream and shows a copy-ready filter for your own Route.
 
 Before Start, the confirmation lists exactly what the run changes in each Worker Group. Only one run changes a group's Routing table at a time; another run shows "Waiting for another Search Splitter run to finish changing …" until it is done. Each write is read back, and if someone saved Routes at the same moment, the app applies its Route again on top of their table.
 
-While the app commits and deploys (setup before the first chunk, and cleanup after the run), the run page shows a **Setting up Stream** or **Cleaning up Stream** dialog: a commit and deploy can take a few moments. Close it any time; the run keeps going. Count checks show a **Checking the counts** dialog the same way (also **Recounting late data** and **Checking the Lake cache**).
+The run page shows a dialog when you need to act in Stream (**Commit and deploy in Stream to start sending**, and **… to finish the cleanup**), and the Runs list marks the run **On hold**. Close the dialog any time; the run keeps waiting. Count checks show a **Checking the counts** dialog the same way (also **Recounting late data** and **Checking the Lake cache**).
 
 **Lake data arrives about 5 minutes later.** A Cribl Lake Destination stages events in files on the Worker Nodes and writes each file to Lake when it closes, after 300 seconds by default (**Max file open time** on the Destination). So events sent through Stream to a Lake Destination (one the app creates, or an existing `cribl_lake` one you pick) can take about 5 minutes to appear in the Lake dataset, and a little longer to be searchable. New run, the Start confirmation, the dialog and the run's Stream routing card say so. The run's own counts use what `send` reported, so they don't wait for it.
 
-The run page's **Stream routing** card shows the Route, Output Router, commits, what the run is waiting for, and its cleanup, with **Clean up now** when a cleanup failed or a Route was kept. QuickConnect is never used, because on `in_cribl_http` it would catch every sender's events.
+The run page's **Stream routing** card shows the Route, Output Router, Lake Destinations, what you need to commit and deploy, and its cleanup, with **Clean up now** when a cleanup failed or a Route was kept. QuickConnect is never used, because on `in_cribl_http` it would catch every sender's events.
 
 ### Staging results in Cribl Lake
 
@@ -299,6 +299,18 @@ Delivery is never retried automatically, because a failed batch may have deliver
 
 Why batches rather than one search per destination: `export` always runs on the Search coordinator, so a single search over the whole cache would push every event through one process. Bounded batches keep each search a known size and give each destination its own failure and retry unit.
 
+### Validating a run
+
+The run page's **Validation** tab reconciles a run chunk by chunk.
+
+* **The verdict.** **No dropped data found** when every window is covered, every chunk completed, no row limit was reached and the counts agree; **Some evidence needs review** when a check or a chunk failed; **Not fully verified** when some evidence isn't there yet (an unfinished run, or counts Cribl didn't report). Tiles show chunks verified and events counted, sent and dropped.
+* **Checks for the whole run.** Coverage (no gaps or overlaps), completion, the row limit, dropped events, and, when turned on, the source counts and the late-data recount. Checks you didn't turn on show **Off** and don't hold the verdict back.
+* **Chunk by chunk.** Each chunk's verdict (Verified, Needs review or Not verified) with its reason, its counts and its search job.
+* **First and last events.** On any chunk, two read-only searches over its window (the run's query without its send or export, sorted by `_time`, 5 events each way). The app says whether the events fall inside the window, start included and end excluded. Events outside it usually mean a time-zone or `_time` problem. Nothing is sent or written.
+* **Refresh counts from Cribl.** Shown when completed chunks have no recorded figures (runs from older builds, or metrics Cribl hadn't published yet). It reads them from each chunk's search job again without rerunning anything, and says how many it updated and how many Cribl no longer has.
+
+These figures come from Cribl Search. They show nothing was lost between the query and the send or export, not what the destination received; compare with Stream's own Source and Destination metrics for that.
+
 ## Permissions
 
 Strict mode is off. The package sets `cribl.appAuthMode` to `legacy` (shown as Open on the app's Permissions tab), and the build fails if it is anything else. In the app UI, calls use the signed-in user's own permissions plus the grants in `config/policies.yml`.
@@ -309,7 +321,7 @@ Routing to Stream Destinations adds grants on each Worker Group:
 
 * **Read:** its Sources, Destinations, Pipelines, Routing table, Git status, changed files since the deployed version, and the deployed version.
 * **Change** only the app's own objects (`search_splitter_*`): the run's Route, its Output Router and Cribl Lake Destinations. It changes the Cribl HTTP Source only when you ask the run to turn it on. Cribl policies can't limit a path to an id prefix, so the Destinations grant covers every Destination in the group; the app's code refuses any id that isn't its own, and its tests fail if it ever tries.
-* **Commit** only those files, through the Leader, and **deploy** the group. It skips the deploy when other people's undeployed changes would go live too, unless you allow it, and skips both commit and deploy in **I'll commit and deploy in Stream** mode.
+* **No commit, no deploy.** The app has no grant for either; you commit and deploy in Stream.
 
 If an admin turns Strict mode on, the browser engine is limited to `policies.yml` too. The next upgrade sets it back to Open, because the package's value applies on upgrade.
 
@@ -339,9 +351,7 @@ If an admin turns Strict mode on, the browser engine is limited to `policies.yml
 | GET, POST, PATCH, DELETE | `/m/:group/system/outputs`, `…/outputs/:id` | List Destinations; add the run's Output Router and Cribl Lake Destinations (`search_splitter_*`); delete only the app's Output Router |
 | GET | `/m/:group/pipelines`, `…/pipelines/:id` | List the group's Pipelines for the Route's Pipeline picker; check that the chosen Pipeline (`passthru` by default) exists |
 | GET, PATCH | `/m/:group/routes/default` | Add the run's Route at the top of the Routing table; later remove or disable only that Route |
-| GET | `/m/:group/version/status`, `/m/:group/version`, `…/version/files`, `/version` | Pre-flight: uncommitted files, and committed changes not yet deployed (the group's git log, the files of each newer commit, and the Leader log only to date a deployed commit made for another group) |
-| POST | `/version/commit` (and `/m/:group/version/commit` on older Leaders) | Commit only the app's files, with the group named |
-| POST, PATCH | `/products/stream/groups/:group/deploy` (and `/master/groups/:group/deploy`) | Deploy that commit to the group |
+| GET | `/m/:group/version/status`, `/m/:group/version`, `…/version/files`, `/version` | Pre-flight and the hold: uncommitted files, committed changes not yet deployed, and whether the group runs the new version (the group's git log, the files of each newer commit, and the Leader log only to date a deployed commit made for another group) |
 | GET | `/products/stream/groups/:group/configVersion` | Wait until the group runs the new version |
 | GET, POST | `/products/lake/lakes/:lakeId/datasets` | List Lake datasets; create one per Lake cache run, export and destination datasets you ask for, and the `search_splitter_alerts` dataset on the first alert to a target |
 | GET, PATCH, DELETE | `/products/lake/lakes/:lakeId/datasets/:id` | Write to and delete a run's cache dataset |
@@ -353,7 +363,7 @@ If an admin turns Strict mode on, the browser engine is limited to `policies.yml
 | GET | `/m/default_search/search/srr/sendToCustomWorkerGroup`, `…/sendToUrl` | Let the server-side engine `send` to a named Worker Group or a custom URL |
 | GET, POST, DELETE | `/ai/settings/dataset-intelligence/:datasetId` | Read, generate and remove a dataset's Dataset Intelligence file |
 
-Path grants cannot be limited to a name prefix, so DELETE is granted on Lake and Search datasets. The app deletes cache datasets (`SearchChunker2_Cache_…`) when you confirm, and any other dataset only when you choose **Delete dataset** and type its name. It never deletes a dataset on its own.
+Path grants cannot be limited to a name prefix, so DELETE is granted on Lake and Search datasets. The app deletes cache datasets (`SearchChunker2_Cache_…`, and the older app's `SearchChunker_RunCache_…`) when you confirm, and any other dataset only when you choose **Delete dataset** and type its name. It never deletes a dataset on its own.
 
 ### Backend endpoint and schedule
 
@@ -400,9 +410,9 @@ None. The app makes no calls outside Cribl.
 * Continue from the last good chunk searches again every chunk after the first gap, so events from chunks that had completed after it can arrive twice. A Lake cache run that didn't complete is searched again in full, because its cache is delivered only at the end.
 * The bytes-to-Stream estimate is the data read plus about 64 bytes of overhead per event and the extra fields, per Stream copy. Compression and Pipelines change what is actually sent.
 * Templates are shared by everyone who uses the app in the organization. Exported templates include extra fields and URLs as saved.
-* Cribl keeps the Routing table in `pipelines/route.yml`. Builds before this one committed `routes.yml`, a path Cribl doesn't use, so their Route changes stayed uncommitted (and once that path was gone, the commit failed with `pathspec … did not match any files`). If a run of an earlier build left a Route uncommitted, commit `pipelines/route.yml` in Stream, or let the next run commit it.
-* Stream commits are per file, not per change. If `pipelines/route.yml` or `outputs.yml` already holds someone else's uncommitted edits, the app can't commit without them, so auto mode stops; use **I'll commit and deploy in Stream**.
-* A deploy publishes the whole group at a commit. The app checks for other people's committed, undeployed changes before deploying and waits for you if it finds any. Committed, undeployed changes are the group's commits newer than the version it runs (its git log), with each commit's files; this was checked against a live org. The check reads the newest 100 commits of the group and opens at most 25 undeployed ones.
+* Cribl keeps the Routing table in `pipelines/route.yml`. If a run of a build before 1.3.5 left a Route uncommitted, commit `pipelines/route.yml` in Stream.
+* Stream commits are per file, not per change. If `pipelines/route.yml` or `outputs.yml` already holds someone else's uncommitted edits, your commit of the run's changes includes them; the app warns you before Start and in the run log.
+* A deploy publishes the whole group at a commit. New run and the hold message say when the group has other people's committed, undeployed changes that your deploy would make live too. Committed, undeployed changes are the group's commits newer than the version it runs (its git log), with each commit's files; this was checked against a live org. The check reads the newest 100 commits of the group and opens at most 25 undeployed ones.
 * The app doesn't create Cribl Lakehouse (`cribl_search_engine`) Destinations: they point at ingest URLs with tokens. Pick an existing one.
 * Cribl Lake Destinations the app creates (`search_splitter_lake_<dataset>`) and reusable Routes stay in Stream until you remove them.
 * The secret and personal data check is pattern based. It can miss things and can flag harmless values.
@@ -451,15 +461,15 @@ Cribl's own pages refuse to be shown inside another page (`X-Frame-Options: DENY
 ### A Lake dataset can't be deleted in Cribl Search
 Cribl Search's Datasets page never deletes Lake datasets and labels them "system", because they belong to Cribl Lake. Delete them in Cribl Lake, or with Delete dataset in this app, which calls the Lake API. Type the dataset name or `DELETE` to confirm. Cribl refuses while a Stream destination still writes to the dataset.
 
-### A routed run waits before its first chunk
+### A routed run is on hold before its first chunk
 
-The run sets up its Stream Route before any chunk sends. The **Stream routing** card on the run page shows why it is waiting:
+The app adds the run's Stream Route before any chunk sends, but never commits or deploys it. The **Stream routing** card on the run page (and the Runs list) shows why it is waiting:
 
-* **Waiting for you to commit and deploy.** You chose **I'll commit and deploy in Stream**. Commit the listed files and deploy the group in Stream.
-* **Waiting for a deploy.** The app committed its Route but found other people's committed, undeployed changes in the group, which a deploy would make live too. Deploy the group in Stream when that's OK.
+* **On hold: commit and deploy.** Commit the listed files in Stream and deploy the group.
+* **On hold: deploy.** The files are committed, but the group doesn't run that version yet. Deploy it in Stream.
 * **Trying again.** Stream answered with a temporary error, and the card shows it.
 
-The run checks every 30 seconds and starts by itself. **Stop** ends the wait. A setup that failed, such as an uncommitted `pipelines/route.yml` or a missing Destination, fails the run with the reason; fix it, then choose **Retry**.
+The run checks every 30 seconds and starts by itself. **Stop** ends the wait. A setup that failed, such as a missing Destination or Pipeline, fails the run with the reason; fix it, then choose **Retry**.
 
 ### Chunks stay Throttled
 Cribl Search is limiting new searches. Lower **Chunks at a time**, to at most your Usage Group's concurrent-search limit (New run warns above it).
@@ -475,6 +485,9 @@ Open **Logs** with **Warnings and errors only** off: a line "Cribl sent the aler
 * For `system_email` (Cribl.Cloud), mail comes from `do-not-reply@…criblcloud.email`. Check spam and ask your mail admin to allow that domain. It needs an Enterprise plan, and Cribl can turn it off for a workspace; that shows in Cribl's Notifications Service logs.
 * Every alert also goes to System Messages (the bell in Cribl), and you can pick System Messages as its own target.
 * The link in alerts from older builds opened "Pack … not found". Alerts now point to the app's Runs and Logs pages, and the app updates its existing alert notifications by itself on the next alert.
+
+### A cache dataset shows Orphaned or Run stopped
+**Orphaned** means no run in this app owns the dataset (the run was deleted, or the older Search Chunker app made it), or the run sent its data but couldn't delete the cache it was set to delete; the Detail column gives the reason. **Run stopped** means the run was stopped or failed before sending. Retry the run to finish and send it, or delete the dataset. Nothing deletes an orphan before its retention ends, shown under **Retention ends**.
 
 ### Something seems stuck
 Open **Health**. It shows when the server-side engine last did work, its recent errors by area, and each run that is waiting and why. If the engine hasn't worked for several minutes while runs are active, check that backend functions are enabled and the app's schedule is listed under App Settings > Schedules.
@@ -551,7 +564,7 @@ npm run package    # build and pack build/search-splitter-<version>.tgz (bumps t
 * `npm test` runs every suite in `tests/`. A guard in `tests/fakeCribl.ts` fails any test in which the app would change a Stream object it didn't create. Property tests (fast-check) check that chunk planning, splits and re-plans cover the range exactly. The engine tests drive real runs against `tests/fakeCribl.ts`, and `tests/fixtures` holds responses captured from a real Cribl workspace so the app is checked against Cribl's actual behaviour, not only the fake.
 * `npm run test:live` drives the real engine against a Cribl.Cloud workspace: a Search only run of four 1-hour chunks, then checks event counts, that the jobs are in Search history, the job viewer's results pages, `$vt_results`, and a read-only rerun, and deletes the jobs it created. It only reads data. Set `CRIBL_CLIENT_ID`, `CRIBL_CLIENT_SECRET`, `CRIBL_ORG`, and optionally `CRIBL_WORKSPACE` (default `main`) and `LIVE_DATASET` (default `cribl_search_sample`).
 * The same command also reads Stream on Worker Group `LIVE_GROUP` (default `default`): the commit and deploy pre-flight, its Pipelines and the Usage Group limits, so the parsers are checked on real responses. It changes nothing.
-* `LIVE_STREAM=1 npm run test:live` **writes to Stream**: a Direct run on `LIVE_GROUP` that adds one Route `search_splitter_<run>_send` to Destination `devnull`, commits only pipelines/route.yml, deploys the group, sends a few hundred sample events, removes the Route, commits and deploys again, then checks the Routing table is exactly as before. Add `LIVE_STREAM_LAKE=1` to also route into Lake dataset `search_splitter_livetest` (1 day retention) through Destination `search_splitter_lake_search_splitter_livetest`; both are kept unless `LIVE_CLEANUP_LAKE=1`. Use a group where a deploy is OK.
+* `LIVE_STREAM=1 npm run test:live` **writes to Stream**: a Direct run on `LIVE_GROUP` that adds one Route `search_splitter_<run>_send` to Destination `devnull` and holds. The test then plays the user: it commits pipelines/route.yml and deploys the group (as a person would in Stream), checks the run starts and sends a few hundred sample events, lets the app remove the Route, commits and deploys again, then checks the Routing table is exactly as before. Add `LIVE_STREAM_LAKE=1` to also route into Lake dataset `search_splitter_livetest` (1 day retention) through Destination `search_splitter_lake_search_splitter_livetest`; the dataset is kept unless `LIVE_CLEANUP_LAKE=1`, and the Destination is removed if the run created it. Use a group where a deploy is OK.
 * Before a release, also open the built app (`npm run build`, then `npx vite preview`) and check the pages you changed in both light and dark mode.
 
 ### Conventions
@@ -577,7 +590,7 @@ npm run package    # build and pack build/search-splitter-<version>.tgz (bumps t
 |---|---|
 | App Name | Search Splitter |
 | App ID | search-splitter |
-| Version | 1.3.6 |
+| Version | 1.3.7 |
 | Author | David Maislin & Kevin Morris |
 | Support Model | community-built |
 | Support Label | Community Built |

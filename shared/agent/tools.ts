@@ -26,7 +26,7 @@ import { chunkQueries, runReport } from '../report.js';
 import { findOverlaps, newRunId, splitIntoParts, validateConfig } from '../runs.js';
 import { describeSchedule, newScheduleId, validateSchedule, windowFor, type RepeatUnit, type Schedule } from '../schedules.js';
 import { scanConfig } from '../secrets.js';
-import { validateRun } from '../validate.js';
+import { chunkVerdicts, refreshableChunks, runVerdict, validateRun } from '../validate.js';
 import { approachAdvice, type Advice } from '../advice.js';
 import { activeLoad, DEFAULT_STAGGER_MINUTES, MAX_STAGGER_MINUTES, searchCapacity, startAdvice, type RunStart, type StartAdvice, type StartMode } from '../stagger.js';
 import { failureGroups, runStats } from '../stats.js';
@@ -158,13 +158,11 @@ const SPEC_SCHEMA: Json = {
     tee: { type: 'boolean', description: 'Keep results in Search history too (direct, lake, exports). Default true.' },
     sendGroup: { type: 'string', description: 'direct/lake: Worker Group id (list_worker_groups).' },
     sendUrl: { type: 'string', description: 'direct/lake: URL of a Cribl HTTP Source instead, e.g. https://10.0.0.5:10200. Not Splunk HEC. Needs the Search Admin role.' },
-    routeTo: { type: 'array', items: { type: 'string' }, maxItems: 10, description: 'Route the events to these Stream Destinations (ids from list_stream_destinations): the run adds ONE passthru Route at the top of the group\'s Routing table that matches only its events (sc_route), to the Destination or, with several, through one Output Router. It commits only the Routes (and Destinations) file and deploys the group, and removes the Route when the run ends. Leave out to let Stream\'s own Routes decide.' },
+    routeTo: { type: 'array', items: { type: 'string' }, maxItems: 10, description: 'Route the events to these Stream Destinations (ids from list_stream_destinations): the run adds ONE passthru Route at the top of the group\'s Routing table that matches only its events (sc_route), to the Destination or, with several, through one Output Router. The app never commits or deploys: the run holds until the user commits and deploys the group in Stream, then starts by itself. When the run ends the app takes out what it added, and the user commits and deploys again to finish. Leave out to let Stream\'s own Routes decide.' },
     routeCleanup: { type: 'string', enum: ['remove', 'disable', 'keep'], description: 'routeTo: what happens to the Route when the run ends. Default remove.' },
     enableSource: { type: 'boolean', description: 'routeTo: turn the group\'s Cribl HTTP Source in_cribl_http on if it is off (only with the user\'s agreement).' },
-    routeReuse: { type: 'boolean', description: 'routeTo: use one reusable Route per Worker Group and Destination set, kept between runs, so later runs start without a Stream deploy. routeCleanup does not apply.' },
+    routeReuse: { type: 'boolean', description: 'routeTo: use one reusable Route per Worker Group and Destination set, kept between runs, so later runs start without another commit and deploy. routeCleanup does not apply.' },
     routeToLake: { type: 'array', maxItems: 5, items: { type: 'object', required: ['dataset'], properties: { dataset: { type: 'string' }, createDataset: { type: 'boolean' }, retentionDays: { type: 'number' }, lakeVersion: { type: 'string', enum: ['v1', 'v2'] } } }, description: 'Route the events into Cribl Lake datasets through Stream: the run creates a Cribl Lake Destination search_splitter_lake_<dataset> for each (and the dataset first if createDataset), and routes to it alongside any routeTo. Lakehouse: route to an existing cribl_search_engine Destination with routeTo.' },
-    routeDeploy: { type: 'string', enum: ['auto', 'manual'], description: 'routeTo: auto (default) = the app commits only its files and deploys; manual = the app adds the Route and the run waits until the user commits and deploys in Stream (for change-controlled groups).' },
-    deployOthers: { type: 'boolean', description: 'routeTo + auto: also deploy when the group has other people\'s committed, undeployed changes (they go live too). Default false: the app commits and waits for a deploy in Stream. Only with the user\'s agreement.' },
     routePipeline: { type: 'string', description: 'routeTo: Pipeline id in the Worker Group (pipelines from list_stream_destinations) the Route sends through. Default passthru (events unchanged). Part of a reusable Route\'s identity.' },
     manualRouting: { type: 'boolean', description: 'The user sets up Stream; the events still carry sc_route so a Route can match them.' },
     destinations: {
@@ -178,13 +176,11 @@ const SPEC_SCHEMA: Json = {
           kind: { type: 'string', enum: ['stream', 'lake', 'search'] },
           group: { type: 'string', description: 'stream: Worker Group id.' },
           url: { type: 'string', description: 'stream: URL of a Cribl HTTP Source instead.' },
-          routeTo: { type: 'array', items: { type: 'string' }, maxItems: 10, description: 'Route the events to these Stream Destinations (ids from list_stream_destinations): the run adds ONE passthru Route at the top of the group\'s Routing table that matches only its events (sc_route), to the Destination or, with several, through one Output Router. It commits only the Routes (and Destinations) file and deploys the group, and removes the Route when the run ends. Leave out to let Stream\'s own Routes decide.' },
+          routeTo: { type: 'array', items: { type: 'string' }, maxItems: 10, description: 'Route the events to these Stream Destinations (ids from list_stream_destinations): the run adds ONE passthru Route at the top of the group\'s Routing table that matches only its events (sc_route), to the Destination or, with several, through one Output Router. The app never commits or deploys: the run holds until the user commits and deploys the group in Stream, then starts by itself. When the run ends the app takes out what it added, and the user commits and deploys again to finish. Leave out to let Stream\'s own Routes decide.' },
           routeCleanup: { type: 'string', enum: ['remove', 'disable', 'keep'], description: 'routeTo: what happens to the Route when the run ends. Default remove.' },
           enableSource: { type: 'boolean', description: 'routeTo: turn the group\'s Cribl HTTP Source in_cribl_http on if it is off (only with the user\'s agreement).' },
-          routeReuse: { type: 'boolean', description: 'routeTo: use one reusable Route per Worker Group and Destination set, kept between runs, so later runs start without a Stream deploy. routeCleanup does not apply.' },
+          routeReuse: { type: 'boolean', description: 'routeTo: use one reusable Route per Worker Group and Destination set, kept between runs, so later runs start without another commit and deploy. routeCleanup does not apply.' },
           routeToLake: { type: 'array', maxItems: 5, items: { type: 'object', required: ['dataset'], properties: { dataset: { type: 'string' }, createDataset: { type: 'boolean' }, retentionDays: { type: 'number' }, lakeVersion: { type: 'string', enum: ['v1', 'v2'] } } }, description: 'Route the events into Cribl Lake datasets through Stream: the run creates a Cribl Lake Destination search_splitter_lake_<dataset> for each (and the dataset first if createDataset), and routes to it alongside any routeTo. Lakehouse: route to an existing cribl_search_engine Destination with routeTo.' },
-          routeDeploy: { type: 'string', enum: ['auto', 'manual'], description: 'routeTo: auto (default) = the app commits only its files and deploys; manual = the app adds the Route and the run waits until the user commits and deploys in Stream (for change-controlled groups).' },
-          deployOthers: { type: 'boolean', description: 'routeTo + auto: also deploy when the group has other people\'s committed, undeployed changes (they go live too). Default false: the app commits and waits for a deploy in Stream. Only with the user\'s agreement.' },
           routePipeline: { type: 'string', description: 'routeTo: Pipeline id in the Worker Group (pipelines from list_stream_destinations) the Route sends through. Default passthru (events unchanged). Part of a reusable Route\'s identity.' },
           manualRouting: { type: 'boolean', description: 'The user sets up Stream; the events still carry sc_route so a Route can match them.' },
           dataset: { type: 'string', description: 'lake/search: dataset id.' },
@@ -785,7 +781,13 @@ export const AGENT_TOOLS: AgentTool[] = [
         time: { elapsed: mins(st.elapsedMs), left: mins(st.etaMs), total: mins(st.totalMs) },
         cache: run.cache ? { verify: run.cache.verify, send: run.cache.send, events: run.cache.verifyCount, error: run.cache.error } : undefined,
         failures: failureGroups(run).map((g) => ({ reason: g.reason, chunks: g.chunks.length })),
-        validation: validateRun(run).map((c) => ({ check: c.label, state: c.state, detail: c.detail })),
+        validation: validateRun(run).map((c) => ({ check: c.label, state: c.optional ? 'off' : c.state, detail: c.detail })),
+        verdict: (() => {
+          const v = runVerdict(run);
+          const review = chunkVerdicts(run).filter((c) => c.verdict === 'review').slice(0, 20).map((c) => ({ chunk: c.id, reasons: c.reasons }));
+          const refresh = refreshableChunks(run).length;
+          return { result: v.verdict, title: v.title, chunksVerified: `${v.verified} of ${v.total}`, chunksNeedingReview: review.length ? review : undefined, chunksWithoutCounts: refresh || undefined };
+        })(),
         countCheck: run.countCheck ? { state: run.countCheck.state, mismatchedChunks: run.countCheck.mismatched, missing: run.countCheck.missing, extra: run.countCheck.extra } : undefined,
         startsAt: run.startAt && run.startAt > now ? new Date(run.startAt).toISOString() : undefined,
         throttled: run.throttle ? `Launching at most ${run.throttle.limit} at a time after Cribl throttled searches.` : undefined,
@@ -849,8 +851,8 @@ export const AGENT_TOOLS: AgentTool[] = [
         criblHttpSource: checkCriblHttp(input),
         destinations: pickableOutputs(outputs),
         pipelines,
-        // uncommitted: files with someone's uncommitted edits (an auto commit of pipelines/route.yml/outputs.yml stops if they are listed).
-        // undeployed: committed changes a deploy would make live too (auto mode then waits for a deploy in Stream unless deployOthers).
+        // uncommitted: files with someone's uncommitted edits (the user's commit of the run's files would include them).
+        // undeployed: committed changes the user's deploy would make live too.
         preflight,
       });
     },

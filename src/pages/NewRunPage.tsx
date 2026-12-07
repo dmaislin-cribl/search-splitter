@@ -783,8 +783,10 @@ export default function NewRunPage() {
     }
     const changes = planStreamChanges(plannedSetups(runIdPreview, config), (x) => routedTargets(config).find((t) => t.key === x.key)?.send.routing);
     if (changes.length && splitParts) lines.push('Each part adds and cleans up its own Route; a reusable Route is shared by every part.');
-    const deploying = changes.filter((c) => c.deploy !== 'manual');
-    if (deploying.length) lines.push(`Before the first chunk, the app commits its Stream changes and deploys Worker Group ${[...new Set(deploying.map((c) => c.group))].join(', ')}, and it does that again to clean up when the run ends. A commit and deploy can take a few moments; the run page shows a dialog while it happens.`);
+    if (changes.length) {
+      const groups = [...new Set(changes.map((c) => c.group))].join(', ');
+      lines.push(`The app adds these to Stream but doesn't commit or deploy them. The run then waits on hold until you commit and deploy Worker Group ${groups} in Stream, and starts sending by itself once ${groups} runs that version. Its cleanup at the end needs another commit and deploy from you. The run page shows what to commit.`);
+    }
     const toLake = routedTargets(config).flatMap((t) => (t.send.routing ? lakeDestinationsOf(t.send.routing) : []));
     if (toLake.length) lines.push(lakeStagingText(toLake));
     if (verifyCounts) lines.push(`Afterwards it counts the source for each chunk (${fmtNum(n)} count searches) and compares with what was delivered. That takes a while; the run page shows a dialog while it checks.`);

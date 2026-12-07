@@ -12,7 +12,6 @@ import {
   Menu,
   Modal,
   PageHeader,
-  Pill,
   Spinner,
   TabNav,
   Table,
@@ -28,7 +27,6 @@ import { deliveryProgress, describeDestination, destinationCleanQuery, runDestin
 import { needsEngine } from '../../shared/store';
 import type { Chunk, ChunkStatus, CommandType, Run } from '../../shared/types';
 import { failureGroups, runStats, type Segment } from '../../shared/stats';
-import { validateRun, type CheckState } from '../../shared/validate';
 import RunTimeline from '../components/RunTimeline';
 import LiveFlow from '../components/flow/LiveFlow';
 import LateDataCard from '../components/LateDataCard';
@@ -39,6 +37,7 @@ import { routedTargets as routedTargetsOf } from '../../shared/streamRouting';
 import { runAgainState } from '../lib/templates';
 import { JobLink } from '../components/JobViewer';
 import RunResultsTab from '../components/RunResultsTab';
+import ValidationTab from '../components/ValidationTab';
 import { ChunkStatusPill, EnginePill, Metric, RunStatusPill, StepPill } from '../components/common';
 import { deleteRun, moveRun, sendCommand } from '../lib/actions';
 import { browserEngine } from '../lib/browserEngine';
@@ -127,13 +126,6 @@ const chunkColumns = defineColumns<ChunkRow>([
   { id: 'jobId', label: 'Search job', render: (v) => (v ? <JobLink jobId={String(v)} /> : EMPTY_CELL_PLACEHOLDER) },
   { id: 'detail', label: 'Detail', render: (v) => (v ? <Text variant="body-sm-normal">{String(v)}</Text> : EMPTY_CELL_PLACEHOLDER) },
 ]);
-
-const CHECK_PILL: Record<CheckState, ['success' | 'warning' | 'danger' | 'default', string]> = {
-  pass: ['success', 'Pass'],
-  warn: ['warning', 'Check'],
-  fail: ['danger', 'Fail'],
-  unknown: ['default', 'Unknown'],
-};
 
 export default function RunDetailPage() {
   const { id = '' } = useParams();
@@ -640,27 +632,6 @@ function ChunksTab({ run, segment, onClearSegment }: { run: Run; segment?: Segme
         </Text>
       </div>
     </>
-  );
-}
-
-function ValidationTab({ run }: { run: Run }) {
-  const checks = useMemo(() => validateRun(run), [run]);
-  return (
-    <div className="span-12 panel stack-md">
-      <HelpHeading help="Compares events counted in Cribl Search with events sent or written, so you can see anything dropped.">Reconciliation</HelpHeading>
-      <Text variant="body-sm-normal" color="subtle">
-        Figures come from Cribl Search job metrics. They show nothing was lost between the query and the send, not what the destination received.
-      </Text>
-      {checks.map((c) => (
-        <div key={c.id} className="row-between">
-          <div className="stack-sm grow">
-            <Text variant="body-md-semibold">{c.label}</Text>
-            <Text variant="body-sm-normal" color="subtle">{c.detail}</Text>
-          </div>
-          <Pill variant="muted" appearance={CHECK_PILL[c.state][0]}>{CHECK_PILL[c.state][1]}</Pill>
-        </div>
-      ))}
-    </div>
   );
 }
 

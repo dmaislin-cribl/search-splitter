@@ -83,8 +83,8 @@ export function waitingReason(run: Run, now: number): string | undefined {
   if (!canDrive(run)) return NEWER_RUN_TEXT;
   for (const s of run.streamSetup ?? []) {
     if (s.state !== 'pending') continue;
-    if (s.awaiting === 'commit') return `Waiting for someone to commit and deploy Worker Group ${s.group} in Stream.`;
-    if (s.awaiting === 'deploy') return `Waiting for someone to deploy Worker Group ${s.group} in Stream.`;
+    if (s.awaiting === 'commit') return `On hold: commit and deploy Worker Group ${s.group} in Stream to start sending.`;
+    if (s.awaiting === 'deploy') return `On hold: deploy Worker Group ${s.group} in Stream to start sending.`;
     if (s.error) return s.error;
   }
   if (run.throttle && run.throttle.limit < run.config.concurrency) return `Cribl Search is throttling: running ${run.throttle.limit} of ${run.config.concurrency} chunks at a time.`;

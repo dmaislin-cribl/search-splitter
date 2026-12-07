@@ -100,6 +100,28 @@ export class FakeCribl {
     return [...[...g.commits].reverse().map((c) => entry(c.commit, c.at ?? 0)), entry(`${g.initial}${'0'.repeat(33)}`, 0)];
   }
 
+  /**
+   * What a person does in Stream: commit the group's pending files (or only `files`) and deploy
+   * that commit. Returns the commit, or undefined when nothing was pending (nothing deployed).
+   */
+  userCommitAndDeploy(group = 'default', files?: string[], message = 'by hand in Stream', deploy = true): string | undefined {
+    const g = this.stream.get(group)!;
+    const before = g.commits.length;
+    this.commitIn(g, { files, message, effective: true });
+    if (g.commits.length === before) return undefined;
+    const c = g.commits.at(-1)!;
+    if (deploy) this.userDeploy(group, c.commit);
+    return c.commit;
+  }
+
+  /** A person deploys a commit to the group in Stream. */
+  userDeploy(group: string, version: string): void {
+    const g = this.stream.get(group)!;
+    g.deploys.push({ version, method: 'user' });
+    g.deployed = version;
+    g.lagPolls = g.deployLag;
+  }
+
   /** A commit in one Stream group: only the named files that are pending (all pending if none named). */
   private commitIn(g: FakeStreamGroup, b: { files?: string[]; message?: string; effective?: boolean }): Response {
     const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -456,6 +478,7 @@ export class FakeCribl {
       if (rest === '/version' && method === 'GET') return json({ count: 0, items: this.groupLog(g) });
       if (rest === '/version/status' && method === 'GET') return json({ count: 1, items: [{ modified: [...g.pending], created: [], deleted: [], not_added: [], conflicted: [], renamed: [], staged: [], files: [] }] });
       if (rest === '/version/commit' && method === 'POST') {
+        GUARD_VIOLATIONS.push(`${method} ${path}: the app must never commit (the user commits in Stream)`);
         const b = JSON.parse(body ?? '{}');
         // Like Cribl: effective commits need the group named in the body.
         if (b.effective && !b.group) return json({ status: 'error', message: '"effective" param must be used with "group"' }, 400);
@@ -468,6 +491,7 @@ export class FakeCribl {
       return json({ count: 0, items: [...all, ...initial].sort((a, b) => b.at - a.at).map((x) => ({ ...x.e, refs: '' })) });
     }
     if (path === '/version/commit' && method === 'POST') {
+      GUARD_VIOLATIONS.push(`${method} ${path}: the app must never commit (the user commits in Stream)`);
       const b = JSON.parse(body ?? '{}');
       if (b.effective && !b.group) return json({ status: 'error', message: '"effective" param must be used with "group"' }, 400);
       const g = this.stream.get(String(b.group));
@@ -479,6 +503,7 @@ export class FakeCribl {
       const g = this.stream.get(decodeURIComponent(dg[1]));
       if (!g) return json({ message: 'no such group' }, 404);
       if (dg[2] === 'deploy' && (method === 'POST' || method === 'PATCH')) {
+        GUARD_VIOLATIONS.push(`${method} ${path}: the app must never deploy (the user deploys in Stream)`);
         const v = JSON.parse(body ?? '{}').version;
         g.deploys.push({ version: v, method });
         g.deployed = v;

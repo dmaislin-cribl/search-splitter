@@ -119,7 +119,7 @@ export default function DocsPage() {
         <p>
           Whether the server-side engine is working: when it last did work, how many runs are waiting, its Cribl API calls, errors and
           throttles by area (Search, Stream, Lake, Lakehouse, KV, alerts, AI), its 20 most recent errors, and each waiting run with why:
-          a commit or deploy in Stream, another run changing the same Worker Group, Cribl throttling new searches, a setup error, or a run
+          your commit and deploy in Stream, another run changing the same Worker Group, Cribl throttling new searches, a setup error, or a run
           saved by a newer version of the app (shown, but not driven, until you upgrade). It refreshes every 30 seconds. <em>Alert searches</em>
           lists the app&apos;s alert saved searches, when each last alerted and when the app deletes it, with <em>Delete</em>.
         </p>
@@ -170,7 +170,7 @@ export default function DocsPage() {
         <ul>
           <li><strong>Chunks.</strong> Each chunk&apos;s window, status, attempts, events, sent and dropped, duration and search job. Filter by running, failed or waiting.</li>
           <li><strong>Results.</strong> Search what the run wrote, with example searches made for it.</li>
-          <li><strong>Validation.</strong> Coverage, completion, row-limit and dropped-event checks, plus reconciliation of counted and sent events.</li>
+          <li><strong>Validation.</strong> One verdict for the run, the run-wide checks, and every chunk&apos;s own verdict with its evidence, <em>First and last events</em> and <em>Refresh counts from Cribl</em>.</li>
           <li><strong>Activity.</strong> The run&apos;s log: launches, retries, splits, commands and errors.</li>
         </ul>
         <h3 id="page-datasets">Datasets</h3>
@@ -188,8 +188,12 @@ export default function DocsPage() {
         </p>
         <h3>Cache datasets</h3>
         <p>
-          The temporary Lake datasets made by Lake cache runs (<code>{CACHE_DATASET_PREFIX}&lt;run id&gt;</code>), with their run,
-          retention and state. Delete one when you no longer need it; the app never deletes one on its own unless you left
+          The temporary Lake datasets made by Lake cache runs (<code>{CACHE_DATASET_PREFIX}&lt;run id&gt;</code>), and the ones the older
+          Search Chunker app left behind (<code>SearchChunker_RunCache_&lt;run id&gt;</code>), with their run, when each was created, when
+          Lake retention removes it, and a status: <em>In use</em>, <em>Waiting to send</em>, <em>Run stopped</em> (the run was stopped or
+          failed before sending; retry it or delete the cache), <em>Kept</em>, <em>Orphaned</em> (no run owns it, it came from the older app,
+          or the run sent its data but the cache it should have deleted is still there, with the reason) and <em>Deleting</em> (Cribl can
+          take 24 hours or more). Delete one when you no longer need it; the app never deletes one on its own unless you left
           <em> delete after send</em> on.
         </p>
         <h3 id="page-settings">Settings</h3>
@@ -548,9 +552,17 @@ export default function DocsPage() {
             <strong>Route to Destinations (recommended).</strong> Choose one or more of the group&apos;s Destinations. When the run starts,
             before any chunk sends, it adds <strong>one</strong> Route at the top of the group&apos;s Routing table that matches only
             this run&apos;s events (<code>__inputId==&apos;cribl_http:in_cribl_http&apos; &amp;&amp; sc_route==&apos;&lt;run&gt;_&lt;target&gt;&apos;</code>). With one Destination the Route
-            points straight at it; with several, at one Output Router whose rules copy every event to each of them. Then it commits
-            <em>only</em> the Routes file (and the Destinations file for the router, and the Sources file if it turned the source on), deploys
-            the group and waits until the group runs that version. Every other Route, Route group and comment is sent back unchanged.
+            points straight at it; with several, at one Output Router whose rules copy every event to each of them. Every other Route, Route group and comment is sent back
+            unchanged.
+          </li>
+          <li>
+            <strong>You commit and deploy; the run waits on hold.</strong> The app never commits or deploys in Stream. Once it has added
+            the Route (and any Output Router, Lake Destination or Source change), the run is <em>on hold</em>: a dialog and the run
+            page&apos;s <em>Stream routing</em> card say exactly which files to commit (only the ones that changed: <code>pipelines/route.yml</code>,
+            and <code>outputs.yml</code> or <code>inputs.yml</code> when needed) and which Worker Group to deploy. The run checks every 30 seconds
+            and starts sending by itself once the group runs the new version; Stop ends the wait. If the files already had someone
+            else&apos;s uncommitted edits, or the group has committed changes nobody deployed yet, the run log and New run warn you,
+            because your commit or deploy includes them too.
           </li>
           <li>
             <strong>Pipeline.</strong> The Route uses passthru, so events arrive as Search sent them. Pick another of the group&apos;s
@@ -558,8 +570,8 @@ export default function DocsPage() {
           </li>
           <li>
             <strong>What changes, before you start.</strong> Start&apos;s confirmation lists each Worker Group&apos;s changes: the Route with its
-            filter and Pipeline, an Output Router, Lake datasets and Destinations it creates, the Source it turns on, the files it commits,
-            whether it deploys or waits, and what happens to the Route after the run.
+            filter and Pipeline, an Output Router, Lake datasets and Destinations it creates, the Source it turns on, the files you will commit
+            and the group you will deploy, and what happens after the run.
           </li>
           <li>
             <strong>One run at a time per Worker Group.</strong> Two runs never change the same Routing table at once: the second shows
@@ -569,15 +581,18 @@ export default function DocsPage() {
             read and its save can still be overwritten, because Cribl has no compare-and-set for the Routing table.
           </li>
           <li>
-            <strong>Cleanup.</strong> When the run finishes, fails or is stopped, the server-side engine removes the Route and the Output
-            Router (or only disables the Route, or keeps both, as you chose), commits only those files and deploys, even with your browser
-            closed. Retry puts the Route back. A cleanup that fails doesn&apos;t change the run&apos;s outcome; the run page&apos;s <em>Stream routing</em>
+            <strong>Cleanup.</strong> When the run finishes, fails or is stopped, the server-side engine takes out what the run added, even
+            with your browser closed. <em>Remove everything the run added</em> (the default) removes the Route, the Output Router and the
+            Cribl Lake Destinations the run created (unless another Route or Output Router still sends to one); Lake datasets and their
+            events stay, and so does the Cribl HTTP Source if the run turned it on. You can instead only disable the Route, or keep
+            everything. Stream keeps running the old version until you <strong>commit and deploy</strong> again: the run page shows a
+            dialog and an alert with the files and the group. Retry puts the Route back. A cleanup that fails doesn&apos;t change the run&apos;s outcome; the run page&apos;s <em>Stream routing</em>
             card shows why and offers <strong>Clean up now</strong>, which can also remove a Route you kept.
           </li>
           <li>
-            <strong>Dialogs while it waits.</strong> A commit and deploy can take a few moments, so the run page shows <em>Setting up
-            Stream</em> or <em>Cleaning up Stream</em> while it happens, and <em>Checking the counts</em> while count checks run. Close
-            them any time; the run keeps going.
+            <strong>Dialogs.</strong> The run page shows <em>Commit and deploy in Stream to start sending</em> while the run is on hold, and
+            <em>Commit and deploy in Stream to finish the cleanup</em> for an hour after the run ends. It also shows <em>Checking the
+            counts</em> while count checks run. Close them any time; the run keeps going.
           </li>
           <li>
             <strong>Lake data arrives about 5 minutes later.</strong> A Cribl Lake Destination stages events in files on the Worker
@@ -585,39 +600,27 @@ export default function DocsPage() {
             dataset about 5 minutes after a chunk sends; the run&apos;s own counts don&apos;t wait for it.
           </li>
           <li>
-            <strong>Commit and deploy.</strong> When you pick a Worker Group, New run checks it first (read-only): which files have
-            uncommitted edits, and which changes are committed but not deployed yet. Then choose who commits and deploys:
-            <ul>
-              <li>
-                <em>The app commits its files and deploys</em> (default). It commits only its own files. If the group has other
-                people&apos;s committed changes that aren&apos;t deployed, it doesn&apos;t deploy over them: it commits and waits for
-                someone to deploy in Stream, unless you tick <em>Deploy them too</em>.
-              </li>
-              <li>
-                <em>I&apos;ll commit and deploy in Stream</em>, for groups where changes go through review. The app adds the Route and
-                commits and deploys nothing. The run page says exactly what to commit, and the run checks every 30 seconds and starts
-                once the group runs the new version. Cleanup works the same way.
-              </li>
-            </ul>
+            <strong>Check before you start.</strong> When you pick a Worker Group, New run checks it (read-only): which of the files you
+            will commit already have someone else&apos;s uncommitted edits, and which changes are committed but not deployed yet. It
+            says what your commit and deploy would bring along.
           </li>
           <li>
             <strong>Cribl Lake and Lakehouse.</strong> Under <em>Cribl Lake datasets</em>, pick a Lake dataset or name a new one. The run
             creates the dataset if it is new, adds a Cribl Lake Destination for it (<code>search_splitter_lake_&lt;dataset&gt;</code>, the same
-            settings Cribl uses for one made in Stream) and routes to it, alone or with other Destinations. The Lake Destination stays after
-            the run, so later runs reuse it. For a Lakehouse dataset, pick the group&apos;s Cribl Lakehouse Destination (type
+            settings Cribl uses for one made in Stream) and routes to it, alone or with other Destinations. A Lake Destination the run created is removed with
+            the rest at cleanup (the dataset stays); one that was already there is reused and left alone. For a Lakehouse dataset, pick the group&apos;s Cribl Lakehouse Destination (type
             <code>cribl_search_engine</code>); the app doesn&apos;t create those.
           </li>
           <li>
             <strong>Reusable Route.</strong> For scheduled or back-to-back runs to the same Destinations, choose <em>A reusable Route for
             every run to these Destinations</em>. Its id and marker come from the Worker Group, the set of Destinations and the Pipeline
-            (<code>search_splitter_shared_&lt;hash&gt;</code>), so every such run shares it. The first run adds it, commits and deploys; later
-            runs find it in place and start at once, with no commit and no deploy. If someone changed or disabled it, the next run puts it
+            (<code>search_splitter_shared_&lt;hash&gt;</code>), so every such run shares it. The first run adds it and waits for your commit and
+            deploy; later runs find it in place and start at once, with nothing to commit. If someone changed or disabled it, the next run puts it
             back. The app never removes a reusable Route, because other runs and schedules use it: remove it in Stream when no run needs it.
           </li>
           <li>
-            <strong>Someone else&apos;s changes are never committed.</strong> If the Routes file (or the Destinations file) already holds
-            uncommitted edits, setup stops the run, and cleanup waits, instead of committing them. A deploy still makes earlier commits to
-            that group live if nobody deployed them yet; the Start confirmation says so.
+            <strong>The app never commits or deploys.</strong> Its policies don&apos;t even grant it. If you already committed the
+            Route by hand, the run finds nothing to commit and starts at once (deploy the group if you haven&apos;t).
           </li>
           <li>
             <strong>I&apos;ll set up Stream myself.</strong> The app changes nothing in Stream. The events still carry <code>sc_route</code>, and
@@ -791,8 +794,23 @@ export default function DocsPage() {
 
         <h3>Validation</h3>
         <p>
-          The Validation tab checks that the chunk windows cover the whole range, that every chunk completed, that none reached the row
-          limit, and that send dropped nothing. The figures come from Cribl Search job metrics, so they don't show what the destination received.
+          The Validation tab starts with one verdict for the run: <em>No dropped data found</em>, <em>Some evidence needs review</em> or
+          <em> Not fully verified</em>, with tiles for chunks verified, events counted, sent and dropped. Under it, the checks for the whole run:
+          the chunk windows cover the whole range with no gaps or overlaps, every chunk completed, none reached the row limit, send or
+          export dropped nothing, and, when turned on, the source counts and the late-data recount (shown as <em>Off</em> otherwise, and
+          left out of the verdict).
+        </p>
+        <p>
+          <strong>Chunk by chunk</strong> gives each chunk a verdict (<em>Verified</em>, <em>Needs review</em> or <em>Not verified</em>) with
+          its reason: the row limit, dropped events, a source count that differs, late data, or a count Cribl didn&apos;t report.
+          <strong> First and last events</strong> on a row runs two read-only searches over that chunk&apos;s window (the run&apos;s query
+          without its send or export, sorted by <code>_time</code> each way, 5 events each) and says whether the events fall inside the
+          window, start included and end excluded. Events outside it point to a time-zone or <code>_time</code> problem. Nothing is sent.
+        </p>
+        <p>
+          <strong>Refresh counts from Cribl</strong> appears when some completed chunks have no recorded figures (runs from older builds, or
+          metrics Cribl hadn&apos;t published yet). It reads them from each chunk&apos;s search job again, without rerunning anything, and says
+          how many it updated and how many Cribl no longer has. The figures come from Cribl Search, so they don&apos;t show what the destination received.
         </p>
 
 
@@ -862,8 +880,7 @@ export default function DocsPage() {
           Dataset Intelligence each need their own grants. Routing to Stream Destinations reads each group&apos;s Sources, Destinations, the list of Pipelines,
           Routes, Git status and the files changed since its deployed version. It writes only the app&apos;s own objects (<code>search_splitter_*</code>): the
           run&apos;s Route, its Output Router and Cribl Lake Destinations, plus a new Lake dataset when you name one and the Cribl HTTP Source when you
-          asked to turn it on. It commits only those files and deploys, unless other people&apos;s undeployed changes would go live too or you chose to
-          commit and deploy in Stream yourself. Cribl policies can&apos;t limit a grant to an id prefix, so the Destinations grant covers the whole
+          asked to turn it on. It never commits or deploys: you do both in Stream, and its policies don&apos;t grant either. Cribl policies can&apos;t limit a grant to an id prefix, so the Destinations grant covers the whole
           group; the app&apos;s code refuses to change any Destination it didn&apos;t create. Alerts to notification targets need the grants to list and create notification
           targets and to create saved searches and their notifications. If one is missing, the chunk or step fails and its error
           names the grant.

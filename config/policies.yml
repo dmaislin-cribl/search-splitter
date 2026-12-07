@@ -81,15 +81,16 @@ policies:
   # picker), its Pipelines (the Route sends through passthru unless the run picks another), the Routing table, uncommitted changes and the deployed version.
   # Write, only for runs that chose routing and after the user confirmed at Start:
   #   - inputs PATCH: turns in_cribl_http on, only when the user ticked "Turn it on".
-  #   - outputs POST/PATCH/DELETE: one Output Router per run, id search_splitter_<run>_<dest>; the
-  #     app refuses to delete any other id (shared/api.ts deleteStreamOutput).
+  #   - outputs POST/PATCH/DELETE: one Output Router per run, id search_splitter_<run>_<dest>, and
+  #     Cribl Lake Destinations search_splitter_lake_<dataset>; cleanup deletes only the ones the run
+  #     created and nothing else sends to. The app refuses to delete any other id (shared/api.ts
+  #     deleteStreamOutput).
   #   - routes PATCH: adds one Route search_splitter_<run>_<dest> (passthru or the chosen Pipeline) at the top of the table
   #     and later removes or disables only that Route; every other Route is sent back unchanged.
-  #   - version/commit: commits only pipelines/route.yml (plus outputs.yml / inputs.yml when changed), never
-  #     other pending changes; setup and cleanup stop if those files hold someone else's edits.
-  #   - deploy: deploys that commit to the group, unless the group also has other people's
-  #     committed, undeployed changes (then the run waits for someone to deploy in Stream), or the
-  #     user chose "I'll commit and deploy in Stream" (the app commits and deploys nothing).
+  # The app never commits or deploys (no version/commit or deploy grants). After setup the run is on
+  # hold until someone commits and deploys the group in Stream; it reads version/status and the
+  # deployed version (configVersion) to see when that happened. Cleanup's changes, too, wait for
+  # someone to commit and deploy.
   # A reusable Route (search_splitter_shared_<hash>, one per group and Destination set) is added the same
   # way, once, and is never removed or changed by cleanup; later runs only read it.
   - object: '/m/*/system/inputs/*'
@@ -118,22 +119,13 @@ policies:
     actions: ['GET']
   - object: '/m/*/version/files'
     actions: ['GET']
-  # Commits go to the Leader with the group named in the body ({message, group, effective, files});
-  # Cribl refuses an effective commit without a group. The group-scoped path is kept for older Leaders.
-  - object: '/version/commit'
-    actions: ['POST']
-  - object: '/m/*/version/commit'
-    actions: ['POST']
-  - object: '/products/stream/groups/*/deploy'
-    actions: ['POST', 'PATCH']
-  # Older Leaders' deploy path, used only when the one above is missing (404/405).
-  - object: '/master/groups/*/deploy'
-    actions: ['PATCH']
   - object: '/products/stream/groups/*/configVersion'
     actions: ['GET']
 
   # Lake cache (optional; Cribl.Cloud). One temporary dataset per run, named SearchChunker2_Cache_<runId>.
-  # The app only ever creates or deletes datasets with that prefix, but path grants cannot express a
+  # Cache datasets also lists and, when you confirm, deletes the older Search Chunker app's
+  # SearchChunker_RunCache_<runId> caches (same grants).
+  # The app only creates datasets with the first prefix and deletes only those two, but path grants cannot express a
   # prefix, so DELETE is granted on the datasets collection. `export to lake` needs GET + PATCH.
   - object: '/products/lake/lakes/default/datasets'
     actions: ['GET', 'POST']

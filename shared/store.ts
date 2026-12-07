@@ -159,7 +159,13 @@ export function summarize(run: Run): RunSummary {
     part: run.part,
     concurrency: run.throttle?.limit ?? run.config.concurrency,
     startAt: run.startAt,
+    ...streamHoldOf(run),
   };
+}
+
+function streamHoldOf(run: Run): Pick<RunSummary, 'streamHold'> {
+  const hold = (run.streamSetup ?? []).flatMap((s) => (s.state === 'pending' && s.awaiting && run.status === 'running' ? [{ group: s.group, awaiting: s.awaiting }] : []));
+  return hold.length ? { streamHold: hold } : {};
 }
 
 /** Run states that still need an engine to do something without user input. */

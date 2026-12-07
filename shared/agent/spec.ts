@@ -38,9 +38,9 @@ export interface SpecDestination {
   routeReuse?: boolean;
   /** Route to Cribl Lake datasets through Lake Destinations the app creates (search_splitter_lake_<dataset>). */
   routeToLake?: SpecLakeRoute[];
-  /** routeTo: who commits and deploys (default auto). */
+  /** Ignored since 1.3.7: the app never commits or deploys. Accepted so older specs still load. */
   routeDeploy?: 'auto' | 'manual';
-  /** routeTo + auto: deploy even over other people's undeployed commits. */
+  /** Ignored since 1.3.7. */
   deployOthers?: boolean;
   /** routeTo: the Pipeline the Route sends through (default passthru: events unchanged). */
   routePipeline?: string;
@@ -68,8 +68,6 @@ export function routingFromSpec(r: { routeTo?: string[]; routeToLake?: SpecLakeR
     const out: StreamRouting = { mode: 'route', outputs: [...(r.routeTo ?? []).map(String), ...lakeOutputs.map((l) => lakeOutputId(l.datasetId))], cleanup: r.routeCleanup ?? 'remove', enableSource: r.enableSource || undefined };
     if (lakeOutputs.length) out.lakeOutputs = lakeOutputs;
     if (r.routeReuse) out.reuse = true;
-    if (r.routeDeploy === 'manual') out.deploy = 'manual';
-    if (r.deployOthers) out.deployOthers = true;
     if (r.routePipeline?.trim() && r.routePipeline.trim() !== 'passthru') out.pipeline = r.routePipeline.trim();
     return out;
   }
@@ -129,9 +127,9 @@ export interface RunSpec {
   routeReuse?: boolean;
   /** Route to Cribl Lake datasets through Lake Destinations the app creates (search_splitter_lake_<dataset>). */
   routeToLake?: SpecLakeRoute[];
-  /** routeTo: who commits and deploys (default auto). */
+  /** Ignored since 1.3.7: the app never commits or deploys. Accepted so older specs still load. */
   routeDeploy?: 'auto' | 'manual';
-  /** routeTo + auto: deploy even over other people's undeployed commits. */
+  /** Ignored since 1.3.7. */
   deployOthers?: boolean;
   /** routeTo: the Pipeline the Route sends through (default passthru: events unchanged). */
   routePipeline?: string;

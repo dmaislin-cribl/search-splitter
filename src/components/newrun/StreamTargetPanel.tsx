@@ -200,39 +200,16 @@ export default function StreamTargetPanel({ group, routing, onChange, runId, tar
               : chosen.length === 1
                 ? `One ${via} Route at the top of ${group || 'default'}'s Routing table sends ${reuse ? 'the' : "this run's"} events${pipeline === PASSTHRU ? ', unchanged,' : ''} to ${chosen[0]}.`
                 : `One ${via} Route at the top of ${group || 'default'}'s Routing table sends ${reuse ? 'the' : "this run's"} events to one Output Router, which copies every event to all ${chosen.length}: ${chosen.join(', ')}.`}
-            {reuse
-              ? ` The events carry ${MARKER_FIELD}="${marker}" (the same for every run to these Destinations) so the Route can find them. ${routing.deploy === 'manual' ? `When the Route is added, you commit the Routes file${chosen.length > 1 ? ' and the Destinations file' : ''} and deploy ${group || 'default'} in Stream.` : `When the Route is added, the app commits only the Routes file${chosen.length > 1 ? ' and the Destinations file' : ''} and deploys ${group || 'default'}.`}`
-              : ` The events carry ${MARKER_FIELD}="${marker}" so the Route can find them. ${routing.deploy === 'manual' ? `When the Route is added and removed, you commit the Routes file${chosen.length > 1 ? ' and the Destinations file' : ''} and deploy ${group || 'default'} in Stream.` : `When the Route is added and removed, the app commits only the Routes file${chosen.length > 1 ? ' and the Destinations file' : ''} and deploys ${group || 'default'}.`}`}
+            {` The events carry ${MARKER_FIELD}="${marker}"${reuse ? ' (the same for every run to these Destinations)' : ''} so the Route can find them.`}
           </Text>
-          <RadioGroup
-            name={`deploy-${targetKey}`}
-            aria-label="Commit and deploy"
-            layout="horizontal"
-            value={routing.deploy ?? 'auto'}
-            onChange={(e) => set({ deploy: e.target.value === 'manual' ? 'manual' : undefined })}
-          >
-            <Radio value="auto">The app commits its files and deploys</Radio>
-            <Radio value="manual">I&apos;ll commit and deploy in Stream</Radio>
-          </RadioGroup>
-          {info?.preflight ? (() => {
-            const advice = preflightAdvice(info.preflight, { group: group || 'default', routerId: chosen.length > 1 ? 'router' : undefined }, routing);
+          {(() => {
+            const advice = info?.preflight ? preflightAdvice(info.preflight, { group: group || 'default', routerId: chosen.length > 1 ? 'router' : undefined, lakeOutputs: routing.lakeOutputs }, routing) : undefined;
             return (
-              <div className="stack-sm">
-                <Alert appearance={advice.level === 'ok' ? 'info' : advice.level} layout="inline">{advice.text}</Alert>
-                {(routing.deploy ?? 'auto') === 'auto' && info.preflight.undeployed.length > 0 && (
-                  <Checkbox checked={!!routing.deployOthers} onChange={(e) => set({ deployOthers: e.target.checked || undefined })}>
-                    {`Deploy them too (they go live on ${group || 'default'}'s Workers with the Route)`}
-                  </Checkbox>
-                )}
-              </div>
+              <Alert appearance={advice?.level === 'warning' ? 'warning' : 'info'} layout="inline" title="You commit and deploy in Stream">
+                {advice?.text ?? `The app adds what the run needs in ${group || 'default'} but never commits or deploys. The run waits on hold until you commit and deploy ${group || 'default'} in Stream, then starts sending by itself.`}
+              </Alert>
             );
-          })() : info && !info.error ? (
-            <Text variant="body-sm-normal" color="subtle">
-              {(routing.deploy ?? 'auto') === 'manual'
-                ? `The run adds the Route and waits until ${group || 'default'} is committed and deployed in Stream.`
-                : `The app commits only its files and deploys. It couldn't check ${group || 'default'} for other changes waiting to deploy; when it starts, it checks again and waits for you to deploy if there are any.`}
-            </Text>
-          ) : null}
+          })()}
           {!reuse && (<>
           <RadioGroup
             name={`cleanup-${targetKey}`}
@@ -241,14 +218,16 @@ export default function StreamTargetPanel({ group, routing, onChange, runId, tar
             value={routing.cleanup}
             onChange={(e) => set({ cleanup: e.target.value as StreamRouting['cleanup'] })}
           >
-            <Radio value="remove">{chosen.length > 1 ? 'Remove the Route and Output Router' : 'Remove the Route'}</Radio>
+            <Radio value="remove">Remove everything the run added</Radio>
             <Radio value="disable">Disable the Route</Radio>
             <Radio value="keep">Keep it</Radio>
           </RadioGroup>
           <Text variant="body-sm-normal" color="subtle">
             {routing.cleanup === 'keep'
-              ? 'The Route stays after the run. Remove it in Stream, or with Clean up now on the run page.'
-              : 'Cleanup runs when the run finishes, fails or is stopped, even with the browser closed. Retry puts the Route back.'}
+              ? 'Everything stays in Stream after the run. Remove it in Stream, or with Clean up now on the run page.'
+              : `${routing.cleanup === 'remove'
+                ? `When the run finishes, fails or is stopped, the app removes the Route${chosen.length > 1 ? ', the Output Router' : ''}${(routing.lakeOutputs ?? []).length ? ' and the Lake Destinations it created (unless something else sends to them; Lake datasets and their events stay)' : ''}.`
+                : 'When the run finishes, fails or is stopped, the app disables the Route.'} Like setup, cleanup doesn't commit or deploy: commit and deploy ${group || 'default'} again to finish. Retry puts the Route back.`}
           </Text>
           </>)}
         </div>

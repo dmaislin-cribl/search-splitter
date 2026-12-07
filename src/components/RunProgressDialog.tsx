@@ -1,6 +1,6 @@
 import { Button, Modal, Spinner, Text } from '@capra/core';
 import { useEffect, useState } from 'react';
-import { lakeStagingText, routedTargets, lakeDestinationsOf } from '../../shared/streamRouting';
+import { configFiles, lakeStagingText, routedTargets, lakeDestinationsOf, shortFiles, touchesOutputs } from '../../shared/streamRouting';
 import type { Run } from '../../shared/types';
 
 const FINISHED = new Set<Run['status']>(['completed', 'completed_with_errors', 'failed', 'canceled']);
@@ -12,15 +12,21 @@ export interface ProgressStep {
   text: string;
   /** Shown under the text, for example the Lake staging delay. */
   note?: string;
+  /** Waiting for the user to act in Stream (no spinner; the app can't do this step). */
+  action?: boolean;
 }
+
+/** After the run ends, the finish-the-cleanup dialog shows for this long. */
+export const CLEANUP_NOTICE_MS = 60 * 60_000;
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
 
 /**
- * The slow step the run is in right now, if any: Stream setup (add the Route, commit, deploy),
- * Stream cleanup (remove the Route, commit, deploy), or a count check. Pure, for tests.
+ * The step the run is in right now that needs a dialog, if any: Stream setup, the hold until the
+ * user commits and deploys in Stream, Stream cleanup and its commit and deploy, or a count check.
+ * Pure, for tests.
  */
-export function slowStep(run: Run): ProgressStep | undefined {
+export function slowStep(run: Run, now = Date.now()): ProgressStep | undefined {
   const finished = FINISHED.has(run.status);
   const setups = run.streamSetup ?? [];
   const lakeNote = (keys: string[]) => {
@@ -37,8 +43,23 @@ export function slowStep(run: Run): ProgressStep | undefined {
     return {
       key: `${run.id}:stream-setup`,
       title: 'Setting up Stream',
-      text: `The app is adding ${plural(setting.length, 'Route')} (${setting.map((s) => s.routeId).join(', ')}) in Worker Group ${groups.join(', ')}, committing only its own files and deploying the group. A commit and deploy can take a few moments. The first chunk starts once the Route is live; you can close this and the app keeps going.`,
+      text: `The app is adding ${plural(setting.length, 'Route')} (${setting.map((s) => s.routeId).join(', ')}) in Worker Group ${groups.join(', ')}. It doesn't commit or deploy: once the changes are in, the run waits for you to do that in Stream.`,
       note: lakeNote(setting.map((s) => s.key)),
+    };
+  }
+
+  const holding = setups.filter((s) => s.state === 'pending' && s.awaiting);
+  if (!finished && holding.length) {
+    const steps = holding.map((s) => {
+      const files = shortFiles(s.commitFiles ?? configFiles(s.group, { router: touchesOutputs(s), input: !!s.enabledSource }), s.group);
+      return s.awaiting === 'deploy' ? `deploy Worker Group ${s.group} (${files} already committed)` : `commit ${files} in Worker Group ${s.group}, then deploy ${s.group}`;
+    });
+    return {
+      key: `${run.id}:stream-hold:${holding.map((s) => `${s.key}=${s.awaiting}`).join(',')}`,
+      title: 'Commit and deploy in Stream to start sending',
+      text: `The app added what the run needs in Stream (${holding.map((s) => `Route ${s.routeId}`).join(', ')}), but those changes aren't live until you commit and deploy them; the app never does that itself. In Stream: ${steps.join('; ')}. The run checks every 30 seconds and starts sending by itself once the group runs the new version. Stop ends the wait.`,
+      note: lakeNote(holding.map((s) => s.key)),
+      action: true,
     };
   }
 
@@ -48,7 +69,17 @@ export function slowStep(run: Run): ProgressStep | undefined {
     return {
       key: `${run.id}:stream-cleanup`,
       title: 'Cleaning up Stream',
-      text: `The run has ended, so the app is taking out ${plural(cleaning.length, 'Route')} (${cleaning.map((s) => s.routeId).join(', ')}) in Worker Group ${groups.join(', ')}, committing only its own files and deploying the group. A commit and deploy can take a few moments; you can close this and the app keeps going.`,
+      text: `The run has ended, so the app is taking out what it added in Stream (${cleaning.map((s) => `Route ${s.routeId}`).join(', ')}) in Worker Group ${groups.join(', ')}. You commit and deploy afterwards; the run page says what.`,
+    };
+  }
+
+  const toFinish = setups.filter((s) => finished && s.cleanupUncommitted && s.cleanup === 'completed');
+  if (toFinish.length && (run.finishedAt ?? now) >= now - CLEANUP_NOTICE_MS) {
+    return {
+      key: `${run.id}:stream-cleanup-commit`,
+      title: 'Commit and deploy in Stream to finish the cleanup',
+      text: `The app ${toFinish.some((s) => !s.written) ? 'removed' : 'disabled'} what the run added in Stream, but Stream keeps running the old version until you commit and deploy. In Stream: ${toFinish.map((s) => `commit ${shortFiles(s.commitFiles ?? configFiles(s.group, { router: !!s.routerId }), s.group)} in Worker Group ${s.group}, then deploy ${s.group}`).join('; ')}.`,
+      action: true,
     };
   }
 
@@ -84,8 +115,9 @@ export function slowStep(run: Run): ProgressStep | undefined {
 const shown = new Set<string>();
 
 /**
- * Run detail: a dialog while a slow step runs (Stream commit and deploy, count checks), so the wait
- * is explained. It says Done when the step ends and can be closed at any time.
+ * Run detail: a dialog while a slow step runs (Stream setup, count checks), so the wait is
+ * explained, and when the user must commit and deploy in Stream (to start sending, and to finish the
+ * cleanup). It says Done when the step ends and can be closed at any time.
  */
 export default function RunProgressDialog({ run }: { run: Run }) {
   const step = slowStep(run);
@@ -113,12 +145,12 @@ export default function RunProgressDialog({ run }: { run: Run }) {
       onClose={close}
       footer={
         <Modal.FooterActions>
-          <Button variant={done ? 'primary' : 'secondary'} onClick={close}>{done ? 'Close' : 'Keep it running in the background'}</Button>
+          <Button variant={done || open.action ? 'primary' : 'secondary'} onClick={close}>{done || open.action ? (done ? 'Close' : 'OK') : 'Keep it running in the background'}</Button>
         </Modal.FooterActions>
       }
     >
       <div className="stack-md">
-        {done ? <Text variant="body-md-semibold">Finished. The run page shows the outcome.</Text> : <Spinner size="sm" title="Working on it…" />}
+        {done ? <Text variant="body-md-semibold">{open.action ? 'Done. The run page shows the outcome.' : 'Finished. The run page shows the outcome.'}</Text> : !open.action && <Spinner size="sm" title="Working on it…" />}
         <Text variant="body-md-normal">{open.text}</Text>
         {open.note && <Text variant="body-sm-normal" color="subtle">{open.note}</Text>}
       </div>

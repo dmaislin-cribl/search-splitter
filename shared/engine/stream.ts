@@ -46,23 +46,21 @@ function sameVersion(a: string | undefined, b: string | undefined): boolean {
 const AWAIT_POLL_MS = 30_000;
 
 /**
- * Sets up each pending Route: checks the Cribl HTTP Source, the Destinations and the Pipeline
- * Pipeline, adds the Output Router (several Destinations) and the Route at the top of the table,
- * then, by the routing's deploy mode:
- *   - auto: refuses when the files it would commit hold someone's uncommitted edits, commits only
- *     its files and deploys. If the group has other people's committed, undeployed changes and the
- *     user didn't allow deploying them, it commits and waits for someone to deploy (awaiting 'deploy').
- *   - manual: commits and deploys nothing and waits for someone to do both (awaiting 'commit').
- * A wait ends when none of its files are uncommitted and the group runs a newer version than when
- * the app wrote its changes (baseVersion). Returns true when every setup is ready. A setup that
- * cannot be done fails the run; cleanup then removes whatever it wrote.
+ * Sets up each pending Route: checks the Cribl HTTP Source, the Destinations and the Pipeline,
+ * adds what the run needs (the Lake dataset and Cribl Lake Destination, the Output Router for
+ * several Destinations, and the Route at the top of the table), then puts the run on hold
+ * (awaiting 'commit'): the app never commits or deploys. The hold ends when none of its files are
+ * uncommitted and the group runs a newer version than when the app wrote its changes
+ * (baseVersion). Returns true when every setup is ready. A setup that cannot be done fails the
+ * run; cleanup then removes whatever it wrote.
+ *
+ * Runs started by builds that committed and deployed (deployedAt set) only wait for that version.
  */
 export async function setupStreamRouting(run: Run, deps: EngineDeps): Promise<boolean> {
   for (const s of routingPending(run)) {
     const now = deps.now();
     if ((s.retryAt ?? 0) > now) continue;
     const r = routingOf(run, s);
-    const manual = r?.deploy === 'manual';
     const release = s.awaiting || s.deployedAt ? undefined : await lockGroup(run, s, deps, now);
     if (release === false) continue;
     try {
@@ -103,31 +101,18 @@ export async function setupStreamRouting(run: Run, deps: EngineDeps): Promise<bo
                 log(run, now, 'info', `Using the reusable Route ${s.routeId} already in Worker Group ${s.group} (${s.routerId ? `Output Router ${s.routerId} to ${s.outputs.join(', ')}` : `to ${s.outputs[0]}`}). Nothing changed in Stream and nothing was deployed.`);
                 continue;
               }
-              if (manual) {
-                // In place but not committed yet: in manual mode that's the user's job, so wait for it.
-                s.baseVersion = await deps.api.groupConfigVersion(s.group);
-                s.awaiting = 'commit';
-                s.retryAt = now + AWAIT_POLL_MS;
-                log(run, now, 'info', `The reusable Route ${s.routeId} is in Worker Group ${s.group} but ${shortFiles(pending)} ${pending.length === 1 ? 'is' : 'are'} not committed yet. Commit and deploy ${s.group} in Stream; the run starts when ${s.group} runs that version.`);
-                continue;
-              }
-              // Another run may be committing it right now: wait a little, then refuse.
-              s.errorSince ??= now;
-              if (now - s.errorSince <= CREATE_RETRY_MS) {
-                s.retries = (s.retries ?? 0) + 1;
-                s.retryAt = now + 15_000;
-                if (s.retries === 1) log(run, now, 'info', `The reusable Route ${s.routeId} is in Worker Group ${s.group} but not committed yet (${shortFiles(pending)}). Waiting for it to be committed.`);
-                continue;
-              }
-              throw new SetupRefused(`The reusable Route ${s.routeId} is in Worker Group ${s.group}, but ${shortFiles(pending)} still ${pending.length === 1 ? 'has' : 'have'} uncommitted changes, so the app can't tell whether it is deployed and won't commit someone else's edits. Commit and deploy in Stream, then Retry.`);
+              // In place but not committed yet: committing is the user's job, so wait for it.
+              s.baseVersion = await deps.api.groupConfigVersion(s.group);
+              s.awaiting = 'commit';
+              s.retryAt = now + AWAIT_POLL_MS;
+              log(run, now, 'warn', `On hold: the reusable Route ${s.routeId} is in Worker Group ${s.group}, but ${shortFiles(pending)} ${pending.length === 1 ? 'is' : 'are'} not committed yet. Commit and deploy ${s.group} in Stream; the run starts sending by itself once ${s.group} runs that version.`);
+              continue;
             }
           }
           if (!s.written) {
             const status = await deps.api.versionStatus(s.group);
-            if (!manual) {
-              const conflicts = pendingConflicts(status, files);
-              if (conflicts.length) throw new SetupRefused(`Worker Group ${s.group} has uncommitted changes in ${shortFiles(conflicts)}. The app commits only the files it changes, and would publish those changes too, so it stopped. Commit or undo them in Stream, or choose "I'll commit and deploy in Stream", then Retry.`);
-            }
+            const theirs = pendingConflicts(status, files);
+            if (theirs.length) log(run, now, 'warn', `${shortFiles(theirs)} in Worker Group ${s.group} already ${theirs.length === 1 ? 'has' : 'have'} someone else's uncommitted edits. The run's changes go into the same ${theirs.length === 1 ? 'file' : 'files'}, so check those edits in Stream before you commit.`);
             // Before writing anything: the version the group runs, and what a deploy would also publish.
             s.baseVersion = await deps.api.groupConfigVersion(s.group);
             const changed = s.baseVersion ? await deps.api.filesChangedSince(s.group, s.baseVersion).catch(() => undefined) : undefined;
@@ -158,34 +143,26 @@ export async function setupStreamRouting(run: Run, deps: EngineDeps): Promise<bo
           const route = buildRoute(s, run.config.name);
           await changeRoutingTable(deps, s.group, (t) => withRoute(t, route), (t) => routeInPlace(t, route));
           const what = `${s.shared ? 'the reusable ' : ''}Route ${s.routeId} in Worker Group ${s.group} (${pipelineOf(s) === PASSTHRU ? 'passthru' : `Pipeline ${pipelineOf(s)}`} ${s.routerId ? `through Output Router ${s.routerId} to ${s.outputs.join(', ')}` : `to ${s.outputs[0]}`})`;
-          if (manual) {
-            s.awaiting = 'commit';
-            delete s.error;
-            routingRetryDone(s);
-            s.retryAt = deps.now() + AWAIT_POLL_MS;
-            log(run, deps.now(), 'info', `Added ${what}. As chosen, the app did not commit or deploy: in Stream, commit ${shortFiles(files)} and deploy ${s.group}. The chunks start once ${s.group} runs that version.`);
-            continue;
-          }
-          const commit = await commitIfPending(deps, s.group, files, s.shared ? `Search Splitter: reusable route to ${s.outputs.join(', ')} (run ${run.id})` : `Search Splitter: route for run ${run.config.name} (${run.id})`);
-          s.commit = commit ?? s.commit;
-          if (!s.commit) {
-            log(run, deps.now(), 'warn', `Added ${what}, but there was nothing left to commit (it was already committed, perhaps by hand). The app did not deploy; if that commit isn't deployed yet, deploy ${s.group} in Stream.`);
+          // Nothing left to commit (everything was already in place and committed, perhaps by hand):
+          // no hold, since there is nothing for the user to do here except maybe a deploy.
+          // Only the files that now have uncommitted changes need committing (an existing Lake
+          // Destination leaves outputs.yml as it was, for example).
+          const toCommit = pendingConflicts(await deps.api.versionStatus(s.group), files);
+          if (!toCommit.length) {
             s.state = 'ready';
             delete s.error;
             routingRetryDone(s);
+            log(run, deps.now(), 'warn', `${what[0].toUpperCase()}${what.slice(1)} was already in Stream and committed (perhaps by hand), so there is nothing to commit. If that commit isn't deployed yet, deploy ${s.group} in Stream; the run is starting now.`);
             continue;
           }
-          if (s.othersUndeployed?.length && !r?.deployOthers) {
-            s.awaiting = 'deploy';
-            delete s.error;
-            routingRetryDone(s);
-            s.retryAt = deps.now() + AWAIT_POLL_MS;
-            log(run, deps.now(), 'warn', `Added ${what} and committed ${s.commit.slice(0, 7)}, but did not deploy: ${s.group} also has committed changes that aren't deployed yet (${shortFiles(s.othersUndeployed, s.group)}), and a deploy would make them live too. Deploy ${s.group} in Stream when that's OK; the chunks start once it runs the new version.`);
-            continue;
-          }
-          await deps.api.deployGroup(s.group, s.commit);
-          s.deployedAt = deps.now();
-          log(run, s.deployedAt, 'info', `Added ${what}, committed ${s.commit.slice(0, 7)} and deployed${s.othersUndeployed?.length ? ` (as chosen, this also made ${shortFiles(s.othersUndeployed, s.group)} live)` : ''}.`);
+          // The app never commits or deploys: hold the run until someone does both in Stream.
+          s.awaiting = 'commit';
+          s.commitFiles = toCommit;
+          delete s.error;
+          routingRetryDone(s);
+          s.retryAt = deps.now() + AWAIT_POLL_MS;
+          log(run, deps.now(), 'warn', `On hold: added ${what}. These changes aren't live until you commit and deploy them: in Stream, commit ${shortFiles(toCommit)} in Worker Group ${s.group} and deploy it${s.othersUndeployed?.length ? ` (the deploy also makes live ${shortFiles(s.othersUndeployed, s.group)}, committed earlier by someone else)` : ''}. The run starts sending by itself once ${s.group} runs that version.`);
+          continue;
         }
         const live = await deps.api.groupConfigVersion(s.group);
         if (sameVersion(live, s.commit)) {
@@ -241,6 +218,7 @@ async function checkAwaiting(run: Run, s: StreamSetup, deps: EngineDeps): Promis
   if (s.baseVersion && (!live || sameVersion(live, s.baseVersion))) return;
   s.state = 'ready';
   delete s.awaiting;
+  delete s.commitFiles;
   delete s.error;
   routingRetryDone(s);
   log(run, now, 'info', s.baseVersion ? `Worker Group ${s.group} now runs version ${live!.slice(0, 7)}, with the Route. Starting.` : `The Route is committed in Worker Group ${s.group}. The app can't read which version the group runs, so it is starting now; make sure ${s.group} is deployed.`);
@@ -296,18 +274,13 @@ export async function changeRoutingTable(deps: EngineDeps, group: string, change
   }
 }
 
-/** Commits the files only if any of them has changes; undefined when there is nothing to commit
- * (for example, someone already committed the Route by hand). Unknown status: commit anyway. */
-async function commitIfPending(deps: EngineDeps, group: string, files: string[], message: string): Promise<string | undefined> {
-  const status = await deps.api.versionStatus(group);
-  if (status && !pendingConflicts(status, files).length) return undefined;
-  return deps.api.commitFiles(group, files, message);
-}
 
 /**
- * When the run has ended: removes or disables each Route it added (and deletes its Output Router
- * when removing), commits only those files and deploys. A failure is recorded on the run without
- * changing its outcome; Clean up now (command cleanupStream) tries again.
+ * When the run has ended: removes everything it added in Stream (the Route, its Output Router and
+ * the Cribl Lake Destinations it created that nothing else uses), or only disables the Route, as
+ * chosen. The app never commits or deploys: the run page then asks the user to commit and deploy
+ * to finish. A failure is recorded on the run without changing its outcome; Clean up now
+ * (command cleanupStream) tries again.
  */
 export async function cleanupStreamRouting(run: Run, deps: EngineDeps): Promise<void> {
   for (const s of run.streamSetup ?? []) {
@@ -332,47 +305,40 @@ export async function cleanupStreamRouting(run: Run, deps: EngineDeps): Promise<
     const release = await lockGroup(run, s, deps, now);
     if (release === false) continue;
     s.cleanup = 'running';
-    const manual = routingOf(run, s)?.deploy === 'manual';
     try {
       try {
-        const files = configFiles(s.group, { router: !!s.routerId && mode === 'remove' });
-        const status = await deps.api.versionStatus(s.group);
-        const conflicts = manual ? [] : pendingConflicts(status, files);
         const table = await deps.api.routesTable(s.group);
-        const present = hasRoute(table, s.routeId, false);
-        if (conflicts.length && present) throw new SetupRefused(`Worker Group ${s.group} has uncommitted changes in ${shortFiles(conflicts)}, so the app did not commit its cleanup (it would publish those changes too). Commit or undo them in Stream, then choose Clean up now.`);
-        // What a deploy would also publish, read before changing anything.
-        let others: string[] = [];
-        if (!manual && !routingOf(run, s)?.deployOthers) {
-          const live = await deps.api.groupConfigVersion(s.group).catch(() => undefined);
-          const changed = live ? await deps.api.filesChangedSince(s.group, live).catch(() => undefined) : undefined;
-          others = undeployedChanges(s.group, changed, status);
-        }
-        if (present) {
+        if (hasRoute(table, s.routeId, false)) {
           await changeRoutingTable(deps, s.group, (t) => withoutRoute(t, s.routeId, mode), (t) => (mode === 'remove' ? !hasRoute(t, s.routeId, false) : hasRoute(t, s.routeId, false) && !hasRoute(t, s.routeId)));
         }
-        if (s.routerId && mode === 'remove') await deps.api.deleteStreamOutput(s.group, s.routerId);
-        const verb = mode === 'remove' ? 'Removed' : 'Disabled';
-        const what = `Route ${s.routeId}${s.routerId ? (mode === 'remove' ? ` and Output Router ${s.routerId}` : ` (Output Router ${s.routerId} kept, unused)`) : ''} in Worker Group ${s.group}`;
-        let commit: string | undefined;
-        if (manual) {
-          s.cleanupUncommitted = true;
-          log(run, deps.now(), 'info', `${verb} ${what}. As chosen, the app did not commit or deploy: in Stream, commit ${shortFiles(files)} and deploy ${s.group} to finish.`);
-        } else {
-          commit = await commitIfPending(deps, s.group, files, `Search Splitter: ${mode === 'remove' ? 'remove' : 'disable'} route for run ${run.config.name} (${run.id})`);
-          if (commit && others.length) {
-            s.cleanupCommit = commit;
-            s.cleanupUncommitted = true;
-            log(run, deps.now(), 'warn', `${verb} ${what} and committed ${commit.slice(0, 7)}, but did not deploy: ${s.group} also has committed changes that aren't deployed yet (${shortFiles(others, s.group)}). Deploy ${s.group} in Stream when that's OK.`);
-          } else {
-            if (commit) {
-              await deps.api.deployGroup(s.group, commit);
-              s.cleanupCommit = commit;
+        const removed: string[] = [];
+        const keptLake: string[] = [];
+        if (mode === 'remove') {
+          if (s.routerId) {
+            await deps.api.deleteStreamOutput(s.group, s.routerId);
+            removed.push(`Output Router ${s.routerId}`);
+          }
+          // Lake Destinations this run created, unless a Route or Output Router still sends to them.
+          const lake = (s.createdOutputs ?? []).filter((id) => !s.removedOutputs?.includes(id));
+          if (lake.length) {
+            const [after, outputs] = await Promise.all([deps.api.routesTable(s.group), deps.api.streamOutputs(s.group)]);
+            for (const id of lake) {
+              if (outputUsed(id, after, outputs, s.routerId)) {
+                keptLake.push(id);
+                continue;
+              }
+              await deps.api.deleteStreamOutput(s.group, id);
+              (s.removedOutputs ??= []).push(id);
+              removed.push(`Cribl Lake Destination ${id}`);
             }
-            delete s.cleanupUncommitted;
-            log(run, deps.now(), 'info', `${verb} ${what}${commit ? `, committed ${commit.slice(0, 7)} and deployed` : ''}.`);
           }
         }
+        const files = configFiles(s.group, { router: mode === 'remove' && (!!s.routerId || removed.length > 0) });
+        const verb = mode === 'remove' ? 'Removed' : 'Disabled';
+        const what = `Route ${s.routeId}${removed.length ? `, ${removed.join(', ')}` : s.routerId && mode !== 'remove' ? ` (Output Router ${s.routerId} kept, unused)` : ''} in Worker Group ${s.group}`;
+        s.cleanupUncommitted = true;
+        s.commitFiles = files;
+        log(run, deps.now(), 'warn', `${verb} ${what}. To finish, commit ${shortFiles(files)} in Worker Group ${s.group} in Stream and deploy it; until then the group keeps running the old version.${keptLake.length ? ` Kept ${keptLake.join(', ')}: another Route or Output Router still sends to ${keptLake.length === 1 ? 'it' : 'them'}.` : ''}${s.createdDatasets?.length && mode === 'remove' ? ` The Lake ${s.createdDatasets.length === 1 ? 'dataset' : 'datasets'} ${s.createdDatasets.join(', ')} and ${s.createdDatasets.length === 1 ? 'its' : 'their'} events stay in Lake.` : ''}${s.enabledSource ? ` The Cribl HTTP Source ${CRIBL_HTTP_ID} stays on.` : ''}`);
         s.cleanup = 'completed';
         s.written = mode === 'disable';
         delete s.error;
@@ -393,6 +359,12 @@ export async function cleanupStreamRouting(run: Run, deps: EngineDeps): Promise<
   }
 }
 
+/** Whether a Route (other than one being removed) or another Output Router still sends to a Destination. */
+function outputUsed(id: string, table: RoutesTable, outputs: Record<string, unknown>[], ownRouter?: string): boolean {
+  if ((table.routes ?? []).some((r) => r.output === id)) return true;
+  return outputs.some((o) => o.id !== ownRouter && o.id !== id && JSON.stringify(o.rules ?? o.conf ?? '').includes(`"${id}"`));
+}
+
 /** A run that becomes active again (Retry, Deliver again) needs its Routes back. */
 export function reactivateRouting(run: Run): void {
   for (const s of run.streamSetup ?? []) {
@@ -408,6 +380,8 @@ export function reactivateRouting(run: Run): void {
     delete s.baseVersion;
     delete s.othersUndeployed;
     delete s.cleanupUncommitted;
+    delete s.removedOutputs;
+    delete s.commitFiles;
     if (s.shared) delete s.written;
     routingRetryDone(s);
   }

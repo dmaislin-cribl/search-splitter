@@ -4,6 +4,7 @@
 import { describeCheck, describeLate } from './countCheck.js';
 import { rowLimitApplies } from './limits.js';
 import { leafChunks } from './chunking.js';
+import { readOnlyQuery } from './jobs.js';
 import { exportCleanQuery } from './query.js';
 import type { Run } from './types.js';
 
@@ -14,6 +15,8 @@ export interface Check {
   label: string;
   state: CheckState;
   detail: string;
+  /** Not turned on for this run (e.g. Verify counts off): left out of the run's verdict. */
+  optional?: boolean;
 }
 
 export interface Gap {
@@ -94,7 +97,7 @@ export function validateRun(run: Run): Check[] {
       id: 'dropped',
       label: 'No events dropped by send',
       state: dropped ? 'fail' : reported < leaves.length ? 'unknown' : 'pass',
-      detail: `${n(sent)} delivered, ${n(dropped)} dropped${reported < leaves.length ? `; ${n(leaves.length - reported)} chunks reported no send metrics` : ''}.`,
+      detail: `${n(sent)} delivered, ${n(dropped)} dropped${reported < leaves.length ? `; ${n(leaves.length - reported)} ${leaves.length - reported === 1 ? "chunk" : "chunks"} reported no send metrics` : ''}.`,
     });
   }
 
@@ -161,6 +164,7 @@ export function validateRun(run: Run): Check[] {
   checks.push({
     id: 'source-counts',
     label: "Each chunk's events match the source",
+    optional: !run.config.verifyCounts,
     state: !run.config.verifyCounts
       ? 'unknown'
       : !cc || cc.state === 'pending' || cc.state === 'running'
@@ -200,4 +204,116 @@ export function validateRun(run: Run): Check[] {
     });
   }
   return checks;
+}
+
+// ---- Chunk by chunk, and the run's verdict ---------------------------------------------------------
+
+export type Verdict = 'verified' | 'review' | 'unchecked';
+
+export interface ChunkVerdict {
+  id: string;
+  verdict: Verdict;
+  /** Plain reasons; empty when the counts agree. */
+  reasons: string[];
+}
+
+/** What one chunk's evidence says: counted, not cut off, nothing dropped, matching the source. */
+export function chunkVerdicts(run: Run): ChunkVerdict[] {
+  const d = run.config.delivery;
+  const mismatched = new Set(run.countCheck?.mismatched ?? []);
+  const grew = new Map((run.lateCheck?.grew ?? []).map((g) => [g.id, g]));
+  const finished = run.status !== 'running' && run.status !== 'paused' && run.status !== 'waiting_to_send';
+  return leafChunks(run.chunks).map((c) => {
+    const review: string[] = [];
+    const missing: string[] = [];
+    if (c.status !== 'completed') {
+      (finished ? review : missing).push(finished ? `Did not complete (${c.status}).` : 'Not finished yet.');
+    } else {
+      if (c.maybeTruncated) review.push(`Reached the row limit (${n(run.config.rowLimit)}), so it may be incomplete.`);
+      if (c.droppedCount) review.push(`${n(c.droppedCount)} events dropped by ${d === 'export' ? 'export' : 'send'}.`);
+      if (mismatched.has(c.id)) review.push(`The source count (${c.check?.source === undefined ? '?' : n(c.check.source)}) differs from what was ${d === 'lake' ? 'cached' : d === 'search' ? 'found' : 'delivered'}.`);
+      const g = grew.get(c.id);
+      if (g) review.push(`Gained ${n(g.after - g.before)} events after it ran (late data).`);
+      if (d === 'direct' && c.sentCount === undefined) missing.push('Cribl reported no send metrics. Try Refresh counts from Cribl.');
+      else if (d === 'export' && c.sentCount === undefined && c.eventCount === undefined) missing.push('Cribl reported no export statistics. Try Refresh counts from Cribl.');
+      else if (d === 'lake' && c.eventCount === undefined) missing.push(run.cache?.verify === 'completed' ? 'Not counted in the cache.' : 'Counted in the cache once every chunk is saved.');
+      else if (d === 'search' && c.eventCount === undefined) missing.push('Cribl reported no result count. Try Refresh counts from Cribl.');
+      if (c.countIsMinimum) missing.push('The count is a minimum (the job kept only part of the results).');
+    }
+    return { id: c.id, verdict: review.length ? 'review' : missing.length ? 'unchecked' : 'verified', reasons: [...review, ...missing] };
+  });
+}
+
+export interface RunVerdict {
+  verdict: Verdict | 'no-send';
+  title: string;
+  text: string;
+  verified: number;
+  total: number;
+}
+
+/** One line for the whole run: nothing lost, something to look at, or not enough evidence yet. */
+export function runVerdict(run: Run, checks = validateRun(run), chunks = chunkVerdicts(run)): RunVerdict {
+  const verified = chunks.filter((c) => c.verdict === 'verified').length;
+  const base = { verified, total: chunks.length };
+  const counted = checks.filter((c) => !c.optional);
+  if (counted.some((c) => c.state === 'fail') || chunks.some((c) => c.verdict === 'review')) {
+    return { ...base, verdict: 'review', title: 'Some evidence needs review', text: 'At least one check or chunk failed. See the checks and the chunks marked Needs review below.' };
+  }
+  const complete = !counted.some((c) => c.state === 'unknown') && chunks.every((c) => c.verdict === 'verified');
+  if (run.config.delivery === 'search') {
+    return complete
+      ? { ...base, verdict: 'no-send', title: 'Every window was searched', text: 'This run has no send step, so only the time coverage, completion and row-limit checks apply. They all passed.' }
+      : { ...base, verdict: 'unchecked', title: 'Not fully verified', text: 'Some evidence is not available yet. A run that is unfinished, or whose counts Cribl did not report, cannot be fully verified.' };
+  }
+  return complete
+    ? { ...base, verdict: 'verified', title: 'No dropped data found', text: 'Every window is covered, every chunk completed, no row limit was reached, and the counts agree.' }
+    : { ...base, verdict: 'unchecked', title: 'Not fully verified', text: 'Some evidence is not available yet. A run that is unfinished, or whose statistics Cribl did not report, cannot be fully verified.' };
+}
+
+/** Chunks whose missing counts Refresh counts from Cribl can read again from their search jobs. */
+export function refreshableChunks(run: Run): string[] {
+  const d = run.config.delivery;
+  return leafChunks(run.chunks)
+    .filter((c) => c.status === 'completed' && !!c.jobId)
+    .filter((c) => (d === 'direct' ? c.sentCount === undefined : d === 'export' ? c.sentCount === undefined && c.eventCount === undefined : d === 'search' ? c.eventCount === undefined : false))
+    .map((c) => c.id);
+}
+
+// ---- First and last events of a chunk ----------------------------------------------------------------
+
+/** Rows read at each end of a chunk's window. */
+export const EDGE_ROWS = 5;
+
+/**
+ * The two read-only searches behind "first and last events": the run's query over the chunk's
+ * window, with any send or export stage removed, sorted by _time each way.
+ */
+export function edgeQueries(query: string): { first: string; last: string } {
+  const base = readOnlyQuery(query).query;
+  return { first: `${base} | sort by _time asc | limit ${EDGE_ROWS}`, last: `${base} | sort by _time desc | limit ${EDGE_ROWS}` };
+}
+
+/** _time of a result row in epoch seconds (Cribl returns seconds, sometimes as a string or with ms). */
+export function rowTime(r: Record<string, unknown> | undefined): number | undefined {
+  const v = r?._time;
+  const t = typeof v === 'number' ? v : typeof v === 'string' && v.trim() ? Number(v) : NaN;
+  if (!Number.isFinite(t)) return undefined;
+  return t > 1e11 ? t / 1000 : t;
+}
+
+export type EdgeVerdict =
+  | { state: 'inside' | 'outside'; earliest: number; latest: number }
+  | { state: 'empty' }
+  | { state: 'no-time' };
+
+/** Do the window's earliest and latest events fall inside it (start included, end excluded)? */
+export function edgeVerdict(first: Record<string, unknown>[], last: Record<string, unknown>[], from: number, to: number): EdgeVerdict {
+  if (!first.length && !last.length) return { state: 'empty' };
+  const times = [...first, ...last].map(rowTime);
+  if (times.some((t) => t === undefined)) return { state: 'no-time' };
+  const ts = times as number[];
+  const earliest = Math.min(...ts);
+  const latest = Math.max(...ts);
+  return { state: earliest >= from && latest < to ? 'inside' : 'outside', earliest, latest };
 }

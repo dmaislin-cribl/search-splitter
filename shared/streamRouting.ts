@@ -290,22 +290,16 @@ export async function readPreflight(
   return { uncommitted: [...uncommittedPaths(status)].filter((f) => f.startsWith(dir)).sort(), undeployed: undeployedChanges(group, changed, status), deployed };
 }
 
-/** Pre-flight advice for one routed target: which files block an auto commit, and what a deploy publishes. */
+/** Pre-flight advice for one routed target: what the user will commit and deploy, and what else that publishes. */
 export function preflightAdvice(p: Preflight, s: Pick<StreamSetup, 'group' | 'routerId' | 'lakeOutputs'>, r: StreamRouting): { level: 'ok' | 'warning' | 'danger'; text: string } {
   const files = configFiles(s.group, { router: touchesOutputs(s), input: !!r.enableSource });
   const blocked = p.uncommitted.filter((f) => files.includes(f));
-  if ((r.deploy ?? 'auto') === 'manual') {
-    return { level: 'ok', text: `The run adds the Route and waits. In Stream, commit ${shortFiles(files)} and deploy ${s.group}; the chunks start once ${s.group} runs that version.${p.undeployed.length ? ` Note: ${s.group} also has committed changes that aren't deployed yet (${shortFiles(p.undeployed, s.group)}); your deploy makes them live too.` : ''}` };
-  }
-  if (blocked.length) {
-    return { level: 'danger', text: `${s.group} has uncommitted changes in ${shortFiles(blocked)}, the file${blocked.length > 1 ? 's' : ''} the app would commit. The app never commits someone else's edits, so the run would stop. Choose "I'll commit and deploy in Stream", or commit or undo those changes in Stream first.` };
-  }
-  if (p.undeployed.length) {
-    return r.deployOthers
-      ? { level: 'warning', text: `${s.group} has committed changes that aren't deployed yet: ${shortFiles(p.undeployed, s.group)}. As you chose, the app's deploy makes them live too.` }
-      : { level: 'warning', text: `${s.group} has committed changes that aren't deployed yet: ${shortFiles(p.undeployed, s.group)}. Deploying the Route would make them live too, so the app commits only its own files and then waits for someone to deploy ${s.group} in Stream. Tick "Deploy them too" to let the app deploy.` };
-  }
-  return { level: 'ok', text: `Nothing else is waiting to deploy in ${s.group}. The app commits only ${shortFiles(files)} and deploys.` };
+  const hold = `The run adds what it needs and then waits on hold: in Stream, commit ${shortFiles(files)} and deploy ${s.group}, and the chunks start by themselves once ${s.group} runs that version.`;
+  const notes = [
+    blocked.length ? `${shortFiles(blocked)} already ${blocked.length === 1 ? 'has' : 'have'} someone else's uncommitted edits, so your commit includes them too; check them in Stream first.` : '',
+    p.undeployed.length ? `${s.group} also has committed changes that aren't deployed yet (${shortFiles(p.undeployed, s.group)}); your deploy makes them live too.` : '',
+  ].filter(Boolean);
+  return { level: notes.length ? 'warning' : 'ok', text: [hold, ...notes].join(' ') };
 }
 
 /** Routing problems for one send target (the same rules validateSendTarget applies). */
@@ -338,15 +332,12 @@ export interface StreamChangePlan {
   router?: { id: string; outputs: string[] };
   /** Lake datasets created first, when they don't exist yet. */
   createDatasets: Array<{ id: string; retentionDays: number }>;
-  /** Cribl Lake Destinations added (kept after the run). */
+  /** Cribl Lake Destinations added (cleanup removes the ones the run added, when it removes). */
   lakeDestinations: Array<{ id: string; dataset: string }>;
   /** The Cribl HTTP Source is turned on if it is off. */
   enableSource: boolean;
-  /** Only these files are committed. */
+  /** The files the user commits in Stream (the app never commits or deploys). */
   commitFiles: string[];
-  /** wait (the default): commit and deploy, but only commit and wait for a deploy in Stream when
-   * others' commits are pending; others: deploy even then; manual: commit and deploy nothing. */
-  deploy: 'wait' | 'others' | 'manual';
   /** What happens to the Route when the run ends. */
   afterRun: 'removed' | 'disabled' | 'kept' | 'reused';
 }
@@ -365,7 +356,6 @@ export function planStreamChanges(setups: StreamSetup[], routingFor: (s: StreamS
       lakeDestinations: (s.lakeOutputs ?? []).map((l) => ({ id: lakeOutputId(l.datasetId), dataset: l.datasetId })),
       enableSource: enable,
       commitFiles: configFiles(s.group, { router: touchesOutputs(s), input: enable }),
-      deploy: r?.deploy === 'manual' ? 'manual' : r?.deployOthers ? 'others' : 'wait',
       afterRun: s.shared ? 'reused' : (cleanupLabel(r?.cleanup ?? 'remove') as StreamChangePlan['afterRun']),
     };
   });
@@ -378,13 +368,15 @@ export function describeStreamChanges(p: StreamChangePlan): string[] {
     `${p.route.reusable ? 'Uses the reusable Route' : 'Adds Route'} ${p.route.id} at the top of the Routing table: ${p.route.pipeline === PASSTHRU ? 'passthru (events unchanged)' : `through Pipeline ${p.route.pipeline}`}, only events where ${p.route.filter}, to ${p.router ? `Output Router ${p.router.id}` : `Destination ${p.route.to}`}.${p.route.reusable ? ' If it is already in place, nothing changes and nothing is deployed.' : ''}`,
     ...(p.router ? [`Adds Output Router ${p.router.id}, copying every event to ${p.router.outputs.join(', ')}.`] : []),
     ...p.createDatasets.map((d) => `Creates Lake dataset ${d.id} (${d.retentionDays} days retention) if it doesn't exist.`),
-    ...p.lakeDestinations.map((d) => `Adds Cribl Lake Destination ${d.id}, writing to Lake dataset ${d.dataset}, if it isn't there yet. It stays after the run.`),
+    ...p.lakeDestinations.map((d) => `Adds Cribl Lake Destination ${d.id}, writing to Lake dataset ${d.dataset}, if it isn't there yet.`),
     ...(p.enableSource ? [`Turns on the Cribl HTTP Source ${CRIBL_HTTP_ID} if it is off.`] : []),
-    p.deploy === 'manual'
-      ? `Commits and deploys nothing: you commit ${files} and deploy ${p.group} in Stream; the run waits until ${p.group} runs that version.`
-      : p.deploy === 'others'
-        ? `Commits only ${files} and deploys ${p.group}. Other committed, undeployed changes in ${p.group} go live too, as you chose.`
-        : `Commits only ${files} and deploys ${p.group}. If ${p.group} has other people's committed changes that aren't deployed, it waits for a deploy in Stream instead.`,
-    p.afterRun === 'reused' ? 'The Route stays after the run for later runs to the same Destinations.' : `When the run ends, the Route is ${p.afterRun}${p.afterRun === 'kept' ? '' : ' and that change is committed the same way'}.`,
+    `Then the run is on hold: the app doesn't commit or deploy. In Stream, commit ${files} and deploy ${p.group}; the run starts sending by itself once ${p.group} runs that version.`,
+    p.afterRun === 'reused'
+      ? 'The Route stays after the run for later runs to the same Destinations.'
+      : p.afterRun === 'removed'
+        ? `When the run ends, the app removes what it added (the Route${p.router ? ', the Output Router' : ''}${p.lakeDestinations.length ? ' and any Lake Destination it created that nothing else uses' : ''}); commit and deploy ${p.group} again to finish.`
+        : p.afterRun === 'disabled'
+          ? `When the run ends, the app disables the Route; commit and deploy ${p.group} again to finish.`
+          : 'When the run ends, everything stays in Stream.',
   ];
 }

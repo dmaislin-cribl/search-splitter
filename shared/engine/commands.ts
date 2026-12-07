@@ -6,6 +6,7 @@ import { TERMINAL, rememberCancel } from './chunks.js';
 import { type EngineDeps, clone, isChunkTerminal, log, resetChunk } from './core.js';
 import { failBatch } from './delivery.js';
 import { reactivateRouting, routingRetryDone } from './stream.js';
+import { refreshCounts } from './refresh.js';
 
 /** A retried run counts again from scratch, including its late recount. */
 function clearLateCheck(run: Run): void {
@@ -195,6 +196,12 @@ export async function applyCommand(input: Run, cmd: Command, deps: EngineDeps): 
         }
       }
       if (n) log(run, now, 'info', `Stream Route cleanup requested by ${cmd.by ?? 'user'}.`);
+      break;
+    }
+    case 'refreshCounts': {
+      const r = await refreshCounts(run, deps);
+      run.countsRefresh = { at: now, ...r };
+      log(run, now, 'info', r.updated || r.missing ? `Refresh counts from Cribl: updated ${r.updated} ${r.updated === 1 ? 'chunk' : 'chunks'}${r.missing ? `; Cribl no longer has statistics for ${r.missing}` : ''}.` : 'Refresh counts from Cribl: nothing to update.');
       break;
     }
     case 'deleteCache': {

@@ -13,6 +13,7 @@ import {
   Link,
   Modal,
   PageHeader,
+  Pill,
   Table,
   Text,
   Toast,
@@ -49,6 +50,7 @@ type Row = {
   done: number;
   total: number;
   failed: number;
+  hold?: string;
 };
 
 const DELIVERY: Record<string, string> = { search: 'Search only', direct: 'Direct to Stream', lake: 'Lake cache', export: 'Export to dataset' };
@@ -67,14 +69,19 @@ const FILTERS: { id: Filter; label: string; test: (s: RunSummary) => boolean }[]
   { id: 'all', label: 'All runs', test: () => true },
   { id: 'active', label: 'Running', test: (s) => s.status === 'running' },
   { id: 'paused', label: 'Paused', test: (s) => s.status === 'paused' },
-  { id: 'attention', label: 'Needs attention', test: (s) => s.status === 'completed_with_errors' || s.status === 'failed' || (s.status === 'running' && s.failed > 0) },
+  { id: 'attention', label: 'Needs attention', test: (s) => s.status === 'completed_with_errors' || s.status === 'failed' || (s.status === 'running' && (s.failed > 0 || !!s.streamHold?.length)) },
   { id: 'ready', label: 'Ready to send', test: (s) => s.status === 'waiting_to_send' },
   { id: 'done', label: 'Completed', test: (s) => s.status === 'completed' || s.status === 'canceled' },
 ];
 
 const columns = defineColumns<Row>([
   { id: 'name', label: 'Name', allowsHiding: false, allowsSorting: true, render: (v, r) => <Link href={`/runs/${r.id}`}>{String(v)}</Link> },
-  { id: 'status', label: 'Status', render: (v) => <RunStatusPill status={v as RunStatus} /> },
+  { id: 'status', label: 'Status', render: (v, r) => (
+    <div className="stack-xs">
+      <RunStatusPill status={v as RunStatus} />
+      {r.hold && <Pill variant="muted" appearance="warning" inline>{r.hold}</Pill>}
+    </div>
+  ) },
   { id: 'progress', label: 'Progress', render: (_v, r) => (
     <div className="stack-xs progress-cell">
       <RunProgress done={r.done} total={r.total} failed={r.failed} />
@@ -132,6 +139,7 @@ export default function RunsPage() {
         done: s.done,
         total: s.total,
         failed: s.failed,
+        hold: s.streamHold?.length ? (s.streamHold.some((h) => h.awaiting === 'commit') ? 'On hold: commit and deploy in Stream' : 'On hold: deploy in Stream') : undefined,
       }));
   }, [all, filter, text]);
 

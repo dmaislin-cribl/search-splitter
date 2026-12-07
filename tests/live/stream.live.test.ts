@@ -5,13 +5,16 @@
 //   shapes. Changes nothing.
 //
 //   Writes (LIVE=1 LIVE_STREAM=1): a Direct to Stream run on GROUP (default `default`) that routes
-//   to Destination `devnull` through one Route search_splitter_<run>_send. The engine adds the Route,
-//   commits only pipelines/route.yml, DEPLOYS THE GROUP, sends a few hundred sample events, removes the Route,
-//   commits and deploys again. Then it checks that the Routing table is exactly as it was.
+//   to Destination `devnull` through one Route search_splitter_<run>_send. The engine adds the Route
+//   and holds the run; the app never commits or deploys, so the test then plays the user: it
+//   commits only pipelines/route.yml and DEPLOYS THE GROUP. The run sends a few hundred sample
+//   events, cleanup removes the Route, and the test commits and deploys again. Then it checks that
+//   the Routing table is exactly as it was.
 //   With LIVE_STREAM_LAKE=1 a second run routes to Lake dataset search_splitter_livetest (created with
 //   1 day of retention) through the Lake Destination search_splitter_lake_search_splitter_livetest.
 //   Both are kept for later runs unless LIVE_CLEANUP_LAKE=1 (then the Destination is deleted,
-//   outputs.yml committed and deployed, and the dataset deleted).
+//   outputs.yml committed and deployed, and the dataset deleted). A Lake Destination the run itself
+//   created is removed by its cleanup.
 //
 //   Same credentials as cribl.live.test.ts: CRIBL_CLIENT_ID, CRIBL_CLIENT_SECRET, CRIBL_ORG,
 //   optional CRIBL_WORKSPACE (main), LIVE_DATASET (cribl_search_sample), LIVE_GROUP (default).
@@ -59,14 +62,41 @@ function shape(v: unknown, depth = 0): unknown {
 
 const routeIds = (t: { routes: { id?: unknown }[] }) => t.routes.map((r) => String(r.id));
 
-async function drive(run: Run, deps: { api: CriblApi; store: RunStore }, maxMs: number): Promise<Run> {
+type Raw = (url: string, init?: RequestInit) => Promise<Response>;
+
+/** What the user does in Stream (the app never does it): commit only these files and deploy. */
+async function userCommitAndDeploy(c: { raw: Raw; base: string }, files: string[], message: string): Promise<string | undefined> {
+  const json = { 'content-type': 'application/json' };
+  const res = await c.raw(`${c.base}/version/commit`, { method: 'POST', headers: json, body: JSON.stringify({ message, group: GROUP, effective: true, files }) });
+  if (!res.ok) throw new Error(`commit: HTTP ${res.status} ${await res.text()}`);
+  const commit: string | undefined = (await res.json())?.items?.[0]?.commit;
+  if (!commit) return undefined;
+  const dep = await c.raw(`${c.base}/products/stream/groups/${encodeURIComponent(GROUP)}/deploy`, { method: 'PATCH', headers: json, body: JSON.stringify({ version: commit }) });
+  if (!dep.ok) throw new Error(`deploy: HTTP ${dep.status} ${await dep.text()}`);
+  log('user committed and deployed', commit.slice(0, 7), files.join(', '));
+  return commit;
+}
+
+async function drive(run: Run, deps: { api: CriblApi; store: RunStore; raw: Raw; base: string }, maxMs: number): Promise<Run & { userCommits: string[] }> {
   await deps.store.saveRun(run);
   let r = run;
+  const userCommits: string[] = [];
   const t0 = Date.now();
   for (;;) {
     r = (await driveRun(run.id, { ...deps, engine: 'browser' }))!;
     const s = r.streamSetup?.[0];
-    if (r.status !== 'running' && (!s || ['completed', 'failed', 'skipped'].includes(s.cleanup))) return r;
+    // On hold for the user: commit and deploy what the app added.
+    if (s?.awaiting === 'commit' && !userCommits.length) {
+      const c = await userCommitAndDeploy(deps, configFiles(GROUP, { router: !!s.routerId || !!s.createdOutputs?.length, input: !!s.enabledSource }), `Search Splitter live test: route for ${run.id}`);
+      if (c) userCommits.push(c);
+    }
+    if (r.status !== 'running' && (!s || ['completed', 'failed', 'skipped'].includes(s.cleanup))) {
+      if (s?.cleanupUncommitted) {
+        const c = await userCommitAndDeploy(deps, configFiles(GROUP, { router: !!s.routerId || !!s.removedOutputs?.length }), `Search Splitter live test: cleanup for ${run.id}`);
+        if (c) userCommits.push(c);
+      }
+      return Object.assign(r, { userCommits });
+    }
     if (Date.now() - t0 > maxMs) throw new Error(`still going after ${maxMs / 1000}s: ${r.status} ${JSON.stringify(s)}`);
     await new Promise((res) => setTimeout(res, 5000));
   }
@@ -111,23 +141,22 @@ async function expectRouteFileIn(api: CriblApi, commit: string | undefined) {
   expect(files.some((f) => f.endsWith('pipelines/route.yml'))).toBe(true);
 }
 
-describe.skipIf(!writes)(`live Stream: route to devnull on ${GROUP} (WRITES: commits and deploys ${GROUP})`, () => {
+describe.skipIf(!writes)(`live Stream: route to devnull on ${GROUP} (WRITES: the test commits and deploys ${GROUP} as the user)`, () => {
   beforeAll(async () => {
-    const { api } = await connect();
+    const c = await connect();
+    const { api } = c;
     const table = await api.routesTable(GROUP);
     // An interrupted Lake case can leave its Lake Destination created but uncommitted in outputs.yml.
     const st = await api.versionStatus(GROUP);
     const outputsFile = `groups/${GROUP}/local/cribl/outputs.yml`;
     if (uncommittedPaths(st).has(outputsFile) && (await api.streamOutputs(GROUP)).some((o) => o.id === lakeOutputId(LAKE_DS))) {
-      const c = await api.commitFiles(GROUP, [outputsFile], `Search Splitter live test: commit the test Lake Destination ${lakeOutputId(LAKE_DS)} left by an interrupted run`);
-      if (c) await api.deployGroup(GROUP, c);
-      log('committed the leftover test Lake Destination', lakeOutputId(LAKE_DS), c?.slice(0, 7));
+      const done = await userCommitAndDeploy(c, [outputsFile], `Search Splitter live test: commit the test Lake Destination ${lakeOutputId(LAKE_DS)} left by an interrupted run`);
+      log('committed the leftover test Lake Destination', lakeOutputId(LAKE_DS), done?.slice(0, 7));
     }
     const stale = table.routes.map((r) => String(r.id)).filter((id) => LEFTOVER.test(id));
     if (!stale.length) return;
     await api.saveRoutesTable(GROUP, stale.reduce((t, id) => withoutRoute(t, id, 'remove'), table));
-    const commit = await api.commitFiles(GROUP, configFiles(GROUP, {}), `Search Splitter live test: remove leftover test Routes ${stale.join(', ')}`);
-    if (commit) await api.deployGroup(GROUP, commit);
+    const commit = await userCommitAndDeploy(c, configFiles(GROUP, {}), `Search Splitter live test: remove leftover test Routes ${stale.join(', ')}`);
     log('removed leftover test Routes', stale.join(', '), 'commit', commit?.slice(0, 7));
   }, 120_000);
 
@@ -135,7 +164,7 @@ describe.skipIf(!writes)(`live Stream: route to devnull on ${GROUP} (WRITES: com
     const deps = await connect();
     const before = await deps.api.routesTable(GROUP);
     const pre = await readPreflight(deps.api, GROUP);
-    if (pre.undeployed.length) log(`${GROUP} has ${pre.undeployed.length} undeployed files from others; the run will wait for a deploy (deployOthers is off)`);
+    if (pre.undeployed.length) log(`${GROUP} has ${pre.undeployed.length} undeployed files from others; the test's deploy makes them live too`);
     const now = Math.floor(Date.now() / 1000);
     const latest = now - (now % 60) - 300;
     const routing: StreamRouting = { mode: 'route', outputs: ['devnull'], cleanup: 'remove' };
@@ -145,14 +174,18 @@ describe.skipIf(!writes)(`live Stream: route to devnull on ${GROUP} (WRITES: com
     );
     const r = await drive(run, deps, 10 * 60_000);
     const s = r.streamSetup![0];
-    log('run', r.status, 'setup', s.state, 'commit', s.commit?.slice(0, 7), 'cleanup', s.cleanup, s.cleanupCommit?.slice(0, 7), s.error ?? '');
+    log('run', r.status, 'setup', s.state, 'cleanup', s.cleanup, 'user commits', r.userCommits.map((c) => c.slice(0, 7)).join(', '), s.error ?? '');
     log('chunks', r.chunks.map((c) => `${c.id}:${c.status}:${c.sentCount ?? c.eventCount ?? '?'}`).join(' '));
     for (const l of r.log.filter((x) => x.level !== 'info')) log('log', l.level, l.message);
     expect(s.state).toBe('ready');
     expect(r.status).toBe('completed');
     expect(s.cleanup).toBe('completed');
-    await expectRouteFileIn(deps.api, s.commit);
-    await expectRouteFileIn(deps.api, s.cleanupCommit);
+    // The app itself committed and deployed nothing.
+    expect(s.commit).toBeUndefined();
+    expect(s.cleanupCommit).toBeUndefined();
+    expect(r.log.some((l) => /On hold: added Route/.test(l.message))).toBe(true);
+    expect(r.userCommits).toHaveLength(2);
+    for (const c of r.userCommits) await expectRouteFileIn(deps.api, c);
     const after = await deps.api.routesTable(GROUP);
     expect(routeIds(after)).toEqual(routeIds(before));
     expect(JSON.stringify(after.routes)).toBe(JSON.stringify(before.routes));
@@ -172,16 +205,15 @@ describe.skipIf(!writes)(`live Stream: route to devnull on ${GROUP} (WRITES: com
     const s = r.streamSetup![0];
     log('lake run', r.status, s.state, s.cleanup, s.error ?? '');
     expect(r.status).toBe('completed');
-    await expectRouteFileIn(deps.api, s.commit);
-    // outputs.yml is in the commit only when this run created the Lake Destination.
-    if (s.createdOutputs?.length) expect((await deps.api.commitFilesOf(GROUP, s.commit!)).some((f) => f.endsWith('outputs.yml'))).toBe(true);
+    expect(s.commit).toBeUndefined();
+    await expectRouteFileIn(deps.api, r.userCommits[0]);
+    // A Lake Destination this run created is removed by its cleanup; one that was already there stays.
     const outputs = await deps.api.streamOutputs(GROUP);
-    expect(outputs.some((o) => o.id === lakeOutputId(LAKE_DS))).toBe(true);
+    expect(outputs.some((o) => o.id === lakeOutputId(LAKE_DS))).toBe(!s.createdOutputs?.length);
     expect(routeIds(await deps.api.routesTable(GROUP))).toEqual(routeIds(before));
     if (env.LIVE_CLEANUP_LAKE === '1') {
       await deps.api.deleteStreamOutput(GROUP, lakeOutputId(LAKE_DS));
-      const commit = await deps.api.commitFiles(GROUP, [`groups/${GROUP}/local/cribl/outputs.yml`], 'Search Splitter live test: remove the test Lake Destination');
-      if (commit) await deps.api.deployGroup(GROUP, commit);
+      await userCommitAndDeploy(deps, [`groups/${GROUP}/local/cribl/outputs.yml`], 'Search Splitter live test: remove the test Lake Destination');
       await deps.api.deleteDataset('default', LAKE_DS).catch((e: unknown) => log('dataset delete', String(e)));
       log('removed', lakeOutputId(LAKE_DS), 'and', LAKE_DS);
     } else log('kept', lakeOutputId(LAKE_DS), 'and dataset', LAKE_DS, '(LIVE_CLEANUP_LAKE=1 removes them)');
