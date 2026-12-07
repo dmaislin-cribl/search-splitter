@@ -5,6 +5,9 @@ latest release is kept. The release workflow takes its notes from the section fo
 
 ## 1.3.5
 
+- **Fixed: macOS junk in the package.** Packages built on a Mac held hidden `._*` files (AppleDouble)
+  next to every file. `npm run package` now sets `COPYFILE_DISABLE=1`, and `verify-package` reads the
+  archive itself and fails on them.
 - **License:** Apache-2.0 (`LICENSE`, package.json `license`).
 - **Safer Stream changes:** one run at a time changes a Worker Group's Routing table (a KV lease),
   and each write is read back and re-applied if someone else saved Routes at the same moment (up to

@@ -13,7 +13,7 @@
     "test": "node scripts/check-auth-mode.mjs && vitest run",
     "typecheck": "tsc -b",
     "preview": "vite preview",
-    "package": "apps package",
+    "package": "COPYFILE_DISABLE=1 apps package",
     "test:live": "LIVE=1 vitest run tests/live",
     "lint": "oxlint",
     "check": "npm run lint && npm run typecheck && npm test && npm run check:leaks",
