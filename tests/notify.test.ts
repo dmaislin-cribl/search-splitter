@@ -318,6 +318,17 @@ describe('alert tests and alert search cleanup', () => {
     expect(t.cribl.saved.has(alertSavedSearchId(bell))).toBe(true);
   });
 
+  it('cleanup stays within the calls it is given and leaves the rest for the next check', async () => {
+    const t = setup({});
+    const now = 1_800_000_000_000;
+    for (const tg of [slack, bell]) t.cribl.saved.set(alertSavedSearchId(tg), alertSavedSearch(tg));
+    expect(await cleanupAlertSearches(t.api, t.store.kv, now, 1)).toEqual({ deleted: [], errors: [] });
+    expect(t.cribl.saved.size).toBe(2);
+    expect((await cleanupAlertSearches(t.api, t.store.kv, now, 3)).deleted).toHaveLength(1);
+    expect((await cleanupAlertSearches(t.api, t.store.kv, now)).deleted).toHaveLength(1);
+    expect(t.cribl.saved.size).toBe(0);
+  });
+
   it('a run alert marks its alert searches, so cleanup keeps them', async () => {
     const t = setup({ alert: { on: 'always', notify: [slack] } });
     await t.store.saveRun(t.run);

@@ -31,8 +31,18 @@ describe('backend engine endpoint', () => {
     const cribl = new FakeCribl();
     vi.stubGlobal('fetch', cribl.fetch);
     vi.useFakeTimers();
+    vi.setSystemTime(Date.UTC(2026, 11, 6, 12, 3));
     // One list for due schedules, one for active runs.
     expect(await tick()).toMatchObject({ idle: true, calls: 2 });
+  });
+
+  it('checks for idle alert searches every 10 minutes, within the call budget', async () => {
+    const cribl = new FakeCribl();
+    vi.stubGlobal('fetch', cribl.fetch);
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.UTC(2026, 11, 6, 12, 10));
+    // Plus one list of saved searches and one of alert markers.
+    expect(await tick()).toMatchObject({ idle: true, calls: 4 });
   });
 
   it('drives a server-side run to completion across cron ticks with no browser', async () => {
@@ -40,6 +50,8 @@ describe('backend engine endpoint', () => {
     cribl.planner = () => ({ polls: 1, final: 'completed', count: 3 });
     vi.stubGlobal('fetch', cribl.fetch);
     vi.useFakeTimers();
+    // A cleanup minute, so the alert search check shares the budget with the run.
+    vi.setSystemTime(Date.UTC(2026, 11, 6, 12, 0));
     const store = new RunStore(new KvStore(cribl.fetch, '/api/v1'));
     await store.saveRun(createRun(config({ latest: 1_000 + 10 * 86_400, concurrency: 3 }), 'backend', 'r1', Date.now()));
 

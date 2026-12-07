@@ -14,7 +14,7 @@ import { CallBudget, CriblApi } from '../shared/api.js';
 import { driveRun } from '../shared/driver.js';
 import { ApiStats, HEALTH_KEY, nextHealth, waitingReason, type EngineHealth, type WaitingRun } from '../shared/health.js';
 import { fireDueSchedules } from '../shared/scheduler.js';
-import { ALERT_CLEANUP_EVERY_MIN, cleanupAlertSearches } from '../shared/alertCleanup.js';
+import { cleanupAlertSearches, isAlertCleanupMinute } from '../shared/alertCleanup.js';
 import { KvStore, RunStore } from '../shared/store.js';
 import { API_BASE, APP_ID, CALL_BUDGET_PER_TICK, ENGINE_VERSION, LEASE_TTL_MS, TICK_WORK_MS } from './env.js';
 
@@ -51,14 +51,21 @@ export async function onRequest(request: Request, context: Context): Promise<Res
 
   // Every 10 minutes: delete the app's alert saved searches that no alert used for 30 minutes, so
   // they don't keep searching every 5 minutes (they are created again when an alert needs one).
-  if (Math.floor(started / 60_000) % ALERT_CLEANUP_EVERY_MIN === 0) {
-    await cleanupAlertSearches(api, store.kv, started)
+  // It runs after the runs, from what is left of the call budget, so it never slows a run.
+  // The Health document write after the runs takes two calls; keep them.
+  const HEALTH_WRITE_CALLS = 2;
+  const cleanup = async () => {
+    if (!isAlertCleanupMinute(started)) return;
+    await cleanupAlertSearches(api, store.kv, started, budget.remaining - HEALTH_WRITE_CALLS)
       .then((r) => (r.deleted.length || r.errors.length) && console.info('alert searches cleanup', r))
       .catch((e) => console.warn('alert searches cleanup failed', { error: e instanceof Error ? e.message : String(e) }));
-  }
+  };
 
   // Cheap idle path: one KV list call per minute when nothing is running.
-  if (!(await store.activeRunIds('backend')).length) return json({ ok: true, idle: true, scheduled: fired.started, calls: budget.used });
+  if (!(await store.activeRunIds('backend')).length) {
+    await cleanup();
+    return json({ ok: true, idle: true, scheduled: fired.started, calls: budget.used });
+  }
 
   if (!(await store.acquireLease('backend', holder, LEASE_TTL_MS))) {
     return json({ ok: true, skipped: 'another tick is running' }, 202);
@@ -98,6 +105,7 @@ export async function onRequest(request: Request, context: Context): Promise<Res
   } finally {
     await store.releaseLease('backend', holder).catch(() => undefined);
   }
+  await cleanup();
   const tick = { passes, driven, calls: budget.used, ms: Date.now() - started, scheduled: fired.started.length };
   // One structured line per tick, searchable in the app's logs.
   console.info('tick complete', { ...tick, errors: errors.length, api: stats.byClass });

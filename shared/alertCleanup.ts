@@ -63,14 +63,28 @@ export async function deleteAlertSearch(api: Pick<CriblApi, 'deleteSavedSearch'>
   await Promise.all(keys.map((k) => kv.delete(k)));
 }
 
-/** Deletes idle alert searches, and markers older than the newest one per search. */
-export async function cleanupAlertSearches(api: CleanupApi, kv: Kv, now: number): Promise<{ deleted: string[]; errors: string[] }> {
+/** The Cribl API calls a cleanup needs before it deletes anything (list saved searches, list markers). */
+export const ALERT_CLEANUP_MIN_CALLS = 2;
+
+/** True on the minutes the backend checks for idle alert searches. */
+export const isAlertCleanupMinute = (now: number) => Math.floor(now / 60_000) % ALERT_CLEANUP_EVERY_MIN === 0;
+
+/**
+ * Deletes idle alert searches, and markers older than the newest one per search. `maxCalls` caps
+ * the Cribl API calls it makes (the backend gives it what is left of the tick's budget); what it
+ * can't delete now waits for the next check.
+ */
+export async function cleanupAlertSearches(api: CleanupApi, kv: Kv, now: number, maxCalls = Infinity): Promise<{ deleted: string[]; errors: string[] }> {
+  if (maxCalls < ALERT_CLEANUP_MIN_CALLS) return { deleted: [], errors: [] };
+  let left = maxCalls - ALERT_CLEANUP_MIN_CALLS;
   const [ids, keys] = await Promise.all([api.listSavedSearchIds(ALERT_SEARCH_PREFIX), kv.keys(ALERT_MARK_PREFIX)]);
   const idle = new Set(idleAlertSearches(ids, keys, now));
   const last = lastAlertTimes(keys);
   const deleted: string[] = [];
   const errors: string[] = [];
   for (const id of idle) {
+    if (left < 1) break;
+    left--;
     try {
       await api.deleteSavedSearch(id);
       deleted.push(id);
@@ -84,6 +98,6 @@ export async function cleanupAlertSearches(api: CleanupApi, kv: Kv, now: number)
     if (!m) return true;
     return deleted.includes(m[1]) || !ids.includes(m[1]) || Number(m[2]) < (last.get(m[1]) ?? 0);
   });
-  await Promise.all(stale.map((k) => kv.delete(k).catch(() => undefined)));
+  await Promise.all(stale.slice(0, Math.max(0, left)).map((k) => kv.delete(k).catch(() => undefined)));
   return { deleted, errors };
 }
