@@ -3,6 +3,21 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.10
+
+- **New runs to Stream use a reusable Route by default.** *A reusable Route for every run to these
+  Destinations* (one per Worker Group, Destination set and Pipeline) is now preselected on New run
+  and is what the AI agent uses unless asked otherwise. The first run adds it and waits for one
+  commit and deploy. Later runs, including scheduled ones, find it in place and start at once, with
+  nothing to commit, deploy or clean up. *A Route just for this run* (two commits and deploys,
+  nothing left in Stream) is still one click away. Runs, templates and schedules saved earlier keep
+  the Route they had. The Start confirmation says which one applies and how many commits and
+  deploys it means.
+- **Check spam for alert email.** Alerts and Send test email now remind you that spam filters often
+  catch these automated messages: check your Spam or Junk folder and mark one Not spam. A Gmail
+  inbox was filing `system_email` alerts there. Help and README say so first under *No email?*, and
+  explain that an OK from Send test email means Cribl's mail service accepted the message at once.
+
 ## 1.3.9
 
 - **Clear steps whenever Stream needs you.** Routing a replay to Stream needs two commits and deploys

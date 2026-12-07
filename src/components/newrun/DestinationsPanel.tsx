@@ -7,7 +7,7 @@ import { CUSTOM_URL_GROUP } from '../../../shared/query';
 import { BATCH_MAX_CHUNKS, BATCH_MAX_EVENTS, DEST_KIND_LABEL, MAX_DESTINATIONS } from '../../../shared/deliver';
 import { CACHE_DATASET_PREFIX, type CacheDestKind, type CacheDestination, type ExportCreate, type LakeSearchVersion } from '../../../shared/types';
 import { LakeVersionField } from './parts';
-import StreamTargetPanel, { DEFAULT_ROUTING } from './StreamTargetPanel';
+import StreamTargetPanel, { DEFAULT_ROUTING, loadedRouting } from './StreamTargetPanel';
 
 interface Props {
   value: CacheDestination[];
@@ -102,7 +102,7 @@ export default function DestinationsPanel({ value, onChange, groupItems, runId, 
                 items={groupItems}
                 canSearch
                 value={d.send?.group ?? 'default'}
-                onChange={(k: Key | null) => k && set(i, { ...d, send: { group: String(k), url: String(k) === CUSTOM_URL_GROUP ? d.send?.url ?? '' : undefined, tee: false, routing: { ...DEFAULT_ROUTING, ...d.send?.routing, outputs: String(k) === d.send?.group ? d.send?.routing?.outputs ?? [] : [] } } })}
+                onChange={(k: Key | null) => k && set(i, { ...d, send: { group: String(k), url: String(k) === CUSTOM_URL_GROUP ? d.send?.url ?? '' : undefined, tee: false, routing: { ...loadedRouting(d.send?.routing), outputs: String(k) === d.send?.group ? d.send?.routing?.outputs ?? [] : [] } } })}
               />
             )}
             {d.kind === 'lake' && !d.export?.create && (

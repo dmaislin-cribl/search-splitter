@@ -1,7 +1,7 @@
 import { Alert, Button, Radio, RadioGroup, SelectField, Text, TextField, type Key } from '@capra/core';
 import CreateTargetModal from './CreateTargetModal';
 import { useEffect, useState } from 'react';
-import { ALERT_DELAY_TEXT, NOTIFY_TYPES, normalizeRecipients, pickableTargets, SYSTEM_EMAIL_TARGET, SYSTEM_MESSAGES_TARGET, systemTestMessage, validateNotify, type NotificationTarget } from '../../shared/notify';
+import { ALERT_DELAY_TEXT, EMAIL_SPAM_TIP, NOTIFY_TYPES, normalizeRecipients, pickableTargets, SYSTEM_EMAIL_TARGET, SYSTEM_MESSAGES_TARGET, systemTestMessage, validateNotify, type NotificationTarget } from '../../shared/notify';
 import { sendTestAlert } from '../../shared/engine';
 import type { NotifyTarget, RunAlert } from '../../shared/types';
 import { markAlertSearches } from '../../shared/alertCleanup';
@@ -40,8 +40,8 @@ export default function RunAlertPanel({ when, setWhen, notify, setNotify, legacy
     try {
       await api.testNotificationTarget(id, to);
       setTests((t) => ({ ...t, [id]: { ok: id === SYSTEM_EMAIL_TARGET
-        ? 'Cribl accepted it, which for system_email does not prove it was sent. If nothing arrives in about 10 minutes (check spam), open a Cribl Support case with your organization ID, the address and the time.'
-        : 'Cribl sent it. If it does not arrive in a few minutes, check spam.' } }));
+        ? `Cribl's mail service accepted it. ${EMAIL_SPAM_TIP} If it is not there after about 10 minutes, open a Cribl Support case with your organization ID, the address and the time.`
+        : `Cribl sent it. ${EMAIL_SPAM_TIP}` } }));
     } catch (e) {
       setTests((t) => ({ ...t, [id]: { error: e instanceof Error ? e.message : String(e) } }));
     }
@@ -132,6 +132,7 @@ export default function RunAlertPanel({ when, setWhen, notify, setNotify, legacy
               {targets && !targets.length && !error ? 'No targets yet: create a Slack, Webhook, PagerDuty, Amazon SNS or Email target here.' : 'Create a Slack, Webhook, PagerDuty, Amazon SNS or Email target without leaving the app.'}
             </Text>
           </div>
+          {emails.length > 0 && <Text variant="body-sm-normal" color="subtle">{EMAIL_SPAM_TIP}</Text>}
           {emails.map((n) => (
             <div key={n.id} className="field-pair">
               <TextField label={`Email recipients for ${n.id}`} value={n.to ?? ''} onChange={(v) => setTo(n.id, v)} placeholder="ops@example.com, oncall@example.com" />

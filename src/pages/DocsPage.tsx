@@ -481,10 +481,11 @@ export default function DocsPage() {
           <em>Alert searches</em>, with <em>Delete</em>. Older runs that sent their alert to Stream still do. Every notification also shows in System Messages.
         </p>
         <p>
-          <strong>No email?</strong> Open Logs: &quot;Cribl sent the alert notification …&quot; means it left Cribl, and delivery happens outside
+          <strong>No email?</strong> First check your Spam or Junk folder: spam filters often catch these automated messages. Mark one
+          <em>Not spam</em> (or add a filter for <code>criblcloud.email</code>) so later ones reach your inbox. Then open Logs: &quot;Cribl sent the alert notification …&quot; means it left Cribl, and delivery happens outside
           your workspace. Use <em>Send test email</em>. The Cribl.Cloud <code>system_email</code> target sends from
-          <code>do-not-reply@…criblcloud.email</code>, so check spam and allow that domain; it needs an Enterprise plan. Cribl answers OK to a <code>system_email</code> test even when its
-          managed email is off, so if nothing arrives, open a Cribl Support case with your organization ID, the address and the time.
+          <code>do-not-reply@…criblcloud.email</code>, so check spam and allow that domain; it needs an Enterprise plan. An OK from a <code>system_email</code> test means Cribl&apos;s mail
+          service accepted it; if nothing arrives, not even in spam, open a Cribl Support case with your organization ID, the address and the time.
         </p>
 
         <h3 id="safeguards">Duplicates, secrets and personal data</h3>
@@ -630,11 +631,12 @@ export default function DocsPage() {
             <code>cribl_search_engine</code>); the app doesn&apos;t create those.
           </li>
           <li>
-            <strong>Reusable Route.</strong> For scheduled or back-to-back runs to the same Destinations, choose <em>A reusable Route for
-            every run to these Destinations</em>. Its id and marker come from the Worker Group, the set of Destinations and the Pipeline
+            <strong>Reusable Route (the default).</strong> New runs use <em>A reusable Route for every run to these Destinations</em>
+            unless you choose <em>A Route just for this run</em> (two commits and deploys, nothing left in Stream; runs, templates and
+            schedules saved before 1.3.10 keep the Route they had). Its id and marker come from the Worker Group, the set of Destinations and the Pipeline
             (<code>search_splitter_shared_&lt;hash&gt;</code>), so every such run shares it. The first run adds it and waits for your commit and
             deploy; later runs find it in place and start at once, with nothing to commit. If someone changed or disabled it, the next run puts it
-            back. The app never removes a reusable Route, because other runs and schedules use it: remove it in Stream when no run needs it.
+            back. The app never removes a reusable Route, because other runs and schedules use it: remove it on the Cleanup page (or in Stream) when no run needs it.
           </li>
           <li>
             <strong>The app never commits or deploys.</strong> Its policies don&apos;t even grant it. If you already committed the

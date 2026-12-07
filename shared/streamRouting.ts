@@ -380,3 +380,9 @@ export function describeStreamChanges(p: StreamChangePlan): string[] {
           : 'When the run ends, everything stays in Stream.',
   ];
 }
+
+/** New runs default to the reusable Route (1.3.10): one commit and deploy the first time, none after. */
+export const DEFAULT_ROUTING: StreamRouting = { mode: 'route', outputs: [], cleanup: 'remove', reuse: true };
+
+/** Routing loaded from a saved run, template or schedule: unset `reuse` meant a Route just for that run. */
+export const loadedRouting = (r: StreamRouting | undefined): StreamRouting => (r ? { ...DEFAULT_ROUTING, reuse: false, ...r } : { ...DEFAULT_ROUTING });

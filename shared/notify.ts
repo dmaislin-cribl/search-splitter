@@ -46,6 +46,8 @@ export const ALERT_LEAD_MS = 60_000;
 export const ALERT_EARLIEST = '-1h';
 export const ALERT_LATEST = 'now';
 export const ALERT_DELAY_TEXT = 'within about 1 to 3 minutes';
+/** Shown wherever the app sends or sets up email: automated mail often lands in spam. */
+export const EMAIL_SPAM_TIP = 'Email can take a few minutes, and spam filters often catch these automated messages: if one does not arrive, check your Spam or Junk folder first, and mark it Not spam so later ones reach your inbox.';
 
 /** Target types a run can notify: the ones a user can create, plus Cribl's built-in System
  * Messages target (system_notifications, type bulletin_message), shown in Cribl's notification bell. */

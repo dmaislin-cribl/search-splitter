@@ -8,7 +8,7 @@ import { api } from '../../lib/clients';
 import { HelpHeading } from '../HelpTip';
 import LakeRouteTargets from './LakeRouteTargets';
 
-export const DEFAULT_ROUTING: StreamRouting = { mode: 'route', outputs: [], cleanup: 'remove' };
+export { DEFAULT_ROUTING, loadedRouting } from '../../../shared/streamRouting';
 
 interface Props {
   group: string;
@@ -184,10 +184,10 @@ export default function StreamTargetPanel({ group, routing, onChange, runId, tar
             aria-label="Which Route"
             layout="horizontal"
             value={reuse ? 'shared' : 'run'}
-            onChange={(e) => set({ reuse: e.target.value === 'shared' || undefined })}
+            onChange={(e) => set({ reuse: e.target.value === 'shared' })}
           >
+            <Radio value="shared">A reusable Route for every run to these Destinations (recommended)</Radio>
             <Radio value="run">A Route just for this run</Radio>
-            <Radio value="shared">A reusable Route for every run to these Destinations</Radio>
           </RadioGroup>
           <Text variant="body-sm-normal" color="subtle">
             {reuse

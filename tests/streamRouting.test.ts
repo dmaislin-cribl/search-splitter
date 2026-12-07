@@ -7,7 +7,7 @@ import { deliveryQuery } from '../shared/deliver.ts';
 import { createRun } from '../shared/runs.ts';
 import { KvStore, needsEngine, RunStore } from '../shared/store.ts';
 import {
-  buildRoute, buildRouter, checkCriblHttp, planStreamChanges, preflightAdvice, routeInPlace, routerInPlace, undeployedChanges, configFiles, pendingConflicts, pickableOutputs, plannedSetups, routeFilter, routingSummary, validateRouting, withoutRoute, withRoute,
+  DEFAULT_ROUTING, loadedRouting, buildRoute, buildRouter, checkCriblHttp, planStreamChanges, preflightAdvice, routeInPlace, routerInPlace, undeployedChanges, configFiles, pendingConflicts, pickableOutputs, plannedSetups, routeFilter, routingSummary, validateRouting, withoutRoute, withRoute,
 } from '../shared/streamRouting.ts';
 import type { Run, RunConfig, SendTarget, StreamRouting } from '../shared/types.ts';
 import { FakeCribl, GUARD_VIOLATIONS, newStreamGroup } from './fakeCribl.ts';
@@ -384,7 +384,7 @@ describe('stream routing: engine', () => {
 describe('stream routing: AI tool spec', () => {
   it('routeTo becomes route mode with cleanup; manualRouting marks only; nothing set changes nothing', async () => {
     const { routingFromSpec, destinationsFromSpec } = await import('../shared/agent/spec.ts');
-    expect(routingFromSpec({ routeTo: ['a', 'b'], routeCleanup: 'disable' })).toEqual({ mode: 'route', outputs: ['a', 'b'], cleanup: 'disable', enableSource: undefined });
+    expect(routingFromSpec({ routeTo: ['a', 'b'], routeCleanup: 'disable' })).toEqual({ mode: 'route', outputs: ['a', 'b'], cleanup: 'disable', enableSource: undefined, reuse: true });
     expect(routingFromSpec({ manualRouting: true })).toMatchObject({ mode: 'manual' });
     expect(routingFromSpec({})).toBeUndefined();
     const [d] = destinationsFromSpec([{ kind: 'stream', group: 'prod', routeTo: ['hec'] }], 'default');
@@ -479,7 +479,19 @@ describe('stream routing: reusable Route', () => {
   it('the AI tool spec passes routeReuse through', async () => {
     const { routingFromSpec } = await import('../shared/agent/spec.ts');
     expect(routingFromSpec({ routeTo: ['a'], routeReuse: true })).toMatchObject({ mode: 'route', reuse: true });
-    expect(routingFromSpec({ routeTo: ['a'] })).not.toHaveProperty('reuse');
+    // Reusable by default (1.3.10); routeReuse false asks for a Route just for this run.
+    expect(routingFromSpec({ routeTo: ['a'] })).toMatchObject({ reuse: true });
+    expect(routingFromSpec({ routeTo: ['a'], routeReuse: false })).toMatchObject({ reuse: false });
+  });
+
+  it('new runs default to the reusable Route; loaded runs keep what they had', () => {
+    expect(DEFAULT_ROUTING.reuse).toBe(true);
+    expect(loadedRouting(undefined).reuse).toBe(true);
+    // Saved before 1.3.10 with no reuse: that was a Route just for that run, and stays one.
+    expect(loadedRouting({ mode: 'route', outputs: ['a'], cleanup: 'remove' })).toMatchObject({ reuse: false, outputs: ['a'] });
+    expect(loadedRouting({ mode: 'route', outputs: ['a'], cleanup: 'remove', reuse: true }).reuse).toBe(true);
+    const [s] = plannedSetups('r1', config(direct(routing({ reuse: false }))));
+    expect(s.shared).toBeFalsy();
   });
 });
 

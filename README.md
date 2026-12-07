@@ -19,10 +19,10 @@ There are three ways to install. All three give you the same app, and upgrading 
 Choose **Import from URL** and paste:
 
 ```
-https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.9/search-splitter-1.3.9.tgz
+https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.10/search-splitter-1.3.10.tgz
 ```
 
-That link installs version 1.3.9. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
+That link installs version 1.3.10. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
 
 ### Option 2: Import from Git
 
@@ -37,10 +37,10 @@ Leave the branch or tag empty. [search-splitter-app](https://github.com/dmaislin
 ### Option 3: Download the release and import from file
 
 1. Open the [latest release](https://github.com/dmaislin-cribl/search-splitter/releases/latest).
-2. Under **Assets**, download `search-splitter-1.3.9.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
+2. Under **Assets**, download `search-splitter-1.3.10.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
 3. In Cribl, choose **Import from file** and select the downloaded `.tgz`.
 
-To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.9.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
+To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.10.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
 
 ### After installing
 
@@ -271,8 +271,8 @@ Open **Datasets** and choose a dataset.
 3. **Cribl Lake datasets.** Under **Cribl Lake datasets**, pick a Lake dataset or name a new one (with retention). The run creates the dataset if it's new, adds a Cribl Lake Destination `search_splitter_lake_<dataset>` and routes to it. Cleanup removes a Destination the run created (the dataset stays); one that was already there is reused and left alone. For a Lakehouse dataset, pick the group's existing Cribl Lakehouse Destination (type `cribl_search_engine`); the app doesn't create those.
 4. **Pipeline.** The Route uses passthru, so events arrive as Search sent them. Pick another of the group's Pipelines to change them on the way; check the result with **Test**. A reusable Route is one per Destination set and Pipeline.
 5. **Which Route.**
-   * **A Route just for this run** adds it at the start and cleans it up at the end: remove, disable or keep.
-   * **A reusable Route** is one per Worker Group and Destination set. The first run adds it, later runs reuse it with nothing to commit, and it is never removed by the app.
+   * **A reusable Route** (the default since 1.3.10) is one per Worker Group, Destination set and Pipeline. The first run adds it (one commit and deploy), later runs reuse it with nothing to commit or deploy, and it is never removed by the app (delete it on the Cleanup page when no run needs it). Scheduled runs start on time once it is in place.
+   * **A Route just for this run** adds it at the start and cleans it up at the end (remove, disable or keep): two commits and deploys per run, and nothing stays in Stream. Choose it for one-off runs. Runs, templates and schedules saved before 1.3.10 keep the Route they had.
 6. **You commit and deploy.** The app never commits or deploys in Stream, and its policies don't grant it. New run first checks the group, read-only, and warns when the files you will commit already hold someone else's uncommitted edits, or when the group has committed changes nobody deployed yet (your deploy makes them live too).
    * **Start:** the app adds the Route (and any Output Router, Lake dataset, Lake Destination or Source change), then the run is **on hold**. The dialog **Commit and deploy in Stream to start sending** and the run page list the files to commit (only the ones that changed: `pipelines/route.yml`, plus `outputs.yml` or `inputs.yml` when needed) and the group to deploy. The run checks every 30 seconds and starts sending by itself once the group runs that version. **Stop** ends the wait. If the Route was already committed (by hand, say), there is nothing to commit and the run starts at once.
    * **After the run:** with **Remove everything the run added** (the default), the app removes the Route, the Output Router and the Cribl Lake Destinations it created, unless another Route or Output Router still sends to one. Lake datasets and their events stay, and so does the Cribl HTTP Source if the run turned it on. Or choose to only disable the Route, or keep everything. Stream keeps running the old version until you commit and deploy again: the dialog **Commit and deploy in Stream to finish the cleanup** (for an hour after the run ends) and the run page list the steps. The app checks every 30 seconds, for up to a day, and marks the cleanup **live** once the group runs a new version (**Check again** after that). The Runs list shows **Cleanup: commit and deploy in Stream** until then, under **Needs attention**.
@@ -489,8 +489,10 @@ Cribl Search is limiting new searches. Lower **Chunks at a time**, to at most yo
 Another run is adding or removing its Route in the same Worker Group. Only one run changes a group's Routing table at a time, so this one waits (about 15 seconds at a time, and at most 5 minutes if the other run stops part-way) and then carries on by itself.
 
 ### No alert email arrives
+**First check your Spam or Junk folder.** Spam filters often catch these automated messages (Gmail does for `system_email`). Mark one **Not spam**, or add a filter for `criblcloud.email` that never sends it to spam, so later ones reach your inbox.
+
 Open **Logs** with **Warnings and errors only** off: a line "Cribl sent the alert notification …" means the app's side worked and the email left Cribl. Then:
-* In **Alerts > Notify**, choose **Send test email** for the target. If Cribl can't send, its error shows there. For `system_email` Cribl also answers OK when its managed email is turned off or not ready, so an OK doesn't prove it was sent; if nothing arrives, open a Cribl Support case with your organization ID, the address and the time.
+* In **Alerts > Notify**, choose **Send test email** for the target. If Cribl can't send, its error shows there. For `system_email` an OK means Cribl's mail service accepted the message, which happens at once; delivery to your inbox, or your spam folder, follows. If nothing arrives, not even in spam, open a Cribl Support case with your organization ID, the address and the time.
 * **Send test alert** checks the whole path; **Logs** then shows "Cribl sent the test alert notification …".
 * An alert leaves Cribl about 1 to 3 minutes after the run ends, from its own saved search `search_splitter_alert_<alert>` (Cleanup > Alert searches lists it until the app deletes it, about 30 minutes later). Email delivery can add more.
 * For `system_email` (Cribl.Cloud), mail comes from `do-not-reply@…criblcloud.email`. Check spam and ask your mail admin to allow that domain. It needs an Enterprise plan, and Cribl can turn it off for a workspace; that shows in Cribl's Notifications Service logs.
@@ -601,7 +603,7 @@ npm run package    # build and pack build/search-splitter-<version>.tgz (bumps t
 |---|---|
 | App Name | Search Splitter |
 | App ID | search-splitter |
-| Version | 1.3.9 |
+| Version | 1.3.10 |
 | Author | David Maislin & Kevin Morris |
 | Support Model | community-built |
 | Support Label | Community Built |

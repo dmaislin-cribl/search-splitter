@@ -67,7 +67,8 @@ export function routingFromSpec(r: { routeTo?: string[]; routeToLake?: SpecLakeR
     }));
     const out: StreamRouting = { mode: 'route', outputs: [...(r.routeTo ?? []).map(String), ...lakeOutputs.map((l) => lakeOutputId(l.datasetId))], cleanup: r.routeCleanup ?? 'remove', enableSource: r.enableSource || undefined };
     if (lakeOutputs.length) out.lakeOutputs = lakeOutputs;
-    if (r.routeReuse) out.reuse = true;
+    // Reusable unless asked otherwise (1.3.10): later runs start without another commit and deploy.
+    out.reuse = r.routeReuse !== false;
     if (r.routePipeline?.trim() && r.routePipeline.trim() !== 'passthru') out.pipeline = r.routePipeline.trim();
     return out;
   }

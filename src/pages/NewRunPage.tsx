@@ -53,7 +53,7 @@ import ChunkQueriesDrawer from '../components/ChunkQueriesDrawer';
 import DestinationsPanel from '../components/newrun/DestinationsPanel';
 import { describeDestination, validateDestinations } from '../../shared/deliver';
 import { lakeDestinationsOf, lakeStagingText, plannedSetups, planStreamChanges, routedTargets, type StreamChangePlan } from '../../shared/streamRouting';
-import StreamTargetPanel, { DEFAULT_ROUTING } from '../components/newrun/StreamTargetPanel';
+import StreamTargetPanel, { DEFAULT_ROUTING, loadedRouting } from '../components/newrun/StreamTargetPanel';
 import { OverlapWarning, SecretFindings } from '../components/newrun/Safeguards';
 import { scanConfig } from '../../shared/secrets';
 import { approvalReasons, costPreview, fmtHours, fmtTB, streamCopies } from '../../shared/cost';
@@ -172,7 +172,7 @@ export default function NewRunPage() {
   const [group, setGroup] = useState<string>(from?.send?.group ?? settings.sendGroup);
   const [url, setUrl] = useState(from?.send?.url ?? '');
   // How Stream handles a direct run's events (shared/streamRouting.ts). Copied runs keep their choice.
-  const [routing, setRouting] = useState<StreamRouting>(() => ({ ...DEFAULT_ROUTING, ...from?.send?.routing }));
+  const [routing, setRouting] = useState<StreamRouting>(() => loadedRouting(from?.send?.routing));
   const [tee, setTee] = useState(from?.send?.tee ?? true);
   const [deleteAfter, setDeleteAfter] = useState(from?.lake?.deleteAfterSend ?? true);
   const [autoSend, setAutoSend] = useState(from?.lake?.autoSend ?? false);
@@ -1623,7 +1623,11 @@ export default function NewRunPage() {
                           {[...new Map(approve.changes.map((c) => [c.group, c])).values()].map((c) => (
                             <StreamSteps key={c.group} group={c.group} variant="preview" runName={config.name} files={[...new Set(approve.changes.filter((x) => x.group === c.group).flatMap((x) => x.commitFiles))]} />
                           ))}
-                          <Text variant="body-sm-normal" color="subtle">When the run ends the app takes out what it added; you commit and deploy once more to make that cleanup live. The run page shows the steps both times.</Text>
+                          <Text variant="body-sm-normal" color="subtle">{approve.changes.every((c) => c.route.reusable)
+                            ? 'Reusable Route: you commit and deploy only the first time. If it is already in place, the run starts at once with nothing to commit, and it stays for later runs (nothing to clean up).'
+                            : approve.changes.some((c) => c.route.reusable)
+                              ? 'The reusable Routes need this only the first time and stay for later runs. For each Route just for this run, the app takes it out when the run ends and you commit and deploy once more to make that cleanup live. The run page shows the steps.'
+                              : 'A Route just for this run: when the run ends the app takes out what it added, and you commit and deploy once more to make that cleanup live (two commits and deploys in all). The run page shows the steps both times.'}</Text>
                         </div>
                       </Alert>
                     )}
