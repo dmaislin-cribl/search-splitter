@@ -6,7 +6,8 @@ export const prefersReducedMotion = () => typeof window !== 'undefined' && !!win
  * Time for an animated demo, looping from 0 to 1 every `periodMs`. It only ticks while the element is
  * on screen and the tab is visible. With reduced motion it starts paused on `still`.
  */
-export function useFlowClock(ref: RefObject<Element | null>, periodMs = 16_000, still = 0.45) {
+/** keepRunning: popped out into its own window, so this page being scrolled away or hidden does not pause it. */
+export function useFlowClock(ref: RefObject<Element | null>, periodMs = 16_000, still = 0.45, keepRunning = false) {
   const reduced = useRef(prefersReducedMotion()).current;
   const [t, setT] = useState(reduced ? still : 0);
   const [playing, setPlaying] = useState(!reduced);
@@ -21,17 +22,17 @@ export function useFlowClock(ref: RefObject<Element | null>, periodMs = 16_000, 
   }, [ref]);
 
   useEffect(() => {
-    if (!playing || !visible) return;
+    if (!playing || (!visible && !keepRunning)) return;
     const step = 120;
     const id = setInterval(() => {
-      if (document.hidden) return;
+      if (document.hidden && !keepRunning) return;
       setT((x) => {
         const n = x + step / periodMs;
         return n >= 1.08 ? 0 : n; // hold the finished state briefly, then loop
       });
     }, step);
     return () => clearInterval(id);
-  }, [playing, visible, periodMs]);
+  }, [playing, visible, periodMs, keepRunning]);
 
   return { t: Math.min(1, t), playing, setPlaying, restart: () => { setT(0); setPlaying(true); }, setT };
 }

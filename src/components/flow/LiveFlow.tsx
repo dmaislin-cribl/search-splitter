@@ -1,7 +1,6 @@
-import { Alert, Button, Card, Pill, Text } from '@capra/core';
-import { ArrowDownLeftAndArrowUpRightToCenter, ArrowUpRightFromSquare } from '@capra/icons';
+import { Card, Pill, Text } from '@capra/core';
 import { useMemo, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
+import PopoutHost from './Popout';
 import { usePopout } from '../../lib/popout';
 import { flowLabels, METHOD_LABEL, modelFromRun, type FlowStepId } from '../../../shared/flowModel';
 import { runStats } from '../../../shared/stats';
@@ -46,58 +45,34 @@ export default function LiveFlow({ run, onOpen }: { run: Run; onOpen: (step: Flo
       </Text>
     </div>
   );
-  const header = (title: ReactNode, actions: ReactNode, note = 'Click a step for its detail; Run status above has each step\'s progress.') => (
+  const header = (title: ReactNode, note = 'Click a step for its detail; Run status above has each step\'s progress.') => (
     <Card.Header>
       <div className="row-between">
         <div className="stack-xs">
           <Card.Title>{title}</Card.Title>
           <Card.Description>{`${METHOD_LABEL[model.method]}. ${note}`}</Card.Description>
         </div>
-        <div className="row-tight">{status}{actions}</div>
+        {status}
       </div>
     </Card.Header>
   );
 
-  if (pop.container) {
-    return (
-      <Card>
-        {header('How the data is moving', null)}
-        <Card.Content>
-          <div className="row-between">
-            <Text variant="body-sm-normal" color="subtle">The diagram is in its own window and keeps updating there. Closing that window brings it back here.</Text>
-            <div className="row-tight">
-              <Button size="sm" variant="secondary" onClick={pop.focus}>Show the window</Button>
-              <Button size="sm" variant="primary" leadingIcon={ArrowDownLeftAndArrowUpRightToCenter} onClick={pop.close}>Back to the app</Button>
-            </div>
-          </div>
-        </Card.Content>
-        {createPortal(
-          <Card>
-            {header(run.config.name ? `${run.config.name}: how the data is moving` : 'How the data is moving',
-              <Button size="sm" variant="secondary" leadingIcon={ArrowDownLeftAndArrowUpRightToCenter} onClick={pop.close}>Back to the app</Button>,
-              'Click a step to open its detail in the app. Resize this window to resize the diagram.')}
-            <Card.Content>
-              <FlowDiagram model={model} onSelect={onOpen} size="full" title="How this run moves data" />
-            </Card.Content>
-          </Card>,
-          pop.container,
-        )}
-      </Card>
-    );
-  }
-
+  const out = (
+    <Card>
+      {header(run.config.name ? `${run.config.name}: how the data is moving` : 'How the data is moving',
+        'Click a step to open its detail in the app. Resize this window to resize the diagram.')}
+      <Card.Content>
+        <FlowDiagram model={model} onSelect={onOpen} size="full" title="How this run moves data" />
+      </Card.Content>
+    </Card>
+  );
   return (
     <Card>
-      {header('How the data is moving', !view.collapsed && (
-        <Button size="sm" variant="tertiary" leadingIcon={ArrowUpRightFromSquare} onClick={pop.open}>Pop out</Button>
-      ))}
+      {header('How the data is moving')}
       <Card.Content>
-        {pop.blocked && (
-          <div className="popout-blocked">
-            <Alert appearance="warning" layout="inline">Your browser didn't open the window. Allow pop-ups for this Cribl page, then choose Pop out again.</Alert>
-          </div>
-        )}
-        <FlowDiagram model={model} onSelect={onOpen} collapsed={view.collapsed} onToggleCollapsed={view.toggle} size={view.size} onSizeChange={view.setSize} title="How this run moves data" />
+        <PopoutHost pop={pop} out={out} inline={
+          <FlowDiagram model={model} onSelect={onOpen} collapsed={view.collapsed} onToggleCollapsed={view.toggle} size={view.size} onSizeChange={view.setSize} onPopOut={pop.open} title="How this run moves data" />
+        } />
       </Card.Content>
     </Card>
   );

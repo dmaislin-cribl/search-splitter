@@ -1,6 +1,6 @@
 import { Button, Progress, Text, ToggleButtonGroup } from '@capra/core';
 import { PANEL_SIZES, PANEL_WIDTH, isPreset, sizeToWidth, widthToSize, type PanelSize } from '../../lib/collapse';
-import { ChevronDown, ChevronUp } from '@capra/icons';
+import { ArrowUpRightFromSquare, ChevronDown, ChevronUp } from '@capra/icons';
 import type { KeyboardEvent, ReactNode } from 'react';
 import { FLOW_STEPS, METHOD_LABEL, STEP_TITLE, type FlowCell, type FlowModel, type FlowStepId, type FlowStepState } from '../../../shared/flowModel';
 import { fmtNum } from '../../lib/format';
@@ -29,6 +29,8 @@ interface Props {
   /** With onSizeChange: S / M / L / Full width presets and a width slider in the caption. */
   size?: PanelSize;
   onSizeChange?: (s: PanelSize) => void;
+  /** A Pop out button in the caption (src/lib/popout.ts). */
+  onPopOut?: () => void;
 }
 
 const BOX: Record<Exclude<FlowStepId, 'notify'>, { x: number; w: number }> = {
@@ -48,7 +50,7 @@ export const STATE_WORD: Record<FlowStepState, string> = { idle: 'Not started', 
 
 const fmtShort = (n?: number) => (n === undefined ? '—' : n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}K` : fmtNum(n));
 
-export default function FlowDiagram({ model, selected, onSelect, showSteps, badge, title, collapsed, onToggleCollapsed, size = 'medium', onSizeChange }: Props) {
+export default function FlowDiagram({ model, selected, onSelect, showSteps, badge, title, collapsed, onToggleCollapsed, size = 'medium', onSizeChange, onPopOut }: Props) {
   const m = model;
   const interactive = !!onSelect;
   const btn = (step: FlowStepId) =>
@@ -124,7 +126,7 @@ export default function FlowDiagram({ model, selected, onSelect, showSteps, badg
 
   return (
     <figure className={`flow flow-size-${isPreset(size) ? size : 'custom'}${collapsed ? ' is-collapsed' : ''}`}>
-      {(badge || title || onToggleCollapsed || onSizeChange) && (
+      {(badge || title || onToggleCollapsed || onSizeChange || onPopOut) && (
         <div className="row-between flow-caption">
           <Text variant="body-sm-semibold" color="subtle">{title ?? METHOD_LABEL[m.method]}</Text>
           <div className="row-tight">
@@ -140,6 +142,9 @@ export default function FlowDiagram({ model, selected, onSelect, showSteps, badg
                   <Text variant="body-sm-normal" color="subtle" FORCE__className="flow-width-text">{size === 'full' ? 'Full' : `${sizeToWidth(size).toLocaleString('en-US')} px`}</Text>
                 </label>
               </>
+            )}
+            {!collapsed && onPopOut && (
+              <Button size="sm" variant="tertiary" leadingIcon={ArrowUpRightFromSquare} onClick={onPopOut}>Pop out</Button>
             )}
             {onToggleCollapsed && (
               <Button size="sm" variant="tertiary" leadingIcon={collapsed ? ChevronDown : ChevronUp} aria-expanded={!collapsed} onClick={onToggleCollapsed}>

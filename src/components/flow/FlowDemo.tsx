@@ -7,6 +7,8 @@ import {
 import FlowDiagram from './FlowDiagram';
 import DeliveryExplainer, { DeliveryTiles } from '../DeliveryExplainer';
 import { usePanelView } from '../../lib/collapse';
+import { usePopout } from '../../lib/popout';
+import PopoutHost from './Popout';
 import { useFlowClock } from './useFlowClock';
 
 const RANGES = [{ key: '7', text: '7 days' }, { key: '30', text: '30 days' }, { key: '365', text: '1 year' }];
@@ -37,12 +39,35 @@ export default function FlowDemo({ method = DEMO_DEFAULTS.method, fixed, control
   const ref = useRef<HTMLDivElement>(null);
   const [c, setC] = useState<DemoChoices>({ ...DEMO_DEFAULTS, method });
   const [step, setStep] = useState<FlowStepId>('run');
-  const clock = useFlowClock(ref, periodMs);
+  const pop = usePopout(`search-splitter-flow-${collapseKey ?? 'demo'}`, 'Example run · Search Splitter');
+  const clock = useFlowClock(ref, periodMs, undefined, !!pop.container);
   const model = useMemo(() => demoModel(c, clock.t), [c, clock.t]);
   const set = (patch: Partial<DemoChoices>) => {
     setC((x) => ({ ...x, ...patch }));
     clock.restart();
   };
+  const diagram = (out: boolean) => (
+        <FlowDiagram
+          model={model}
+          selected={step}
+          onSelect={setStep}
+          title={`${METHOD_LABEL[c.method]} · example run`}
+          collapsed={out ? false : collapsed}
+          onToggleCollapsed={collapseKey && !out ? view.toggle : undefined}
+          size={collapseKey && !out ? view.size : 'full'}
+          onSizeChange={collapseKey && !out ? view.setSize : undefined}
+          onPopOut={collapseKey && !out ? pop.open : undefined}
+          badge={
+            <div className="row-tight">
+              <Pill variant="muted" appearance="highlight" inline>Made-up data</Pill>
+              <Button size="sm" variant="tertiary" leadingIcon={clock.playing ? Pause : Play} onClick={() => clock.setPlaying(!clock.playing)}>
+                {clock.playing ? 'Pause' : 'Play'}
+              </Button>
+              <Button size="sm" variant="tertiary" leadingIcon={Reload} onClick={clock.restart}>Replay</Button>
+            </div>
+          }
+        />
+  );
   // A week of 1-hour chunks is fine; a year of hours is 8,760 chunks, still drawn as grouped squares.
   return (
     <div className="stack-md" ref={ref}>
@@ -84,25 +109,7 @@ export default function FlowDemo({ method = DEMO_DEFAULTS.method, fixed, control
           </div>
         </div>
       )}
-      <FlowDiagram
-        model={model}
-        selected={step}
-        onSelect={setStep}
-        title={`${METHOD_LABEL[c.method]} · example run`}
-        collapsed={collapsed}
-        onToggleCollapsed={collapseKey ? view.toggle : undefined}
-        size={collapseKey ? view.size : 'full'}
-        onSizeChange={collapseKey ? view.setSize : undefined}
-        badge={
-          <div className="row-tight">
-            <Pill variant="muted" appearance="highlight" inline>Made-up data</Pill>
-            <Button size="sm" variant="tertiary" leadingIcon={clock.playing ? Pause : Play} onClick={() => clock.setPlaying(!clock.playing)}>
-              {clock.playing ? 'Pause' : 'Play'}
-            </Button>
-            <Button size="sm" variant="tertiary" leadingIcon={Reload} onClick={clock.restart}>Replay</Button>
-          </div>
-        }
-      />
+      <PopoutHost pop={pop} inline={diagram(false)} out={diagram(true)} />
       {!collapsed && (
         <div className={`flow-explain fs-${step}`} aria-live="polite">
           <Text variant="body-md-semibold">{STEP_TITLE[step]}</Text>

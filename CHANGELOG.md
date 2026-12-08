@@ -3,6 +3,12 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.24
+
+- **Pop out works on every flow diagram with size controls**, not only the run page: New run's preview (Your run, step
+  by step) and Welcome's example run have **Pop out** beside Minimize too. The button now sits in the diagram's own
+  row on all three. A popped-out preview or example keeps animating even when the app's tab is hidden or scrolled away.
+
 ## 1.3.23
 
 - **Pop out How the data is moving.** On the run page, **Pop out** moves the live flow diagram into its own window that

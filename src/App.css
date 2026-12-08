@@ -490,3 +490,4 @@ button.flow-steps-btn:focus-visible { outline: 2px solid token('color.border.foc
 .popout-body { margin: 0; min-block-size: 100vh; background: token('color.background.application'); }
 .popout-root { padding: token('spacing.md'); }
 .popout-blocked { margin-block-end: token('spacing.sm'); }
+.popout-note { padding-block: token('spacing.sm'); }

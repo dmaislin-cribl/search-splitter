@@ -53,7 +53,7 @@ export default function DocsPage() {
           going when you close the browser, and can deliver their events to Stream, a Lake cache, or a Lake or Lakehouse dataset.
         </p>
         <p>
-          New here? <em>Welcome</em> in the menu shows what the app is for, with an interactive example run you can change. <a href="#how-it-flows">How each delivery moves data</a> below has an animated diagram for every delivery; pick its size (S, M, L, Full width), drag the width slider beside them for any size between, or choose <em>Minimize</em>, and the app remembers it. On a run's page, <em>Pop out</em> moves the live diagram into its own window that keeps updating; <em>Back to the app</em>, or closing that window, puts it back (allow pop-ups for your Cribl page if nothing opens). Choose <em>Take the tour</em> above, or <em>Tour</em> in the menu, for a walkthrough of each page. Point at any small <strong>?</strong> in the app
+          New here? <em>Welcome</em> in the menu shows what the app is for, with an interactive example run you can change. <a href="#how-it-flows">How each delivery moves data</a> below has an animated diagram for every delivery; pick its size (S, M, L, Full width), drag the width slider beside them for any size between, or choose <em>Minimize</em>, and the app remembers it. On New run, Welcome and a run's page, <em>Pop out</em> moves the diagram into its own window that keeps updating; <em>Back to the app</em>, or closing that window, puts it back (allow pop-ups for your Cribl page if nothing opens). Choose <em>Take the tour</em> above, or <em>Tour</em> in the menu, for a walkthrough of each page. Point at any small <strong>?</strong> in the app
           to see what that area does.
         </p>
 

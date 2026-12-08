@@ -6,6 +6,8 @@ import { flowLabels, modelFromRun, simulatedRun, type FlowStepId } from '../../.
 import type { RunConfig } from '../../../shared/types';
 import FlowDiagram from './FlowDiagram';
 import { usePanelView } from '../../lib/collapse';
+import { usePopout } from '../../lib/popout';
+import PopoutHost from './Popout';
 import { useFlowClock } from './useFlowClock';
 
 /** Previews never simulate more chunks than this; longer plans are drawn from their first part. */
@@ -27,7 +29,8 @@ interface Props {
 function DraftPreview({ config, eventsPerChunk, selected, onSelect }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const view = usePanelView('flow:newrun');
-  const clock = useFlowClock(ref, 14_000, 0.4);
+  const pop = usePopout('search-splitter-flow-newrun', `${config.name ? `${config.name}: ` : ''}your run, step by step · Search Splitter`);
+  const clock = useFlowClock(ref, 14_000, 0.4, !!pop.container);
   const valid = config.latest > config.earliest && config.chunkSeconds > 0;
   const cfg = useMemo(() => {
     if (!valid) {
@@ -41,16 +44,16 @@ function DraftPreview({ config, eventsPerChunk, selected, onSelect }: Props) {
     const m = modelFromRun(simulatedRun(cfg, clock.t, { eventsPerChunk }), flowLabels(cfg));
     return valid ? { ...m, rangeLabel: flowLabels(config).rangeLabel } : m;
   }, [cfg, clock.t, eventsPerChunk, valid, config]);
-  return (
-    <div ref={ref}>
+  const diagram = (out: boolean) => (
       <FlowDiagram
         model={model}
         selected={selected}
         onSelect={onSelect}
-        collapsed={view.collapsed}
-        onToggleCollapsed={view.toggle}
-        size={view.size}
-        onSizeChange={view.setSize}
+        collapsed={out ? false : view.collapsed}
+        onToggleCollapsed={out ? undefined : view.toggle}
+        size={out ? 'full' : view.size}
+        onSizeChange={out ? undefined : view.setSize}
+        onPopOut={out ? undefined : pop.open}
         title={valid ? 'Your run, step by step' : 'Your run (set a time range to see your own chunks)'}
         badge={
           <div className="row-tight">
@@ -62,6 +65,10 @@ function DraftPreview({ config, eventsPerChunk, selected, onSelect }: Props) {
           </div>
         }
       />
+  );
+  return (
+    <div ref={ref}>
+      <PopoutHost pop={pop} inline={diagram(false)} out={diagram(true)} />
     </div>
   );
 }
