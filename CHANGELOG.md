@@ -3,6 +3,13 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.23
+
+- **Pop out How the data is moving.** On the run page, **Pop out** moves the live flow diagram into its own window that
+  keeps updating, so it can stay on screen while you work elsewhere. Resize the window to resize the diagram; clicking a
+  step opens its detail in the app. **Back to the app**, or closing the window, puts it back. If the browser blocks the
+  window, the app says to allow pop-ups for the Cribl page.
+
 ## 1.3.22
 
 - **Width slider on the flow diagrams.** Beside S, M, L and Full width, a slider sets any width from 480 px up to Full

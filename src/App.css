@@ -485,3 +485,8 @@ button.flow-steps-btn:focus-visible { outline: 2px solid token('color.border.foc
 .tile-stack { align-items: stretch; min-inline-size: 0; border: 0; padding: 0; margin: 0; }
 .tile-even { block-size: 100%; box-sizing: border-box; min-inline-size: 0; }
 .row-nowrap { display: flex; flex-wrap: nowrap; align-items: center; gap: token('spacing.xs'); white-space: nowrap; }
+
+/* ---------------------------------------------------------------- pop-out window (src/lib/popout.ts) */
+.popout-body { margin: 0; min-block-size: 100vh; background: token('color.background.application'); }
+.popout-root { padding: token('spacing.md'); }
+.popout-blocked { margin-block-end: token('spacing.sm'); }
