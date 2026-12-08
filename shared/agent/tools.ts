@@ -12,6 +12,7 @@
 //
 // The catalog is published in MCP tool shape (name, description, inputSchema, annotations).
 
+import { loadText } from '../searchLoad.js';
 import { arrivalApplies, arrivalDelayText, arrivalWaitSeconds, stagedLakeOutputs } from '../arrival.js';
 import { partitionAdvice } from '../partitions.js';
 import { checkCriblHttp, CRIBL_HTTP_ID, describeStreamChanges, pickableOutputs, plannedSetups, planStreamChanges, readPreflight, routedTargets, routingSummary } from '../streamRouting.js';
@@ -805,6 +806,7 @@ export const AGENT_TOOLS: AgentTool[] = [
         countCheck: run.countCheck ? { state: run.countCheck.state, mismatchedChunks: run.countCheck.mismatched, missing: run.countCheck.missing, extra: run.countCheck.extra } : undefined,
         startsAt: run.startAt && run.startAt > now ? new Date(run.startAt).toISOString() : undefined,
         throttled: run.throttle ? `Launching at most ${run.throttle.limit} at a time after Cribl throttled searches.` : undefined,
+        searchQueue: run.load?.noticedAt ? loadText(run.load, run.config.concurrency) : undefined,
         throughputTuning: run.flow ? `Running ${run.flow.limit} of up to ${run.config.concurrency} parallel searches at a time${run.flow.holdUntil ? ' (held after more chunks stopped helping)' : ''}. Events per minute measured: ${Object.entries(run.flow.rates).map(([l, r]) => `${l} at a time ${Math.round(r)}`).join(', ') || 'none yet'}.` : undefined,
         stalledChunks: run.chunks.filter((c) => c.stalls).length || undefined,
         log: run.log.slice(-10).map((l) => `${new Date(l.at).toISOString()} ${l.level}: ${l.message}`),

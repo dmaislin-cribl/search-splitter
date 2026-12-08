@@ -627,6 +627,24 @@ export interface LogEntry {
   chunkId?: string;
 }
 
+/** The run's searches waiting in the Cribl Search queue, and what else Search history showed running. */
+export interface SearchLoad {
+  /** Epoch ms the queue was first seen. */
+  since: number;
+  /** The run's searches queued at the last pass. */
+  queued: number;
+  /** Epoch ms the run logged it (after QUEUE_NOTICE_MS). */
+  noticedAt?: number;
+  /** Epoch ms of the last Search history read, and what it found not finished. */
+  checkedAt?: number;
+  outside?: number;
+  outsideQueued?: number;
+  /** Searches of this app's other runs. */
+  app?: number;
+  /** Who ran the outside searches (up to 5). */
+  users?: string[];
+}
+
 export interface Run {
   id: string;
   /** Schema version of this document (shared/migrate.ts RUN_SCHEMA_VERSION). */
@@ -660,6 +678,8 @@ export interface Run {
   estimate?: { totalSeconds?: number; events?: number; bytes?: number; searchSeconds?: number; searches?: number; streamBytes?: number };
   /** Launch limit lowered after Cribl throttled new searches; raised again as launches succeed. */
   throttle?: { limit: number; at: number };
+  /** Set while some of the run's searches wait in the Cribl Search queue (shared/searchLoad.ts). */
+  load?: SearchLoad;
   /** Throughput tuning (RunConfig.tuneConcurrency): the current limit and what each limit delivered. */
   flow?: FlowState;
   /** Epoch ms of the last chunk launch (RunConfig.launchGapSeconds). */

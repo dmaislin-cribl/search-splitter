@@ -15,6 +15,8 @@ export interface JobPlan {
   delivery?: boolean;
   /** Running-job metrics: 'moving' counters grow with every status poll, 'stuck' ones never change. */
   progress?: 'moving' | 'stuck';
+  /** Status polls that report 'queued' (waiting in the Cribl Search queue) before it runs. */
+  queuedPolls?: number;
 }
 
 export interface FakeJob {
@@ -157,6 +159,8 @@ export class FakeCribl {
   /** Lake: how many verify polls a newly exported count stays invisible for (data settling). */
   private seq = 0;
   planner: Planner = () => ({ polls: 1, final: 'completed', count: 10 });
+  /** Search history entries from outside the app (people, dashboards, scheduled searches). */
+  otherJobs: Record<string, unknown>[] = [];
   /** Search datasets returned by GET /search/datasets. */
   searchDatasetList: Record<string, unknown>[] = [];
   intelligence = new Map<string, { status: string; content?: string }>();
@@ -246,6 +250,11 @@ export class FakeCribl {
 
     // ---- Search jobs
     const jobsBase = '/m/default_search/search/jobs';
+    if (path === jobsBase && method === 'GET') {
+      // Search history: this app's jobs plus otherJobs (searches from outside the app), newest first.
+      const mine = [...this.jobs.values()].map((j) => ({ id: j.id, query: j.query, status: j.status, user: 'search-splitter', appId: 'search-splitter' }));
+      return json({ items: [...this.otherJobs, ...mine.reverse()], count: this.otherJobs.length + mine.length });
+    }
     if (path === jobsBase && method === 'POST') {
       if (this.throttleNext > 0) {
         this.throttleNext--;
@@ -276,6 +285,10 @@ export class FakeCribl {
       if (!job) return json({ message: 'not found' }, 404);
       const sub = m[2] ?? '';
       if (sub === '/status') {
+        if (job.status === 'running' && !job.canceled && (job.plan.queuedPolls ?? 0) > 0) {
+          job.plan.queuedPolls!--;
+          return json({ items: [{ status: 'queued' }] });
+        }
         if (job.status === 'running' && !job.canceled) {
           if (job.polls >= (job.plan.polls ?? 0)) this.finish(job);
           else job.polls++;

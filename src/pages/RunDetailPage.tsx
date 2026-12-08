@@ -49,6 +49,8 @@ import { useAppState, useRun } from '../lib/hooks';
 import { store } from '../lib/clients';
 import HelpTip, { HelpHeading } from '../components/HelpTip';
 import ResizeModal from '../components/ResizeModal';
+import ParallelModal from '../components/ParallelModal';
+import { loadText } from '../../shared/searchLoad';
 import SaveTemplateModal from '../components/SaveTemplateModal';
 import ChunkQueriesDrawer from '../components/ChunkQueriesDrawer';
 import DiagnoseModal, { DiagnosisView } from '../components/DiagnoseModal';
@@ -141,6 +143,7 @@ export default function RunDetailPage() {
   const [busy, setBusy] = useState<string>();
   const [segment, setSegment] = useState<Segment>();
   const [resizeOpen, setResizeOpen] = useState(false);
+  const [parallelOpen, setParallelOpen] = useState(false);
   const [queriesOpen, setQueriesOpen] = useState(false);
   const [diagOpen, setDiagOpen] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
@@ -392,6 +395,7 @@ export default function RunDetailPage() {
             <EnginePill engine={run.engine} />
             {canSend && <Button variant="primary" leadingIcon={Stream} onClick={confirmSend} pending={busy === 'Send'}>{sendLabel}</Button>}
             {run.status === 'running' && <Button variant="secondary" leadingIcon={Pause} onClick={confirmPause} pending={busy === 'Pause'}>Pause</Button>}
+            {(run.status === 'running' || paused) && <Button variant="secondary" onClick={() => setParallelOpen(true)}>{`Parallel searches: ${run.config.concurrency}`}</Button>}
             {paused && <Button variant="secondary" onClick={() => setResizeOpen(true)}>Change chunk size</Button>}
             {paused && <Button variant="primary" leadingIcon={Play} onClick={() => command('resume', 'Resume', 'Resuming. The next chunks start within a minute.')} pending={busy === 'Resume'}>Resume</Button>}
             {(run.status === 'running' || paused) && <Button appearance="danger" onClick={confirmStop} pending={busy === 'Stop'}>Stop run</Button>}
@@ -403,7 +407,7 @@ export default function RunDetailPage() {
               <Menu.Item label="Show the query each chunk runs" onPress={() => setQueriesOpen(true)} />
               {run.config.delivery !== 'search' && run.chunks.some((c) => c.jobId) && <Menu.Item label="Export results from Search history" onPress={openExport} />}
               {slowestChunk(run) && <Menu.Item label="Diagnose slowness" onPress={() => setDiagOpen(true)} />}
-              {run.status === 'running' && <Menu.Item label="Change parallel searches at a time" onPress={() => setResizeOpen(true)} />}
+              {(run.status === 'running' || paused) && <Menu.Item label="Change parallel searches at a time" onPress={() => setParallelOpen(true)} />}
               {active && <Menu.Item label="Copy settings to a new run" onPress={() => navigate('/runs/new', { state: runAgainState(run) })} />}
               <Menu.Item label="Save as template" onPress={() => setTemplateOpen(true)} />
               <Menu.Item label="Logs: searches, errors and alerts" onPress={() => navigate(`/logs?run=${encodeURIComponent(run.id)}`)} />
@@ -426,6 +430,13 @@ export default function RunDetailPage() {
         maxChunks={settings.maxChunks}
         maxConcurrency={settings.maxConcurrency}
         onApply={(c) => act('Change chunk size', () => sendCommand(run, 'resize', c), c.chunkSeconds ? 'Chunk size changed for the chunks that had not started.' : 'Changed.')}
+      />
+      <ParallelModal
+        run={run}
+        isOpen={parallelOpen}
+        onClose={() => setParallelOpen(false)}
+        maxConcurrency={settings.maxConcurrency}
+        onApply={(n) => act('Change parallel searches', () => sendCommand(run, 'resize', { concurrency: n }), `Set to ${n} at a time. Running searches carry on; the change applies to the next ones to start, within a minute.`)}
       />
       <DiagnoseModal run={run} isOpen={diagOpen} onClose={() => setDiagOpen(false)} onDone={setDiagnosis} />
       <ChunkQueriesDrawer isOpen={queriesOpen} onClose={() => setQueriesOpen(false)} config={run.config} runId={run.id} chunks={leaves} tz={run.config.timeZone} />
@@ -482,6 +493,13 @@ export default function RunDetailPage() {
               {inFlight
                 ? `No new chunks start. ${inFlight} running ${inFlight === 1 ? 'chunk is' : 'chunks are'} finishing.`
                 : `Paused${run.pausedAt ? ` since ${fmtStamp(run.pausedAt)}` : ''}. ${unfinished} ${unfinished === 1 ? 'chunk is' : 'chunks are'} waiting. Resume carries on where it stopped.`}
+            </Alert>
+          </div>
+        )}
+        {run.load?.noticedAt && (run.status === 'running' || paused) && (
+          <div className="span-12">
+            <Alert appearance="warning" title={`${run.load.queued} ${run.load.queued === 1 ? 'search is' : 'searches are'} waiting in the Cribl Search queue`} action={{ label: 'Change parallel searches', onClick: () => setParallelOpen(true) }}>
+              {`${loadText(run.load, run.config.concurrency)}${run.status === 'running' ? ' Pause is at the top of the page.' : ''} Seen since ${fmtStamp(run.load.since)}${run.load.checkedAt ? `; Search history last read ${fmtStamp(run.load.checkedAt)}` : ''}.`}
             </Alert>
           </div>
         )}
@@ -611,6 +629,7 @@ const FILTERS: { id: ChunkFilter; label: string; test: (r: ChunkRow) => boolean 
 ];
 
 function ChunksTab({ run, segment, onClearSegment }: { run: Run; segment?: Segment; onClearSegment: () => void }) {
+  const inFlight = run.chunks.filter((c) => c.status === 'running' || c.status === 'launching').length;
   const all = useMemo(() => rowsFor(run), [run]);
   const [filter, setFilter] = useState<ChunkFilter>('all');
   const [text, setText] = useState('');
@@ -693,7 +712,7 @@ function ChunksTab({ run, segment, onClearSegment }: { run: Run; segment?: Segme
         <HelpHeading help="The query as the run sent it to each chunk, with the delivery stage the app added.">Query</HelpHeading>
         <div className="mono">{run.config.query}</div>
         <Text variant="body-sm-normal" color="subtle">
-          {run.config.chunkLabel} chunks · {run.flow ? `${Math.min(run.flow.limit, run.throttle?.limit ?? Infinity)} of up to ${run.config.concurrency} at a time (tuned to throughput)` : run.throttle ? `${run.throttle.limit} of ${run.config.concurrency} at a time (Cribl is throttling)` : `${run.config.concurrency} at a time`} · {run.config.order === 'newest' ? 'newest first' : 'oldest first'} · {tzLabel(run.config.timeZone)} · row limit {fmtNum(run.config.rowLimit)}
+          {run.config.chunkLabel} chunks · {run.flow ? `${Math.min(run.flow.limit, run.throttle?.limit ?? Infinity)} of up to ${run.config.concurrency} at a time (tuned to throughput)` : run.throttle ? `${run.throttle.limit} of ${run.config.concurrency} at a time (Cribl is throttling)` : `${run.config.concurrency} at a time`}{inFlight > run.config.concurrency ? ` (${inFlight} running now; no new search starts until fewer than ${run.config.concurrency} are)` : ''} · {run.config.order === 'newest' ? 'newest first' : 'oldest first'} · {tzLabel(run.config.timeZone)} · row limit {fmtNum(run.config.rowLimit)}
           {run.config.autoSplit ? ' · auto-split on' : ''} · {run.config.retries} retries · created by {run.createdBy ?? 'unknown'}
         </Text>
       </div>

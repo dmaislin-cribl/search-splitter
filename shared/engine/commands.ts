@@ -85,9 +85,19 @@ export async function applyCommand(input: Run, cmd: Command, deps: EngineDeps): 
     case 'resize': {
       const parts: string[] = [];
       if (cmd.concurrency && cmd.concurrency >= 1 && cmd.concurrency !== run.config.concurrency) {
+        const was = run.config.concurrency;
         run.config.concurrency = Math.floor(cmd.concurrency);
         if (run.throttle && run.throttle.limit > run.config.concurrency) delete run.throttle;
-        parts.push(`${run.config.concurrency} at a time`);
+        // Throughput tuning: the user's new number is where it goes now, not only a new ceiling; tuning
+        // measures again from there (and still steps down if Cribl Search is saturated).
+        if (run.flow) {
+          run.flow.limit = Math.min(run.flow.limit, run.config.concurrency);
+          if (run.config.concurrency > was) run.flow.limit = run.config.concurrency;
+          run.flow.rates = {};
+          delete run.flow.holdUntil;
+        }
+        const inFlight = run.chunks.filter((c) => c.status === 'running' || c.status === 'launching').length;
+        parts.push(`${run.config.concurrency} at a time (was ${was})${inFlight > run.config.concurrency ? `; the ${inFlight} searches running now finish first, and new ones start only while fewer than ${run.config.concurrency} are running` : run.config.concurrency > was && run.status === 'running' ? '; more searches start at the next step' : ''}`);
       }
       if (cmd.chunkSeconds && cmd.chunkSeconds > 0 && cmd.chunkSeconds !== run.config.chunkSeconds) {
         if (run.config.source) {

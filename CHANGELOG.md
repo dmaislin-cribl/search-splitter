@@ -3,6 +3,19 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.25
+
+- **Change parallel searches while a run goes.** **Parallel searches: N** at the top of a running or paused run sets a
+  new number. Running searches are never interrupted: lower it from 3 to 2 and the 3 running finish, then only 2 run at a
+  time; raise it and more start within about a minute. With throughput tuning on, a raise takes effect at once instead of
+  only lifting tuning's ceiling. The settings line says when more are running than the new number.
+- **The app notices when searches queue in Cribl Search.** When the run's searches wait in the Cribl Search queue for more
+  than a minute (past the Usage Group's concurrent-search limit, often because of searches outside the app), the run page
+  says how many, how many other searches Search history shows running outside the app and who ran them, and offers to lower
+  parallel searches or pause. The log and the AI assistant's `get_run` say the same. Tested live: Cribl reports `queued`
+  for searches past the limit.
+- **Room to start now** on New run also counts searches running outside the app.
+
 ## 1.3.24
 
 - **Pop out works on every flow diagram with size controls**, not only the run page: New run's preview (Your run, step

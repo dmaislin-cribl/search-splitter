@@ -110,11 +110,13 @@ export interface StartAdvice {
  * "most parallel searches at a time" (a conservative stand-in). The engine also backs off on its own when
  * Cribl throttles, so this is about not causing the throttling in the first place.
  */
-export function startAdvice(p: { runs: number; concurrency: number; active: { runs: number; searches: number; runningNow?: number }; limit?: number; settingsMax: number }): StartAdvice {
+/** `outside`: searches not finished in Search history that are not this app's (1.3.25); they count against the same limits. */
+export function startAdvice(p: { runs: number; concurrency: number; active: { runs: number; searches: number; runningNow?: number }; outside?: number; limit?: number; settingsMax: number }): StartAdvice {
   const capacity = p.limit ?? Math.max(p.settingsMax, p.concurrency);
   const capacityFrom = p.limit ? 'usage group' : 'settings';
   const newSearches = p.runs * p.concurrency;
-  const peak = p.active.searches + newSearches;
+  const outside = p.outside ?? 0;
+  const peak = p.active.searches + outside + newSearches;
   const lines: string[] = [];
   const cap = `${capacity} searches at a time (${capacityFrom === 'usage group' ? 'your Usage Group limit' : "Settings' most parallel searches at a time; the app could not read your Usage Group's limit"})`;
   if (p.active.runs) {
@@ -122,6 +124,7 @@ export function startAdvice(p: { runs: number; concurrency: number; active: { ru
     lines.push(`${p.active.runs} ${p.active.runs === 1 ? 'run is' : 'runs are'} going, set to use up to ${p.active.searches} ${p.active.searches === 1 ? 'search' : 'searches'} at a time${now !== undefined ? `; ${now} ${now === 1 ? 'search is' : 'searches are'} running right now` : ''}.`);
   }
 
+  if (outside) lines.push(`Cribl Search is also running ${outside} ${outside === 1 ? 'search' : 'searches'} from outside this app (people, dashboards, scheduled searches), which count against the same limits.`);
   if (peak <= capacity) {
     if (p.runs > 1) {
       lines.push(`All ${p.runs} together would use about ${peak} searches at a time, within ${cap}.`);
@@ -131,13 +134,13 @@ export function startAdvice(p: { runs: number; concurrency: number; active: { ru
     lines.push(`Starting now uses about ${peak} searches at a time, within ${cap}.`);
     return { mode: 'parallel', peak, capacity, capacityFrom, lines };
   }
-  const fitTogether = Math.max(0, Math.floor((capacity - p.active.searches) / Math.max(1, p.concurrency)));
+  const fitTogether = Math.max(0, Math.floor((capacity - p.active.searches - outside) / Math.max(1, p.concurrency)));
   lines.push(`Everything at once would need about ${peak} searches at a time, more than ${cap}. Cribl would queue or refuse the extra searches, and the app would slow down to match.`);
   if (p.runs > 1 && fitTogether >= 2) {
     lines.push(`About ${fitTogether} of these runs fit at a time. Staggered starts spread the load; back to back is gentlest.`);
     return { mode: 'staggered', staggerMinutes: 15, peak, capacity, capacityFrom, lines };
   }
-  lines.push(p.runs > 1 ? 'Run them back to back.' : 'Start it after the current runs finish, or lower its parallel searches at a time.');
+  lines.push(p.runs > 1 ? 'Run them back to back.' : `Start it after the current ${outside ? 'searches' : 'runs'} finish, or lower its parallel searches at a time.`);
   return { mode: 'sequential', peak, capacity, capacityFrom, lines };
 }
 

@@ -6,6 +6,7 @@ import type { Run, RunStatus } from '../types.js';
 import { cacheAlertDue, finishAlertDue, progressDue, raiseAlert, raiseCacheAlert, raiseProgressAlert } from './alerts.js';
 import { postStageMessage } from './stages.js';
 import { createCache, finalize, verifyCache } from './cache.js';
+import { trackSearchLoad } from '../searchLoad.js';
 import { TERMINAL, adaptChunks, launchChunks, pollChunks, retryCancels } from './chunks.js';
 import { type EngineDeps, QUERY_ERROR, clone, errMessage, isChunkTerminal, log } from './core.js';
 import { checkCounts } from './counts.js';
@@ -61,6 +62,10 @@ export async function stepRun(input: Run, deps: EngineDeps): Promise<StepResult>
       }
       if (run.status === 'running' && run.cache && newEngineDestinations(run.config.lake?.destinations).length) await requestDestinationEngines(run, deps);
       await pollChunks(run, deps);
+      if (run.status === 'running' || run.status === 'paused') {
+        const note = await trackSearchLoad(run, deps.now(), deps.api, deps.canSpend);
+        if (note) log(run, deps.now(), note.level, note.message);
+      } else delete run.load;
       if (run.config.adaptive) adaptChunks(run, now);
       // Paused: running chunks are checked until they finish, but nothing new starts.
       if (run.engine === deps.engine && run.status === 'running') await launchChunks(run, deps);

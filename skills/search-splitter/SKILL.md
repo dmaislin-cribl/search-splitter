@@ -75,7 +75,7 @@ Nothing can be deleted through the endpoint: no runs, datasets, caches or schedu
 | `start_run` | yes | Start a run from `plan_run`'s `startRunArgs` |
 | `start_from_template` | yes | Start a run with a saved template's settings (`list_templates`); the range defaults to the template's length ending at the last whole hour |
 | `pause_run`, `resume_run`, `stop_run`, `retry_failed_chunks`, `retry_run`, `send_cache` | yes | Control a run |
-| `resize_run` | yes | New chunk size for unstarted chunks (pause first), or parallel searches at a time |
+| `resize_run` | yes | New chunk size for unstarted chunks (pause first), or parallel searches at a time (running or paused; running searches finish, the new number applies to the next ones). When `get_run` shows `searchQueue`, the run's searches are waiting in the Cribl Search queue: tell the user what it says and offer a lower number, pausing until other searches finish, or waiting |
 | `create_engine` | yes (billed) | Create a Lakehouse engine of a chosen size |
 | `create_schedule`, `update_schedule`, `set_schedule_enabled` | yes | Schedules |
 | `update_settings` | yes | Defaults and limits |

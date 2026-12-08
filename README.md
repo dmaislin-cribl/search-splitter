@@ -19,10 +19,10 @@ There are three ways to install. All three give you the same app, and upgrading 
 Choose **Import from URL** and paste:
 
 ```
-https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.24/search-splitter-1.3.24.tgz
+https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.25/search-splitter-1.3.25.tgz
 ```
 
-That link installs version 1.3.24. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
+That link installs version 1.3.25. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
 
 ### Option 2: Import from Git
 
@@ -37,10 +37,10 @@ Leave the branch or tag empty. [search-splitter-app](https://github.com/dmaislin
 ### Option 3: Download the release and import from file
 
 1. Open the [latest release](https://github.com/dmaislin-cribl/search-splitter/releases/latest).
-2. Under **Assets**, download `search-splitter-1.3.24.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
+2. Under **Assets**, download `search-splitter-1.3.25.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
 3. In Cribl, choose **Import from file** and select the downloaded `.tgz`.
 
-To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.24.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
+To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.25.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
 
 ### After installing
 
@@ -94,6 +94,8 @@ Search Splitter is a Cribl app for pulling back more data than a single search m
   * Query tips. Under the query, the app flags slow or risky syntax and scan results, following Cribl's Optimize Log Searches guidance: unnamed or wildcard datasets, `where` filters that belong before the first pipe, `contains` where `has` would do, `lookup`/`sort` before filters, separate `extend`s, per-chunk `sort`/`limit`/averages, large events with no `project`, slow reads, bursty data, and `send` with tee. Safe rewrites have an **Apply** button.
   * Ask Billy. A conversation with the Cribl AI Copilot in New run. Billy is briefed on the app's delivery options, the current settings, the size estimate and the query tips. Describe the goal ("replay last month of denies to our SIEM") and Billy recommends the delivery, chunk size and tee, shown as a card you apply in one click. `/query` writes KQL from plain English with Billy's KQL assistant, `/optimize` rewrites the query, `/explain` explains it, `/plan` recommends an approach. Needs Cribl AI turned on with its terms accepted. The app tries Cribl's `cribl_copilot` agent, then `open_investigator` and `search_agent`; if none answers, the message names each agent with its HTTP status and error.
   * Several datasets in one run. Pick more than one dataset and every chunk reads them together with `(dataset="a" or dataset="b")`, so all their events go to the same destination in one run.
+  * Change parallel searches while a run goes. On a running or paused run, **Parallel searches: N** at the top of the run page sets a new number. Running searches are never interrupted: lower it from 3 to 2 and the 3 running finish, then only 2 run at a time; raise it and more start within about a minute. With throughput tuning on, the run goes to your new number and measures again from there.
+  * Queued searches and searches outside the app. Cribl Search queues searches past your Usage Group's concurrent-search limit, and searches from people, dashboards and scheduled searches count against the same limits. When the run's searches wait in that queue for more than a minute, the run page shows **N searches are waiting in the Cribl Search queue**, with how many other searches are running outside the app and who ran them (from Search history), and the log says so. Lower parallel searches, pause until the others finish, or wait. On New run, **Room to start now** also counts searches running outside the app.
   * Pause and resume. **Pause** lets running chunks finish and starts no new ones; **Resume** carries on from where it stopped. While paused, **Change chunk size** re-plans only the chunks that have not started (same time covered, nothing redone), and can change how many run at a time.
   * Time estimates. New run's Summary shows the expected events, data read, the number of searches, total search time, an estimate of the bytes sent to Stream (for Direct to Stream and Stream destinations), and time from start to finish. The run page shows the time left (also while paused) and the estimated total.
   * Stored objects. For Lake and S3 datasets the estimate also runs `.show objects(...)`, a listing that reads no data, to report the stored objects and bytes in the range and about how much each chunk reads.
@@ -535,7 +537,7 @@ Cribl Search is limiting new searches. Lower **Parallel searches at a time**, to
 
 ### Fewer searches run at once than Parallel searches at a time
 
-On 1.3.20 and earlier the server-side engine could start only about one search a minute, so a run set to 3 at a time whose searches took about a minute ran one at a time. Upgrade to 1.3.21. With **Tune parallel searches at a time to throughput** on (the default), a run starts at about half your number and adds one while events per minute keep rising: the run page's settings line shows where it is (**2 of up to 3 at a time**). Turn tuning off on New run to run your number from the start. Cribl throttling (the run says so in its log) also lowers it for a while.
+On 1.3.20 and earlier the server-side engine could start only about one search a minute, so a run set to 3 at a time whose searches took about a minute ran one at a time. Upgrade to 1.3.21. With **Tune parallel searches at a time to throughput** on (the default), a run starts at about half your number and adds one while events per minute keep rising: the run page's settings line shows where it is (**2 of up to 3 at a time**). Turn tuning off on New run to run your number from the start. Cribl throttling (the run says so in its log) also lowers it for a while. If the run page says searches are **waiting in the Cribl Search queue**, other searches (or this run's own number) are past your Usage Group's limit: those searches hold slots without running. Lower **Parallel searches** or pause until the others finish.
 
 ### A routed run says "Waiting for another Search Splitter run to finish changing"
 Another run is adding or removing its Route in the same Worker Group. Only one run changes a group's Routing table at a time, so this one waits (about 15 seconds at a time, and at most 5 minutes if the other run stops part-way) and then carries on by itself.
@@ -660,7 +662,7 @@ npm run package    # build and pack build/search-splitter-<version>.tgz (bumps t
 |---|---|
 | App Name | Search Splitter |
 | App ID | search-splitter |
-| Version | 1.3.24 |
+| Version | 1.3.25 |
 | Author | David Maislin & Kevin Morris |
 | Support Model | community-built |
 | Support Label | Community Built |

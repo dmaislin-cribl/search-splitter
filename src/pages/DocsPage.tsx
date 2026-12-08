@@ -921,6 +921,13 @@ export default function DocsPage() {
           keeps its place for as long as you like; <em>Stop</em> still cancels it.
         </p>
         <p>
+          <em>Parallel searches: N</em> at the top of a running or paused run changes how many searches run at a time. Running
+          searches are never interrupted: lower it from 3 to 2 and the three running finish, then two run at a time; raise it and more
+          start within about a minute. When the run's searches wait in the Cribl Search queue for more than a minute (searches past
+          your Usage Group's limit, often because of searches outside the app), the run page says so, with how many other searches
+          Search history shows running and who ran them. Lower the number, pause until they finish, or wait.
+        </p>
+        <p>
           While paused, <em>Change chunk size</em> re-plans the chunks that have not started at a new size (and can change how many run
           at a time). Finished, running and retried chunks keep their size, and the new chunks cover exactly the same time, so nothing
           is searched twice or skipped. Resume carries on from there. The run page shows the time left (after Resume, while paused)

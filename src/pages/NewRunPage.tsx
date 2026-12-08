@@ -81,6 +81,7 @@ import { projectedFields } from '../../shared/schema';
 import { kindOf } from './ExplorePage';
 import { startPartRuns, startRun } from '../lib/actions';
 import { api, store } from '../lib/clients';
+import { LOAD_CHECK_JOBS, otherSearches } from '../../shared/searchLoad';
 import { currentUser } from '../lib/env';
 import { approachAdvice, type Advice } from '../../shared/advice';
 import ApproachAdvice from '../components/newrun/ApproachAdvice';
@@ -340,10 +341,20 @@ export default function NewRunPage() {
   // Running runs, for How it runs: read again every REFRESH_SECONDS while that step shows, and on Refresh.
   const [summariesAt, setSummariesAt] = useState<number>();
   const [summariesBusy, setSummariesBusy] = useState(false);
+  // And what else Cribl Search is running (Search history, newest LOAD_CHECK_JOBS): searches not this
+  // app's, less those of this app's runs that run in the browser (they are the user's own searches).
+  const [outside, setOutside] = useState<number>();
   const refreshSummaries = () => {
     setSummariesBusy(true);
-    store.summaries()
-      .then((s) => { setSummaries(s); setSummariesAt(Date.now()); })
+    Promise.all([store.summaries(), api.listJobs({ limit: LOAD_CHECK_JOBS }).catch(() => undefined)])
+      .then(([s, jobs]) => {
+        setSummaries(s);
+        setSummariesAt(Date.now());
+        if (jobs) {
+          const inBrowser = s.filter((x) => x.status === 'running' && x.engine === 'browser').reduce((n, x) => n + (x.running ?? 0), 0);
+          setOutside(Math.max(0, otherSearches(jobs.items, new Set()).outside - inBrowser));
+        }
+      })
       .catch(() => setSummaries((s) => s ?? []))
       .finally(() => setSummariesBusy(false));
   };
@@ -354,7 +365,7 @@ export default function NewRunPage() {
     return () => window.clearInterval(t);
   }, [watchingRuns]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    store.summaries().then((s) => { setSummaries(s); setSummariesAt(Date.now()); }, () => setSummaries([]));
+    refreshSummaries();
     if (initial.scheduleId) store.getSchedule(initial.scheduleId).then(setEditing, () => undefined);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1198,6 +1209,7 @@ export default function NewRunPage() {
               onRefresh={refreshSummaries}
               refreshedAt={summariesAt}
               refreshing={summariesBusy}
+              outside={outside}
               usageGroups={usageGroups}
               memberIds={[window.CRIBL_APP_ID ?? 'search-splitter']}
               settingsMax={settings.maxConcurrency}
