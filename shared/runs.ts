@@ -1,4 +1,5 @@
 import { linkRuns, type StartMode } from './stagger.js';
+import { asHistoryRun, historyChunks, validateHistory } from './historySource.js';
 import { validateNotify } from './notify.js';
 import { validateDestinations } from './deliver.js';
 import { TARGET_SEP } from './store.js';
@@ -43,6 +44,7 @@ export function validateSetup(config: RunConfig, settings: Settings): SetupIssue
   const errors = { push: (...m: string[]) => void out.push(...m.map((message) => ({ step, message }))) };
   if (!config.name.trim()) errors.push('Give the run a name.');
   for (const i of checkQuery(config.query, config.delivery)) if (i.level === 'error') errors.push(i.message);
+  errors.push(...validateHistory(config));
   step = 1;
   if (!(config.latest > config.earliest)) errors.push('The end time must be after the start time.');
   if (!(config.chunkSeconds > 0)) errors.push('The chunk size must be greater than zero.');
@@ -125,7 +127,7 @@ export function createRun(config: RunConfig, engine: EngineKind, id: string, now
     config,
     engine,
     status: 'running',
-    chunks: planChunks(config.earliest, config.latest, config.chunkSeconds),
+    chunks: config.source?.kind === 'history' ? historyChunks(config.source) : planChunks(config.earliest, config.latest, config.chunkSeconds),
     cache:
       config.delivery === 'lake'
         ? { create: 'pending', verify: 'pending', send: 'pending', cleanup: 'pending' }
@@ -154,6 +156,15 @@ export function createRun(config: RunConfig, engine: EngineKind, id: string, now
  * "<name> (part n of m)".
  */
 export function splitIntoParts(config: RunConfig, maxChunks: number): RunConfig[] {
+  if (config.source?.kind === 'history') {
+    const jobs = config.source.jobs;
+    if (jobs.length <= maxChunks || maxChunks < 1) return [config];
+    const parts = Math.ceil(jobs.length / maxChunks);
+    return Array.from({ length: parts }, (_, i) => {
+      const slice = jobs.slice(i * maxChunks, (i + 1) * maxChunks);
+      return { ...asHistoryRun(config, slice, config.source!.from), name: `${config.name} (part ${i + 1} of ${parts})` };
+    });
+  }
   const total = countChunks(config.earliest, config.latest, config.chunkSeconds);
   if (total <= maxChunks || maxChunks < 1) return [config];
   const parts = Math.ceil(total / maxChunks);
@@ -209,6 +220,7 @@ const normalizeQuery = (q: string) => q.replace(/\s+/g, ' ').trim().toLowerCase(
  * too, since their finished chunks delivered events. Runs that only searched are ignored.
  */
 export function findOverlaps(config: RunConfig, summaries: RunSummary[], target: string | undefined): Overlap[] {
+  if (config.source) return []; // a history run's range is only a label
   if (!target || (config.delivery !== 'direct' && config.delivery !== 'export' && config.delivery !== 'lake')) return [];
   const q = normalizeQuery(config.query);
   return summaries

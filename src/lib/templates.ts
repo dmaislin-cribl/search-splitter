@@ -2,7 +2,7 @@
 
 import { kqlString } from '../../shared/query';
 import { defaultRange, type RunTemplate } from '../../shared/templates';
-import type { ExportKind, Run, RunConfig } from '../../shared/types';
+import type { ExportKind, HistorySource, Run, RunConfig } from '../../shared/types';
 
 export type TemplateId = 'backfill' | 'stage' | 'migrate' | 'repartition' | 'export-lake' | 'summarize' | 'search';
 
@@ -37,6 +37,8 @@ export interface NewRunState {
   from?: RunConfig;
   /** Editing this schedule's run settings: Schedule… updates it instead of making a new one. */
   scheduleId?: string;
+  /** Send searches already in Search history to a destination (Export results > Send to a destination). */
+  history?: HistorySource;
 }
 
 /** Re-partition by hour: New run on `datasetId`, exporting into a new Lake dataset `<id>_hourly`

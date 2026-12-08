@@ -127,7 +127,9 @@ export function summarize(run: Run): RunSummary {
   let events = 0;
   let hasEvents = false;
   const leaves = leafChunks(run.chunks);
+  let running = 0;
   for (const c of leaves) {
+    if (c.status === 'running' || c.status === 'launching') running++;
     if (c.status === 'completed') done++;
     if (c.status === 'failed') failed++;
     const n = c.sentCount ?? c.eventCount;
@@ -146,6 +148,7 @@ export function summarize(run: Run): RunSummary {
     latest: run.config.latest,
     timeZone: run.config.timeZone,
     chunkLabel: run.config.chunkLabel,
+    running,
     total: leaves.length,
     done,
     failed,

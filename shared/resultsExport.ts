@@ -146,6 +146,53 @@ export class CsvStream {
   }
 }
 
+/** NDJSON (1.3.21): one JSON object per line, every field as Cribl returned it (objects stay objects).
+ * Same options as CSV: job_id, chunk_start and chunk_end first, time_utc after _time. */
+export class NdjsonStream {
+  private parts: Blob[] = [];
+  private enc = new TextEncoder();
+  rows = 0;
+  bytes = 0;
+
+  private opts: CsvOptions;
+
+  constructor(opts: CsvOptions = {}) {
+    this.opts = opts;
+  }
+
+  add(candidate: ExportCandidate, rows: Record<string, unknown>[]): void {
+    if (!rows.length) return;
+    const src = this.opts.sourceColumns ? { job_id: candidate.jobId, chunk_start: isoTime(candidate.earliest), chunk_end: isoTime(candidate.latest) } : {};
+    let text = '';
+    for (const r of rows) {
+      const o: Record<string, unknown> = { ...src };
+      if ('_time' in r) {
+        o._time = r._time;
+        if (this.opts.readableTime) o.time_utc = isoTime(r._time);
+      }
+      for (const [k, v] of Object.entries(r)) if (k !== '_time') o[k] = v;
+      text += JSON.stringify(o, (_k, v: unknown) => (typeof v === 'bigint' ? v.toString() : v)) + '\n';
+    }
+    const data = this.enc.encode(text);
+    this.bytes += data.length;
+    this.rows += rows.length;
+    this.parts.push(new Blob([data]));
+  }
+
+  blob(): Blob {
+    return new Blob(this.parts, { type: 'application/x-ndjson' });
+  }
+}
+
+/** The file format the rows are written in. */
+export type RowFormat = 'csv' | 'ndjson';
+/** What CsvStream and NdjsonStream share. */
+export type RowStream = Pick<CsvStream, 'rows' | 'bytes' | 'add' | 'blob'>;
+
+export function rowStream(format: RowFormat, opts: CsvOptions = {}): RowStream {
+  return format === 'ndjson' ? new NdjsonStream(opts) : new CsvStream(opts);
+}
+
 /** A file name safe on every OS. */
 export function safeFileName(s: string): string {
   return s.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 120) || 'results';
@@ -158,10 +205,10 @@ export function fileStamp(sec?: number): string {
 }
 
 /** The file name for one search's CSV inside the zip. */
-export function partFileName(c: ExportCandidate, index: number): string {
+export function partFileName(c: ExportCandidate, index: number, format: RowFormat = 'csv'): string {
   const n = String(index + 1).padStart(4, '0');
   const when = c.earliest !== undefined ? `_${fileStamp(c.earliest)}` : '';
-  return `${n}${when}_${safeFileName(c.jobId)}.csv`;
+  return `${n}${when}_${safeFileName(c.jobId)}.${format}`;
 }
 
 // --- Archives, built from Blobs so they never sit in memory as one array ---------------------------
@@ -219,7 +266,7 @@ export function zipTooLarge(entries: Array<{ blob: Blob; deflated?: Blob }>): st
   const body = (e: { blob: Blob; deflated?: Blob }) => (e.deflated && e.deflated.size < e.blob.size ? e.deflated.size : e.blob.size);
   const total = entries.reduce((n, e) => n + body(e) + 200, 0);
   if (entries.length > 0xffff || entries.some((e) => e.blob.size >= ZIP_MAX_BYTES) || total >= ZIP_MAX_BYTES) {
-    return 'This export is over 4 GB, more than a .zip can hold. Choose .csv or .tgz instead.';
+    return 'This export is over 4 GB, more than a .zip can hold. Choose the plain file (.csv or .ndjson) or .tgz instead.';
   }
   return undefined;
 }
@@ -322,11 +369,12 @@ export function tarBlob(files: Array<{ name: string; blob: Blob }>, now = new Da
 }
 
 /** Download formats: a plain CSV (one file only), a .zip or a gzipped tar. */
+/** 'csv' is the plain, uncompressed file (named after the row format: .csv or .ndjson). */
 export type ArchiveKind = 'csv' | 'zip' | 'tgz';
 
 /** The downloaded file's name. */
-export function archiveName(base: string, kind: ArchiveKind): string {
-  return `${safeFileName(base)}.${kind}`;
+export function archiveName(base: string, kind: ArchiveKind, format: RowFormat = 'csv'): string {
+  return `${safeFileName(base)}.${kind === 'csv' ? format : kind}`;
 }
 
 // --- Reading a job's stored results ---------------------------------------------------------------

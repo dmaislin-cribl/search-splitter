@@ -1,4 +1,5 @@
 // Post-run count check: count the source again per chunk and compare with what landed.
+import { chunkSourceQuery } from '../historySource.js';
 import { ApiError, isTerminalJobStatus } from '../api.js';
 import { leafChunks } from '../chunking.js';
 import { chunksToCount, compareCounts, deliveredCount, describeCheck, sourceCountQuery } from '../countCheck.js';
@@ -58,7 +59,7 @@ export async function checkCounts(run: Run, deps: EngineDeps): Promise<void> {
     const k = (c.check ??= {});
     k.tries = (k.tries ?? 0) + 1;
     try {
-      k.jobId = await deps.api.createJob(sourceCountQuery(run.config.query), c.earliest, c.latest);
+      k.jobId = await deps.api.createJob(sourceCountQuery(chunkSourceQuery(run.config, c)), c.earliest, c.latest);
       inFlight++;
     } catch (e) {
       k.error = errMessage(e);

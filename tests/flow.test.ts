@@ -137,11 +137,12 @@ describe('throughput tuning', () => {
     await t.store.saveRun(t.run);
     let peak = 0;
     let r = await t.drive();
-    // One launch per step while steps come faster than the gap.
-    expect(r!.chunks.filter((c) => c.status === 'running')).toHaveLength(1);
+    // The first step fills the tuned limit; a step sooner than the gap starts nothing more.
+    expect(r!.chunks.filter((c) => c.status === 'running')).toHaveLength(2);
+    const firstLaunch = r!.lastLaunchAt;
     t.advance(3_000);
     r = await t.drive();
-    expect(r!.chunks.filter((c) => c.status === 'running')).toHaveLength(1);
+    expect(r!.lastLaunchAt).toBe(firstLaunch);
     r = await t.until((x) => {
       peak = Math.max(peak, x.chunks.filter((c) => c.status === 'running').length);
       return done(x);

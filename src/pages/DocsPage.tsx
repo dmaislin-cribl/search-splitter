@@ -235,11 +235,19 @@ export default function DocsPage() {
           A Search only run leaves one Search job per chunk. <em>Export results</em> on the run page lists every chunk&apos;s search
           (the server-side engine&apos;s jobs are owned by the app, so they show under All History in Cribl Search), with whether Cribl
           still has it and its count. On Search jobs, tick any searches you can see and choose <em>Export results of N</em>, or use a
-          row&apos;s download icon; the job viewer has <em>Export results</em> beside <em>Open in Cribl Search</em>. Download one CSV with
-          every search or one CSV per search, as .csv, .zip or .tgz, optionally with <code>job_id</code>, <code>chunk_start</code>,
+          row&apos;s download icon; the job viewer has <em>Export results</em> beside <em>Open in Cribl Search</em>. Download CSV or
+          NDJSON (one JSON object per line, nested fields kept), one file with every search or one per search, as is, as a .zip or as a .tgz, optionally with <code>job_id</code>, <code>chunk_start</code>,
           <code>chunk_end</code> and <code>time_utc</code> columns. Each job keeps at most its Results limit (50,000 by default) and
           history deletes jobs after its TTL (7 days by default): the export says when a search kept fewer events than it matched,
-          and lists expired ones. There is no row limit: the file is built in your browser a page at a time; a .zip holds up to 4 GB, so choose .csv or .tgz for more.
+          and lists expired ones. There is no row limit: the file is built in your browser a page at a time; a .zip holds up to 4 GB, so choose the plain file or .tgz for more.
+        </p>
+        <p>
+          <em>Send to a destination…</em> in the same dialog opens New run with the picked searches as its source instead of
+          downloading them. Choose any delivery but Search only: Direct to Stream, a Lake cache delivered to up to five
+          destinations, or an export to a Lake or Lakehouse dataset. Each search becomes one chunk that reads its stored results with{' '}
+          <code>dataset=&quot;$vt_results&quot; jobId=&quot;…&quot;</code>, so nothing is searched again. <code>$vt_results</code> ignores the
+          time range, so these chunks never split or resize, and late recount is off. Only completed searches that history still keeps can be
+          read, and Users and Editors see only searches they ran or that were shared with them.
         </p>
         <h3 id="page-cleanup">Cleanup</h3>
         <p>
@@ -382,7 +390,10 @@ export default function DocsPage() {
           Settings&apos; <em>Most parallel searches at a time</em>). For a single run, <em>When to start</em> offers Now, In N minutes, or After
           another run finishes. Schedules have <em>Spread start by up to</em>: each start moves by a stable 0 to N minutes, so schedules
           due at the same time don&apos;t launch together, and the time range each run covers stays the same. Whatever you choose,
-          the engine still slows down on its own when Cribl throttles or its search queue is full.
+          the engine still slows down on its own when Cribl throttles or its search queue is full. <em>Room to start now</em> says what
+          running runs are set to use and how many searches are running right now; it updates every 15 seconds while How it runs is open,
+          and <em>Refresh</em> reads it at once. The server-side engine has 25 Cribl calls a minute and starts every free slot in one step,
+          so a run set to N at a time runs N (before 1.3.21 it could run one when searches took about a minute).
         </p>
 
         <h3 id="results-limit">Results limit and Usage Groups</h3>
@@ -522,8 +533,11 @@ export default function DocsPage() {
           <code>&quot;fw replay&quot;: cache ready, 30,000 events. Choose Deliver in Search Splitter.</code> The app posts these itself, so they
           appear at once. Notifications to targets are one short line too.
           Under <em>Alerts</em> in New run (and in a schedule), tick any combination: <em>If it fails or finishes with errors</em>,{' '}
-          <em>When it finishes with no errors</em> and, for Lake cache runs, <em>When the cache is complete</em> (every chunk is in and the
-          totals were checked, before anything is delivered). A Lake cache run&apos;s success reads <em>When it is delivered to the
+          <em>When it finishes with no errors</em>, <em>While it runs: a progress digest</em> and, for Lake cache runs, <em>When the cache is complete</em> (every chunk is in and the
+          totals were checked, before anything is delivered). A progress digest lists the jobs finished since the last one (how many,
+          the time they cover, their events, and how many of the run are done), every N jobs (25 by default) or N minutes (30 by
+          default), whichever comes first, never closer than 5 minutes apart; New run estimates how many the run sends. A run routed to a
+          Cribl Lake Destination sends its success alert after the Lake arrival check, with what it found; failures alert at once. A Lake cache run&apos;s success reads <em>When it is delivered to the
           destinations</em>, so ticking both gives two notifications: cache ready, then delivered. Nothing ticked means no alert. The Runs
           page shows a banner for finished runs that alerted until you dismiss it. Under <em>Notify</em>, also pick any of the
           notification targets set up in Cribl (System Messages, which is the Cribl notification bell; Webhook, Slack, PagerDuty, Amazon SNS,
@@ -859,10 +873,13 @@ export default function DocsPage() {
         <ul>
           <li><strong>Tune parallel searches at a time to throughput.</strong> The run starts at about half your setting and adds one chunk at a time while
             events delivered per minute rise by at least 10%. When one more stops helping, it steps back, holds for 15 minutes, then tries again.
-            It never runs more than your setting. The run&apos;s settings line shows the current number, for example <em>2 of up to 4 at a time</em>.</li>
-          <li><strong>Start chunks at least N seconds apart</strong> (10 by default), so their searches and their delivery don&apos;t all begin together.</li>
-          <li><strong>Restart a chunk with no progress after N minutes</strong> (15 by default). The engine reads each running search&apos;s
-            metrics about once a minute. If they stop moving, the search is canceled and retried where that can&apos;t duplicate data, and split
+            It never runs more than your setting. The run&apos;s settings line shows the current number, for example <em>2 of up to 4 at a time</em>.
+            Turn it off to run your number from the start.</li>
+          <li><strong>Start chunks at least N seconds apart</strong> (10 by default), so their searches and their delivery don&apos;t all begin
+            together. It is an average: a step can start one chunk per N seconds since the last start, so the server-side engine, which steps
+            about once a minute, fills every free slot at once.</li>
+          <li><strong>Restart a chunk with no progress after N minutes</strong> (15 by default). The engine first reads a running search&apos;s
+            metrics after 2 minutes, then about once a minute. If they stop moving, the search is canceled and retried where that can&apos;t duplicate data, and split
             in half if it stalls again. A Direct to Stream or untagged export chunk that may already have delivered events is left failed for
             you to check. Keep it below <em>Cancel a chunk after</em>.</li>
         </ul>

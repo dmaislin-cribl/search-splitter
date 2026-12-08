@@ -418,7 +418,7 @@ export default function RunDetailPage() {
         navigation={<TabNav aria-label="Run sections" activeKey={tab} items={tabs} />}
       />
       <SaveTemplateModal isOpen={templateOpen} config={run.config} onClose={() => setTemplateOpen(false)} />
-      {exportCandidates && <ExportResultsModal title={`Export results: ${run.config.name}`} fileBase={`${run.config.name}_${run.id}`} candidates={exportCandidates} timeZone={run.config.timeZone} onClose={() => setExportCandidates(undefined)} />}
+      {exportCandidates && <ExportResultsModal title={`Export results: ${run.config.name}`} fileBase={`${run.config.name}_${run.id}`} candidates={exportCandidates} timeZone={run.config.timeZone} fromRun={{ runId: run.id, runName: run.config.name }} onClose={() => setExportCandidates(undefined)} />}
       <ResizeModal
         run={run}
         isOpen={resizeOpen}

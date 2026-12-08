@@ -3,7 +3,7 @@ import { leafChunks } from '../chunking.js';
 import { newEngineDestinations } from '../deliver.js';
 import { waitingToStart } from '../stagger.js';
 import type { Run, RunStatus } from '../types.js';
-import { cacheAlertDue, raiseAlert, raiseCacheAlert } from './alerts.js';
+import { cacheAlertDue, finishAlertDue, progressDue, raiseAlert, raiseCacheAlert, raiseProgressAlert } from './alerts.js';
 import { postStageMessage } from './stages.js';
 import { createCache, finalize, verifyCache } from './cache.js';
 import { TERMINAL, adaptChunks, launchChunks, pollChunks, retryCancels } from './chunks.js';
@@ -27,7 +27,7 @@ export async function stepRun(input: Run, deps: EngineDeps): Promise<StepResult>
   const paused = input.status === 'paused';
   const cancels = !!input.pendingCancels?.length;
   // A run that just ended (stopped, or failed at a create step) still owes its alert.
-  const alertDue = TERMINAL.has(input.status) && !!input.config.alert && !input.alerted;
+  const alertDue = TERMINAL.has(input.status) && finishAlertDue(input);
   const cleanupDue = TERMINAL.has(input.status) && routingCleanupDue(input, deps.now());
   const lateDue = TERMINAL.has(input.status) && lateRecountDue(input, deps.now());
   const arrival = TERMINAL.has(input.status) && arrivalDue(input, deps.now());
@@ -64,6 +64,7 @@ export async function stepRun(input: Run, deps: EngineDeps): Promise<StepResult>
       if (run.config.adaptive) adaptChunks(run, now);
       // Paused: running chunks are checked until they finish, but nothing new starts.
       if (run.engine === deps.engine && run.status === 'running') await launchChunks(run, deps);
+      if (progressDue(run, deps.now())) await raiseProgressAlert(run, deps);
       const leaves = leafChunks(run.chunks);
       if (leaves.every(isChunkTerminal)) {
         const anyFailed = leaves.some((c) => c.status !== 'completed');
@@ -98,7 +99,7 @@ export async function stepRun(input: Run, deps: EngineDeps): Promise<StepResult>
       await cleanupStreamRouting(run, deps);
       await checkCleanupLive(run, deps);
     }
-    if (TERMINAL.has(run.status) && run.config.alert && !run.alerted) await raiseAlert(run, deps);
+    if (TERMINAL.has(run.status) && finishAlertDue(run)) await raiseAlert(run, deps);
     if (TERMINAL.has(run.status) && lateRecountDue(run, deps.now())) await runLateRecount(run, deps);
   } catch (e) {
     // Unexpected error: keep the run alive; the next step retries. Log once per distinct message.
@@ -116,7 +117,7 @@ async function finishAfterAlert(run: Run, before: string, now: number, deps: Eng
     await cleanupStreamRouting(run, deps).catch(() => undefined);
     await checkCleanupLive(run, deps).catch(() => undefined);
   }
-  if (TERMINAL.has(run.status) && run.config.alert && !run.alerted) await raiseAlert(run, deps).catch(() => undefined);
+  if (TERMINAL.has(run.status) && finishAlertDue(run)) await raiseAlert(run, deps).catch(() => undefined);
   await postStageMessage(run, deps).catch(() => undefined);
   return finish(run, before, now, deps);
 }

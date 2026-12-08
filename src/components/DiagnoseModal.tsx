@@ -25,7 +25,7 @@ export default function DiagnoseModal({ run, isOpen, onClose, onDone }: Props) {
   const live = useRef(true);
   const chunk = slowestChunk(run);
   const chunkMsObserved = chunk ? chunk.completedAt! - chunk.startedAt! : 0;
-  const query = diagnosisQuery(run.config, run.id);
+  const query = diagnosisQuery(run.config, run.id, chunk);
   const timeoutMs = run.config.jobTimeoutMinutes * 60_000;
 
   useEffect(() => {

@@ -103,4 +103,25 @@ describe('backend engine endpoint', () => {
     expect(run?.createdBy).toBe('schedule "Nightly"');
     expect((await store.getSchedule('nightly'))?.nextAt).toBe(at + 6 * 3600);
   });
+
+  it('runs N searches at a time on the server-side engine, within its 25 calls a minute (seen live: 3 at a time ran 1)', async () => {
+    const cribl = new FakeCribl();
+    // Each search finishes within about a minute, as in the report.
+    cribl.planner = () => ({ polls: 2, final: 'completed', count: 1900 });
+    vi.stubGlobal('fetch', cribl.fetch);
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.UTC(2026, 11, 6, 12, 1));
+    const store = new RunStore(new KvStore(cribl.fetch, '/api/v1'));
+    await store.saveRun(createRun(config({ earliest: 0, latest: 600, chunkSeconds: 60, concurrency: 3, launchGapSeconds: 10, stallMinutes: 15, retries: 2 }), 'backend', 'r1', Date.now()));
+    const peaks: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      const res = await tick();
+      expect(res.calls).toBeLessThanOrEqual(CALL_BUDGET_PER_TICK);
+      const r = (await store.getRun('r1'))!;
+      peaks.push(r.chunks.filter((c) => c.status === 'running').length);
+      if (r.status !== 'running') break;
+    }
+    expect(peaks[0]).toBe(3);
+    expect(Math.max(...peaks.slice(0, 3))).toBe(3);
+  });
 });

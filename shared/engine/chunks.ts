@@ -1,7 +1,7 @@
 // Chunk searches: launch, poll, throttle on 429/queue-full, split, adapt sizes.
 import { ApiError, isTerminalJobStatus } from '../api.js';
 import { isUnstarted, launchOrder, leafChunks, splitChunk } from '../chunking.js';
-import { isStalled, progressDue, recordProgress, tuneFlow } from '../flow.js';
+import { isStalled, launchAllowance, progressDue, recordProgress, tuneFlow } from '../flow.js';
 import { keptResultsCapCount, rowLimitApplies } from '../limits.js';
 import { chunkQuery, newCacheTag, writesAsItRuns } from '../query.js';
 import type { Chunk, Run, RunStatus } from '../types.js';
@@ -290,39 +290,58 @@ export async function launchChunks(run: Run, deps: EngineDeps): Promise<void> {
   let slots = Math.max(0, limit - inFlight);
   if (!slots) return;
   const gapMs = (run.config.launchGapSeconds ?? 0) * 1000;
+  // Launch gap: one start per gap since the last one, so a step a minute later fills every slot.
+  slots = Math.min(slots, launchAllowance(gapMs, run.lastLaunchAt, now0));
+  if (!slots) return;
+  // Pick the chunks first and save the launch intent once for all of them: on the server-side
+  // engine each save is one of its 25 calls a minute, so one save per chunk let it start only
+  // about one search a minute (seen live: 3 at a time ran 1 at a time).
+  const batch: PollErrors[] = [];
+  let calls = 0;
   for (const c of launchOrder(run.chunks, run.config.order) as PollErrors[]) {
-    if (!slots) return;
-    const now = deps.now();
-    if (c.status !== 'pending' || (c.notBefore ?? 0) > now) continue;
-    // Launch gap: chunk searches start at least gapMs apart (one per step when steps are closer).
-    if (gapMs && run.lastLaunchAt && now - run.lastLaunchAt < gapMs) return;
-    if (deps.canSpend && !deps.canSpend(4)) return;
-
+    if (batch.length >= slots) break;
+    if (c.status !== 'pending' || (c.notBefore ?? 0) > now0) continue;
+    // One save for the batch, then a create (and the run's save after) per chunk.
+    if (deps.canSpend && !deps.canSpend(calls + (batch.length ? 1 : 4))) break;
+    calls += batch.length ? 1 : 4;
+    batch.push(c);
+  }
+  if (!batch.length) return;
+  for (const c of batch) {
     c.attempts += 1;
     c.tries = Math.max((c.tries ?? 0) + 1, c.attempts);
     c.status = 'launching';
-    c.launchedAt = now;
+    c.launchedAt = now0;
     delete c.jobId;
     delete c.error;
     if (run.config.delivery === 'lake' || (run.config.delivery === 'export' && run.config.export?.tag)) c.cacheTag = newCacheTag(run.id, c.id, c.tries);
-    if (deps.checkpoint) {
-      try {
-        await deps.checkpoint(run);
-      } catch (e) {
-        // The launch intent couldn't be saved, so don't launch: nothing has run yet.
-        c.attempts -= 1;
-        if (c.tries) c.tries -= 1;
-        c.status = 'pending';
-        delete c.launchedAt;
-        delete c.cacheTag;
-        c.notBefore = now + 15_000;
-        log(run, now, 'warn', `Could not save the launch before starting it (${errMessage(e)}); trying again shortly.`, c.id);
-        return;
-      }
-    }
-
+  }
+  /** Gives a picked chunk back, unlaunched. */
+  const unpick = (c: PollErrors, notBefore?: number) => {
+    if (c.status !== 'launching' || c.jobId) return;
+    c.attempts -= 1;
+    if (c.tries) c.tries -= 1;
+    c.status = 'pending';
+    delete c.launchedAt;
+    delete c.cacheTag;
+    if (notBefore) c.notBefore = notBefore;
+  };
+  if (deps.checkpoint) {
     try {
-      const query = chunkQuery(run.config, run.id, c.cacheTag);
+      await deps.checkpoint(run);
+    } catch (e) {
+      // The launch intent couldn't be saved, so don't launch: nothing has run yet.
+      for (const c of batch) unpick(c, now0 + 15_000);
+      log(run, now0, 'warn', `Could not save the launch before starting it (${errMessage(e)}); trying again shortly.`, batch[0]!.id);
+      return;
+    }
+  }
+  // Stopped part-way (throttled, a query error, handed off): the rest go back unlaunched.
+  const giveBack = (from: number) => { for (const r of batch.slice(from)) unpick(r); };
+  for (const [i, c] of batch.entries()) {
+    const now = deps.now();
+    try {
+      const query = chunkQuery(run.config, run.id, c.cacheTag, c);
       const id = await deps.api.createJob(query, c.earliest, c.latest);
       c.jobId = id;
       c.status = 'running';
@@ -332,10 +351,10 @@ export async function launchChunks(run: Run, deps: EngineDeps): Promise<void> {
       delete c.progress;
       delete c.notBefore;
       delete c.throttles;
-      slots--;
     } catch (e) {
       if (e instanceof ApiError && (e.status === 429 || e.status === 503)) {
         // Cribl Search is limiting new searches. Not the chunk's fault: give the attempt back.
+        giveBack(i + 1);
         throttle(run, c, now, inFlight, undefined, e.retryAfterMs);
         return; // don't hammer the API with more launches this step
       }
@@ -343,6 +362,7 @@ export async function launchChunks(run: Run, deps: EngineDeps): Promise<void> {
       const hint = permissionHint(msg);
       if (isQueryError(e)) {
         // Same query in every chunk: fail them all once instead of retrying each one.
+        giveBack(i + 1);
         failAttempt(run, c, now, queryErrorText(msg), false);
         for (const o of leafChunks(run.chunks)) {
           if (o === c || o.status !== 'pending') continue;
@@ -353,7 +373,7 @@ export async function launchChunks(run: Run, deps: EngineDeps): Promise<void> {
         return;
       } else if (hint) {
         permissionFailure(run, c, now, hint);
-        if (run.engine !== deps.engine) return; // handed off: launch nothing more here
+        if (run.engine !== deps.engine) return giveBack(i + 1); // handed off: launch nothing more here
       } else if (!retrySafe(run) && !(e instanceof ApiError && e.status >= 400 && e.status < 500)) {
         // A network error or 5xx: the request may have reached Cribl and started a job that writes.
         failAttempt(run, c, now, `${msg} The search may have started anyway, so it was not run again automatically. Check the destination and Cribl Search's job list, then use Retry if needed.`, false);

@@ -3,6 +3,30 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.21
+
+- **Parallel searches at a time works on the server-side engine.** A run set to 3 at a time could run only 1 when its
+  searches took about a minute: the engine has 25 Cribl calls a minute, and it saved the run before every launch,
+  polled each search's metrics every pass and let the 10-second launch gap start only one search per step. Now it picks
+  every free slot and saves once for all of them, the launch gap allows one start per 10 seconds since the last one (so
+  a step a minute later fills every slot), and a search's metrics are first read after 2 minutes. Tested against the
+  real tick budget: 3 at a time now runs 3.
+- **How it runs shows what's running now.** Room to start now says what running runs are set to use and how many
+  searches are running right now. It updates every 15 seconds while the step is open, and has **Refresh**.
+- **Send searches from Search history to any destination.** Export results has **Send to a destination…**: New run
+  opens with the picked searches (from a run, from Search jobs or from the job viewer) as its source, and you choose
+  Direct to Stream, a Lake cache to up to five destinations, Export to Lake or Export to Lakehouse. Each search becomes
+  one chunk that reads its stored results with `$vt_results`, so nothing is searched again. Seen live, `$vt_results`
+  ignores the time range, so these chunks never split or resize; late recount is off for them.
+- **Export results as NDJSON.** Choose CSV or NDJSON (one JSON object per line, nested fields kept), as a plain file,
+  .zip or .tgz, still with no row limit.
+- **Progress digests while a run goes.** New alert event: a digest of the jobs finished since the last one, every
+  N jobs (25 by default) or N minutes (30 by default), whichever comes first, at least 5 minutes apart. New run
+  estimates how many a run sends, and previews one.
+- **The success alert waits for the Lake arrival check.** A run routed to a Cribl Lake Destination sends its success
+  alert once the check is done, with what it found (the subject adds "events missing in Lake" when some aren't there).
+  Failures still alert at once.
+
 ## 1.3.20
 
 - **Lake arrival check for data sent through Stream to Lake.** A run that routes to a Cribl Lake Destination (one the app

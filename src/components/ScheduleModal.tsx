@@ -54,7 +54,7 @@ export default function ScheduleModal({ isOpen, onClose, config: runConfig, sett
   const [others, setOthers] = useState<Schedule[]>([]);
   const config: RunConfig = useMemo(
     // Keeps the targets chosen in New run; only what to alert on is set here.
-    () => ({ ...runConfig, alert: alertFor(alertEvs, lakeCache, runConfig.alert?.notify ?? [], runConfig.alert?.send) }),
+    () => ({ ...runConfig, alert: alertFor(alertEvs, lakeCache, runConfig.alert?.notify ?? [], runConfig.alert?.send, runConfig.alert) }),
     [runConfig, alertEvs, lakeCache],
   );
   const [saving, setSaving] = useState(false);

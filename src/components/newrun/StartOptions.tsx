@@ -14,6 +14,9 @@ export interface StartChoice {
   staggerMinutes: number;
 }
 
+/** How often New run reads the running runs again while How it runs is open. */
+export const REFRESH_SECONDS = 15;
+
 export const DEFAULT_START: StartChoice = { when: 'now', delayMinutes: 15, partsMode: 'sequential', staggerMinutes: DEFAULT_STAGGER_MINUTES };
 
 /** The start for one run, from the choice. */
@@ -48,6 +51,10 @@ export default function StartOptions(p: {
   usageGroups?: UsageGroup[];
   memberIds: string[];
   settingsMax: number;
+  /** Reads the runs again (Refresh), and when they were last read. */
+  onRefresh?: () => void;
+  refreshedAt?: number;
+  refreshing?: boolean;
 }) {
   const { value: v, onChange } = p;
   const set = (patch: Partial<StartChoice>) => onChange({ ...v, ...patch });
@@ -121,6 +128,12 @@ export default function StartOptions(p: {
               </div>
             )}
             <Text variant="body-sm-normal" color="subtle">Whatever you choose, the engine slows down on its own if Cribl throttles or its search queue is full.</Text>
+            {p.onRefresh && (
+              <div className="row-tight">
+                <Button size="sm" variant="secondary" pending={p.refreshing} onClick={p.onRefresh}>Refresh</Button>
+                <Text variant="body-xs-normal" color="subtle">{`Updates on its own every ${REFRESH_SECONDS} seconds${p.refreshedAt ? `; last read at ${new Date(p.refreshedAt).toLocaleTimeString()}` : ''}.`}</Text>
+              </div>
+            )}
           </div>
         </Alert>
       )}

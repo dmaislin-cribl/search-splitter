@@ -27,12 +27,13 @@
 // delivery is outside the workspace; Test email (POST /notification-targets/<id>/test) is the way to
 // check a target can deliver.
 
+import { arrivalState, describeArrival } from './arrival.js';
 import { ALERT_SEARCH_PREFIX, ALERTS_DATASET } from './ids.js';
 import { kqlString } from './query.js';
 import type { AlertEvent, NotifyTarget, Run, RunAlert, RunConfig } from './types.js';
 
 /** What an alert event says about a run (a real one, or Send test alert's pretend one). */
-export type AlertSubject = Pick<Run, 'id' | 'status' | 'chunks'> & { config: Pick<RunConfig, 'name' | 'delivery'> & Partial<Pick<RunConfig, 'export'>> };
+export type AlertSubject = Pick<Run, 'id' | 'status' | 'chunks'> & Partial<Pick<Run, 'arrivalCheck'>> & { config: Pick<RunConfig, 'name' | 'delivery'> & Partial<Pick<RunConfig, 'export'>> };
 
 export type { NotifyTarget };
 
@@ -43,21 +44,74 @@ export function alertEvents(alert: Pick<RunAlert, 'events' | 'on'> | undefined):
   return alert.on === 'always' ? ['failure', 'success'] : ['failure'];
 }
 
-export const ALERT_EVENT_ORDER: AlertEvent[] = ['failure', 'cache_ready', 'success'];
+export const ALERT_EVENT_ORDER: AlertEvent[] = ['failure', 'progress', 'cache_ready', 'success'];
+
+/** Progress digests: one once this many more jobs have finished... */
+export const PROGRESS_EVERY_JOBS = 25;
+/** ...or once this many minutes have passed with at least one more job finished... */
+export const PROGRESS_EVERY_MINUTES = 30;
+/** ...but never closer together than this (each digest is one saved search and arrives 1 to 3 minutes later). */
+export const PROGRESS_MIN_GAP_MS = 5 * 60_000;
+export const PROGRESS_JOBS_RANGE: [number, number] = [1, 10_000];
+export const PROGRESS_MINUTES_RANGE: [number, number] = [5, 1440];
+
+const clampInt = (v: number | undefined, [lo, hi]: [number, number], dflt: number) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, Math.round(v!))) : dflt);
+
+/** The run's digest cadence, with defaults and limits applied. */
+export function progressCadence(alert: Pick<RunAlert, 'progressEveryJobs' | 'progressEveryMinutes'> | undefined): { jobs: number; minutes: number } {
+  return {
+    jobs: clampInt(alert?.progressEveryJobs, PROGRESS_JOBS_RANGE, PROGRESS_EVERY_JOBS),
+    minutes: clampInt(alert?.progressEveryMinutes, PROGRESS_MINUTES_RANGE, PROGRESS_EVERY_MINUTES),
+  };
+}
+
+const FINISHED = new Set(['completed', 'failed', 'canceled']);
+
+/** Jobs (leaf chunks) that have finished, and how many there are. */
+function jobsDone(chunks: Run['chunks']): { done: number; total: number; failed: number } {
+  const leaves = chunks.filter((c) => c.status !== 'split');
+  return { done: leaves.filter((c) => FINISHED.has(c.status)).length, total: leaves.length, failed: leaves.filter((c) => c.status === 'failed').length };
+}
+
+/** A progress digest is due: the run is going, more jobs finished since the last one, and the cadence says so. The finish alert covers the last jobs. */
+export function progressDue(run: Pick<Run, 'status' | 'chunks' | 'startedAt' | 'progressAlerted'> & { config: Pick<RunConfig, 'alert'> }, now: number): boolean {
+  if (run.status !== 'running' || !alertEvents(run.config.alert).includes('progress')) return false;
+  const { done, total } = jobsDone(run.chunks);
+  const last = run.progressAlerted;
+  const since = done - (last?.done ?? 0);
+  if (since <= 0 || done >= total) return false;
+  if (last && now - last.at < PROGRESS_MIN_GAP_MS) return false;
+  const { jobs, minutes } = progressCadence(run.config.alert);
+  const from = last?.at ?? run.startedAt ?? now;
+  return since >= jobs || now - from >= minutes * 60_000;
+}
+
+/** What one digest says: the jobs finished since the last one, and where the run stands. */
+export function progressMessage(run: Pick<Run, 'chunks' | 'progressAlerted'> & { config: Pick<RunConfig, 'name'> }): string {
+  const { done, total, failed } = jobsDone(run.chunks);
+  const since = done - (run.progressAlerted?.done ?? 0);
+  const fresh = run.chunks.filter((c) => c.status === 'completed' && (c.completedAt ?? 0) > (run.progressAlerted?.at ?? 0));
+  const events = fresh.reduce((n, c) => n + (c.sentCount ?? c.eventCount ?? 0), 0);
+  const span = fresh.length ? ` covering ${utcMin(Math.min(...fresh.map((c) => c.earliest)) * 1000)} to ${utcMin(Math.max(...fresh.map((c) => c.latest)) * 1000)} UTC` : '';
+  return `"${run.config.name}": ${since.toLocaleString('en-US')} more ${since === 1 ? 'job' : 'jobs'} finished${span}${events ? `, ${events.toLocaleString('en-US')} events` : ''}. ${done.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} done${failed ? `, ${failed} failed` : ''}.`;
+}
+
+const utcMin = (ms: number) => new Date(ms).toISOString().replace('T', ' ').slice(0, 16);
 
 /** The label for each alert event; a Lake cache run's success is its delivery. */
 export function alertEventLabel(e: AlertEvent, lakeCache: boolean): string {
   if (e === 'failure') return 'If it fails or finishes with errors';
+  if (e === 'progress') return 'While it runs: a progress digest of the jobs finished';
   if (e === 'cache_ready') return 'When the cache is complete (totals checked, before delivery)';
   return lakeCache ? 'When it is delivered to the destinations' : 'When it finishes with no errors';
 }
 
 /** Short form for summaries: "If it fails, when the cache is complete, when delivered". */
 export function alertWhenText(alert: Pick<RunAlert, 'events' | 'on'> | undefined, lakeCache: boolean): string {
-  const short: Record<AlertEvent, string> = { failure: 'if it fails', cache_ready: 'when the cache is complete', success: lakeCache ? 'when delivered' : 'when it succeeds' };
+  const short: Record<AlertEvent, string> = { failure: 'if it fails', progress: 'progress digests while it runs', cache_ready: 'when the cache is complete', success: lakeCache ? 'when delivered' : 'when it succeeds' };
   const ev = alertEvents(alert);
   const both = ev.includes('failure') && ev.includes('success');
-  const parts = both ? [...(ev.includes('cache_ready') ? [short.cache_ready] : []), lakeCache ? 'when delivered or if it fails' : 'when it finishes'] : ev.map((e) => short[e]);
+  const parts = both ? [...(ev.includes('progress') ? [short.progress] : []), ...(ev.includes('cache_ready') ? [short.cache_ready] : []), lakeCache ? 'when delivered or if it fails' : 'when it finishes'] : ev.map((e) => short[e]);
   const t = parts.join(', ');
   return t ? t[0].toUpperCase() + t.slice(1) : 'No alert';
 }
@@ -72,11 +126,12 @@ export function alertsOnStatus(alert: Pick<RunAlert, 'events' | 'on'> | undefine
 }
 
 /** Keeps only the events that apply to the delivery (cache_ready needs a Lake cache); none = no alert. */
-export function alertFor(events: AlertEvent[], lakeCache: boolean, notify: NotifyTarget[], send?: RunAlert['send']): RunAlert | undefined {
+export function alertFor(events: AlertEvent[], lakeCache: boolean, notify: NotifyTarget[], send?: RunAlert['send'], cadence?: Pick<RunAlert, 'progressEveryJobs' | 'progressEveryMinutes'>): RunAlert | undefined {
   const ev = ALERT_EVENT_ORDER.filter((e) => events.includes(e) && (e !== 'cache_ready' || lakeCache));
   if (!ev.length) return undefined;
   const targets = notify.filter((t) => t.id).map((t) => (t.type === 'smtp' ? t : { id: t.id, type: t.type }));
-  return { events: ev, ...(targets.length ? { notify: targets } : {}), ...(send ? { send } : {}) };
+  const c = ev.includes('progress') ? progressCadence(cadence) : undefined;
+  return { events: ev, ...(c ? { progressEveryJobs: c.jobs, progressEveryMinutes: c.minutes } : {}), ...(targets.length ? { notify: targets } : {}), ...(send ? { send } : {}) };
 }
 
 export const ALERTS_LAKE = 'default';
@@ -127,7 +182,7 @@ function plain(s: string): string {
 }
 
 const STATUS_WORD: Record<string, string> = {
-  completed: 'finished', failed: 'failed', completed_with_errors: 'finished with errors', canceled: 'was stopped', test: 'test alert',
+  progress: 'progress', completed: 'finished', failed: 'failed', completed_with_errors: 'finished with errors', canceled: 'was stopped', test: 'test alert',
 };
 
 const DELIVERY_WORD: Record<string, string> = { direct: 'Direct to Stream', lake: 'Lake cache', search: 'Search only' };
@@ -148,14 +203,20 @@ export function alertText(run: AlertSubject, override: { status?: string; messag
   if (status === 'test') {
     return { message: `${ALERT_SUBJECT}: ${line}`, subject: `${ALERT_SUBJECT}: test alert`, body: `${line}\nNo run was involved.` };
   }
+  // The Lake arrival check finished before the success alert (it waits for it): say what it found.
+  const ac = status === 'completed' && run.arrivalCheck && run.arrivalCheck.state !== 'pending' && run.arrivalCheck.state !== 'running' ? run.arrivalCheck : undefined;
+  const lake = ac ? `Lake arrival: ${describeArrival(ac)}` : '';
+  const lakeBad = ac ? arrivalState(ac) === 'fail' : false;
   const body = [
     line,
+    ...(lake ? [lake.replace(/[\r\n]+/g, ' ').replace(/\{\{|\}\}/g, '')] : []),
     `Chunks: ${done} of ${leaves.length} done${failed ? `, ${failed} failed` : ''}.`,
     `Delivery: ${deliveryWord(run.config)}.`,
     `Run id: ${run.id}.`,
     'Open Search Splitter, Runs, for details.',
   ].join('\n');
-  return { message: `${ALERT_SUBJECT}: ${line}`, subject: `${ALERT_SUBJECT}: "${name}" ${word}`, body };
+  const lakeShort = lakeBad ? ' Some events are not in Lake yet: see the run\'s Validation tab.' : '';
+  return { message: `${ALERT_SUBJECT}: ${line}${lakeShort}`, subject: `${ALERT_SUBJECT}: "${name}" ${word}${lakeBad ? ', events missing in Lake' : ''}`, body };
 }
 
 export interface AlertPreview {
@@ -167,7 +228,7 @@ export interface AlertPreview {
  * What each ticked alert says, from the same alertText the engine sends, for New run's preview: a
  * sample run with this name, delivery and chunk count (failure shows two failed chunks).
  */
-export function alertPreviews(sample: { runId: string; name: string; config: Partial<Pick<RunConfig, 'delivery' | 'export'>>; chunks: number }, events: AlertEvent[], lakeCache: boolean): AlertPreview[] {
+export function alertPreviews(sample: { runId: string; name: string; config: Partial<Pick<RunConfig, 'delivery' | 'export'>>; chunks: number }, events: AlertEvent[], lakeCache: boolean, cadence?: Pick<RunAlert, 'progressEveryJobs' | 'progressEveryMinutes'>): AlertPreview[] {
   const total = Math.max(1, sample.chunks);
   const run = (status: string, failed: number): AlertSubject => ({
     id: sample.runId,
@@ -177,12 +238,29 @@ export function alertPreviews(sample: { runId: string; name: string; config: Par
   });
   return ALERT_EVENT_ORDER.filter((e) => events.includes(e) && (e !== 'cache_ready' || lakeCache)).map((e) => ({
     event: e,
-    text: e === 'failure'
+    text: e === 'progress'
+      ? progressPreview(sample, total, cadence)
+      : e === 'failure'
       ? alertText(run('failed', Math.min(2, total)))
       : e === 'cache_ready'
         ? alertText(run('cache_ready', 0), { status: 'cache_ready', message: `"${sample.name || 'Run'}": cache ready, 1,234,567 events. Delivering now.` })
         : alertText(run('completed', 0)),
   }));
+}
+
+/** A sample digest: the first `jobs` of the run's jobs done, an hour each. */
+function progressPreview(sample: { runId: string; name: string; config: Partial<Pick<RunConfig, 'delivery' | 'export'>> }, total: number, cadence?: Pick<RunAlert, 'progressEveryJobs' | 'progressEveryMinutes'>): AlertText {
+  const n = Math.min(total, progressCadence(cadence).jobs);
+  const t0 = 1_767_225_600; // 2026-01-01 00:00 UTC
+  const chunks = Array.from({ length: total }, (_, i) => ({ status: i < n ? 'completed' : 'pending', earliest: t0 + i * 3600, latest: t0 + (i + 1) * 3600, completedAt: 1, sentCount: i < n ? 12_000 : undefined })) as Run['chunks'];
+  const subject: AlertSubject = { id: sample.runId, status: 'running', chunks, config: { name: sample.name || 'Run', delivery: sample.config.delivery ?? 'search', export: sample.config.export } as AlertSubject['config'] };
+  return alertText(subject, { status: 'progress', message: progressMessage({ chunks, config: { name: sample.name || 'Run' } }) });
+}
+
+/** How many digests a run of this many jobs sends at most by job count (time can add more on slow runs). */
+export function progressDigestEstimate(jobs: number, cadence?: Pick<RunAlert, 'progressEveryJobs' | 'progressEveryMinutes'>): number {
+  const every = progressCadence(cadence).jobs;
+  return Math.max(0, Math.ceil(jobs / every) - 1);
 }
 
 /**

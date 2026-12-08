@@ -51,6 +51,8 @@ export function launchOrder(chunks: Chunk[], order: ChunkOrder): Chunk[] {
  * `minSeconds`, so splitting always terminates.
  */
 export function splitChunk(chunk: Chunk, minSeconds: number): [Chunk, Chunk] | undefined {
+  // A history chunk reads a whole stored search ($vt_results ignores time): halves would each send it all.
+  if (chunk.sourceJobId) return undefined;
   const width = chunk.latest - chunk.earliest;
   const mid = chunk.earliest + Math.floor(width / 2);
   if (mid - chunk.earliest < minSeconds || chunk.latest - mid < minSeconds) return undefined;
@@ -78,7 +80,7 @@ export function isUnstarted(c: Chunk): boolean {
  * New chunk ids are `<prefix><n>` and never repeat an existing id.
  */
 export function replanUnstarted(chunks: Chunk[], size: number, prefix: string): { chunks: Chunk[]; removed: number; added: number } {
-  if (!(size > 0)) return { chunks, removed: 0, added: 0 };
+  if (!(size > 0) || chunks.some((c) => c.sourceJobId)) return { chunks, removed: 0, added: 0 };
   const leaves = leafChunks(chunks);
   const stretches: { earliest: number; latest: number; ids: Set<string> }[] = [];
   let cur: (typeof stretches)[number] | undefined;

@@ -38,9 +38,24 @@ export function recordProgress(c: Chunk, value: number, out: number, now: number
   else c.progress = { ...prev, at: now, out };
 }
 
+/** A chunk's metrics are first read once it has run this long: most chunks finish sooner, and on
+ * the server-side engine every call counts against its 25 a minute (1.3.21). */
+export const PROGRESS_FIRST_MS = 2 * 60_000;
+
 /** Whether to read this chunk's metrics now. */
 export function progressDue(c: Chunk, now: number): boolean {
-  return !c.progress || now - c.progress.at >= PROGRESS_SAMPLE_MS;
+  if (!c.progress) return now - (c.startedAt ?? 0) >= PROGRESS_FIRST_MS;
+  return now - c.progress.at >= PROGRESS_SAMPLE_MS;
+}
+
+/**
+ * How many chunks the launch gap lets start now: one per gap since the last launch, so a step
+ * that comes a minute after the last launch can fill every free slot (the server-side engine
+ * steps about once a minute), while a busy browser engine still starts them a gap apart.
+ */
+export function launchAllowance(gapMs: number, lastLaunchAt: number | undefined, now: number): number {
+  if (!gapMs || !lastLaunchAt) return Infinity;
+  return Math.floor((now - lastLaunchAt) / gapMs);
 }
 
 /**
@@ -134,8 +149,8 @@ export function tuneFlow(run: Run, now: number, pending: boolean): { limit: numb
 // ---------------------------------------------------------------- diagnosis
 
 /** The chunk's search without its export or send, counting what it reads. Writes nothing. */
-export function diagnosisQuery(config: RunConfig, runId: string): string {
-  return `${trimTrailingPipe(readOnlyQuery(chunkQuery(config, runId, `${runId}-diagnose`)).query)} | summarize events=count()`;
+export function diagnosisQuery(config: RunConfig, runId: string, chunk?: Pick<Chunk, 'sourceJobId'>): string {
+  return `${trimTrailingPipe(readOnlyQuery(chunkQuery(config, runId, `${runId}-diagnose`, chunk)).query)} | summarize events=count()`;
 }
 
 /** The finished chunk that took longest, the best one to diagnose. */

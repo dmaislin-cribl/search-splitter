@@ -8,6 +8,7 @@ import {
   ARRIVAL_RECOUNT_MS, ARRIVAL_SETTLE_MS, ARRIVAL_TRIES, LAKE_ARRIVAL_MAX_SECONDS, arrivalApplies, arrivalCountQuery, arrivalRange,
   arrivalTargets, arrivalWaitSeconds, describeArrival, lastSentAt, targetDone, waitText,
 } from '../arrival.js';
+import { alertEvents } from '../notify.js';
 import type { Run } from '../types.js';
 import { isQueueFull } from './chunks.js';
 import { type EngineDeps, errMessage, log } from './core.js';
@@ -26,7 +27,7 @@ export function scheduleArrival(run: Run, now: number): void {
   const waitSeconds = arrivalWaitSeconds(run.config);
   const dueAt = sentAt + waitSeconds * 1000;
   run.arrivalCheck = { state: 'pending', dueAt, waitSeconds, sentAt, targets };
-  log(run, now, 'info', `Checking that the events arrived in Lake at ${utc(dueAt)} UTC, ${waitText(waitSeconds)} after the last send: Stream stages events for ${[...new Set(targets.map((t) => t.outputId))].join(', ')} and writes each file to Lake only when it closes. Until then the run is not fully verified, and its Stream cleanup waits.`);
+  log(run, now, 'info', `Checking that the events arrived in Lake at ${utc(dueAt)} UTC, ${waitText(waitSeconds)} after the last send: Stream stages events for ${[...new Set(targets.map((t) => t.outputId))].join(', ')} and writes each file to Lake only when it closes. Until then the run is not fully verified, and its Stream cleanup waits${run.status === 'completed' && alertEvents(run.config.alert).includes('success') && !run.alerted ? ', and so does the success alert, which then says whether the events landed' : ''}.`);
 }
 
 /** The check is due (or counting and due for its next count). */

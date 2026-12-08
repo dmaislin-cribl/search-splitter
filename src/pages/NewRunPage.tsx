@@ -15,17 +15,20 @@ import {
   RadioTile,
   SelectField,
   Step,
+  Table,
   Stepper,
   Text,
   TextArea,
   TextField,
   Toast,
+  defineColumns,
   ToggleButtonGroup,
   type Key,
 } from '@capra/core';
 import { Bookmark, ClockOutlined, Copilot, Database, Lakehouse, Lightbulb, Play, Plus, Search, Stream, Table as TableIcon, Trash, Upload } from '@capra/icons';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { HISTORY_LIMITS_TEXT, asHistoryRun, historyChunks, historySummary } from '../../shared/historySource';
 import type { LakeDataset, LakehouseEngine, SearchDataset, WorkerGroup } from '../../shared/api';
 import { chunkLabel, countChunks, planChunks, toSeconds, type ChunkUnit } from '../../shared/chunking';
 import { CUSTOM_URL_GROUP, checkQuery, previewQuery, trimTrailingPipe, validateExportTarget, validateSendTarget, withDatasets, datasetsInQuery } from '../../shared/query';
@@ -38,7 +41,7 @@ import { LAKE_ARRIVAL_MAX_SECONDS, LAKE_ARRIVAL_MIN_SECONDS, arrivalDelayText, a
 import { rowLimitApplies } from '../../shared/limits';
 import { lakeNameConflict } from '../../shared/datasets';
 import { cacheDatasetId, newRunId, validateSetup, withDatasetSuffix, type SetupIssue } from '../../shared/runs';
-import { CACHE_DATASET_PREFIX, ENGINE_SIZE_INFO, type AlertEvent, type CacheDestination, type ChunkOrder, type EngineSize, type DeliveryMode, type EngineKind, type ExportKind, type EventTimeUnit, type ExtraField, type LakeFormat, type LakeSearchVersion, type NotifyTarget, type RunConfig, type StreamRouting, type TimeZoneMode } from '../../shared/types';
+import { CACHE_DATASET_PREFIX, ENGINE_SIZE_INFO, type AlertEvent, type CacheDestination, type ChunkOrder, type EngineSize, type DeliveryMode, type EngineKind, type ExportKind, type EventTimeUnit, type ExtraField, type LakeFormat, type LakeSearchVersion, type HistorySource, type NotifyTarget, type RunAlert, type RunConfig, type StreamRouting, type TimeZoneMode } from '../../shared/types';
 import EngineBanner from '../components/EngineBanner';
 import LakehouseTarget, { NEW_ENGINE } from '../components/LakehouseTarget';
 import FieldsDrawer from '../components/FieldsDrawer';
@@ -82,7 +85,7 @@ import { currentUser } from '../lib/env';
 import { approachAdvice, type Advice } from '../../shared/advice';
 import ApproachAdvice from '../components/newrun/ApproachAdvice';
 import { DEFAULT_LAUNCH_GAP_SECONDS, DEFAULT_STALL_MINUTES, flowStartLimit } from '../../shared/flow';
-import { floorToHour, quickRange, fmtDuration, fmtNum, fromInputValue, toInputValue, tzLabel } from '../lib/format';
+import { floorToHour, quickRange, fmtDuration, fmtNum, fmtTime, fromInputValue, toInputValue, tzLabel } from '../lib/format';
 import { useAppState } from '../lib/hooks';
 import { TEMPLATES, choiceFor, templateRunState, type NewRunState, type TemplateId } from '../lib/templates';
 import DeliveryExplainer, { DELIVERY_ICON } from '../components/DeliveryExplainer';
@@ -90,7 +93,7 @@ import { DELIVERY_GUIDE } from '../../shared/deliveryGuide';
 import HelpTip, { HelpHeading, WithHelp } from '../components/HelpTip';
 import DraftPreview from '../components/flow/DraftPreview';
 import type { FlowStepId } from '../../shared/flowModel';
-import StartOptions, { DEFAULT_START, runStartOf, startLine, type StartChoice } from '../components/newrun/StartOptions';
+import StartOptions, { DEFAULT_START, REFRESH_SECONDS, runStartOf, startLine, type StartChoice } from '../components/newrun/StartOptions';
 import { PlanRow, EstimateSummary, ChunkOptionsTable, destinationText, LakeVersionField, QueryTips, DELIVERY_LABEL, type DeliveryChoice } from '../components/newrun/parts';
 
 const nowSec = () => Math.floor(Date.now() / 1000);
@@ -132,6 +135,15 @@ interface TestResult {
   ms?: number;
 }
 
+type HistoryRow = { id: string; chunk: string; window: string; from: string; remove?: () => void };
+const HISTORY_COLUMNS = defineColumns<HistoryRow>([
+  { id: 'chunk', label: 'Chunk' },
+  { id: 'id', label: 'Search job', render: (v) => <code>{String(v)}</code> },
+  { id: 'window', label: 'Window' },
+  { id: 'from', label: 'From' },
+  { id: 'remove', label: '', render: (v) => (typeof v === 'function' ? <Button size="sm" variant="secondary" onClick={v as () => void}>Remove</Button> : null) },
+]);
+
 export default function NewRunPage() {
   const navigate = useNavigate();
   const initial = (useLocation().state ?? {}) as NewRunState;
@@ -157,9 +169,12 @@ export default function NewRunPage() {
   const [startChoice, setStartChoice] = useState<StartChoice>(DEFAULT_START);
   // The goal picked under "Start from a goal" (two goals can share a delivery, so track the goal itself).
   const [goalId, setGoalId] = useState<TemplateId | undefined>(template?.id);
-  const [choice, setChoice] = useState<DeliveryChoice>(
-    initial.exportTo ? `export-${initial.exportTo.kind}` : from ? choiceFor(from) : template?.delivery ?? 'direct',
-  );
+  // Send history results (Export results > Send to a destination, or Run again of such a run).
+  const [hist, setHist] = useState<HistorySource | undefined>(initial.history ?? (from?.source?.kind === 'history' ? from.source : undefined));
+  const [choice, setChoice] = useState<DeliveryChoice>(() => {
+    const c: DeliveryChoice = initial.exportTo ? `export-${initial.exportTo.kind}` : from ? choiceFor(from) : template?.delivery ?? 'direct';
+    return hist && c === 'search' ? 'export-lake' : c;
+  });
   // A goal stays picked only while the delivery is still the one it chose.
   const goal = TEMPLATES.find((t) => t.id === goalId && t.delivery === choice);
   const delivery: DeliveryMode = choice.startsWith('export-') ? 'export' : (choice as DeliveryMode);
@@ -227,6 +242,7 @@ export default function NewRunPage() {
   const [tune, setTune] = useState(from ? !!from.tuneConcurrency : true);
   const [launchGap, setLaunchGap] = useState(from ? from.launchGapSeconds ?? 0 : DEFAULT_LAUNCH_GAP_SECONDS);
   const [alertEvs, setAlertEvs] = useState<AlertEvent[]>(alertEvents(from?.alert));
+  const [alertCadence, setAlertCadence] = useState<Pick<RunAlert, 'progressEveryJobs' | 'progressEveryMinutes'>>({ progressEveryJobs: from?.alert?.progressEveryJobs, progressEveryMinutes: from?.alert?.progressEveryMinutes });
   const [stageMsgs, setStageMsgs] = useState(from?.stageMessages ?? true);
   const [alertNotify, setAlertNotify] = useState<NotifyTarget[]>(from?.alert?.notify ?? []);
   const [ackSecrets, setAckSecrets] = useState(false);
@@ -321,8 +337,24 @@ export default function NewRunPage() {
       api.listEngines().then(setEngines, (e: unknown) => setEnginesError(e instanceof Error ? e.message : String(e)));
   }, [delivery, exportKind, lakeDatasets, searchDatasets, settings.lakeId, engines, enginesError, destinations]);
 
+  // Running runs, for How it runs: read again every REFRESH_SECONDS while that step shows, and on Refresh.
+  const [summariesAt, setSummariesAt] = useState<number>();
+  const [summariesBusy, setSummariesBusy] = useState(false);
+  const refreshSummaries = () => {
+    setSummariesBusy(true);
+    store.summaries()
+      .then((s) => { setSummaries(s); setSummariesAt(Date.now()); })
+      .catch(() => setSummaries((s) => s ?? []))
+      .finally(() => setSummariesBusy(false));
+  };
+  const watchingRuns = view === 'form' || wstep === 2;
   useEffect(() => {
-    store.summaries().then(setSummaries, () => setSummaries([]));
+    if (!watchingRuns) return;
+    const t = window.setInterval(() => { if (document.visibilityState === 'visible') refreshSummaries(); }, REFRESH_SECONDS * 1000);
+    return () => window.clearInterval(t);
+  }, [watchingRuns]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    store.summaries().then((s) => { setSummaries(s); setSummariesAt(Date.now()); }, () => setSummaries([]));
     if (initial.scheduleId) store.getSchedule(initial.scheduleId).then(setEditing, () => undefined);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -355,7 +387,7 @@ export default function NewRunPage() {
   const chunkSeconds = toSeconds(chunkAmount || 0, unit);
   const runIdPreview = useMemo(() => newRunId(), []);
 
-  const config: RunConfig = {
+  const baseConfig: RunConfig = {
     name: name.trim() || `Run ${new Date().toLocaleString()}`,
     query,
     earliest: earliest ?? 0,
@@ -418,11 +450,12 @@ export default function NewRunPage() {
     stallMinutes: stallMin > 0 ? stallMin : undefined,
     tuneConcurrency: tune || undefined,
     launchGapSeconds: launchGap > 0 ? launchGap : undefined,
-    alert: alertFrom(alertEvs, delivery === 'lake', alertNotify),
+    alert: alertFrom(alertEvs, delivery === 'lake', alertNotify, alertCadence),
     stageMessages: stageMsgs,
     verifyCounts: verifyCounts || undefined,
     lateRecountMinutes: lateRecount > 0 ? lateRecount : undefined,
   };
+  const config = hist ? asHistoryRun(baseConfig, hist.jobs, hist.from) : baseConfig;
   // Only runs routed to a Cribl Lake Destination carry the Lake arrival settings.
   const stagedLake = stagedLakeOutputs(config);
   if (stagedLake.length) {
@@ -430,12 +463,12 @@ export default function NewRunPage() {
     else if (lakeWait !== LAKE_ARRIVAL_MIN_SECONDS) config.lakeArrivalWaitSeconds = lakeWait;
   }
 
-  const issues = checkQuery(query, delivery);
+  const issues = hist ? [] : checkQuery(query, delivery);
   // Each problem with the step it is fixed on, so Still needed can say where (no step: not yours to fix).
   const setupIssues: Array<Omit<SetupIssue, 'step'> & { step?: SetupIssue['step'] }> = validateSetup(config, settings);
   if (eventTimeOn && !eventField.trim()) setupIssues.push({ step: 3, message: 'Partition time: choose the event\'s time field (Load an example event lists them), or use _time.' });
-  if (earliest === undefined) setupIssues.unshift({ step: 1, message: 'Enter a valid start date and time.' });
-  if (latest === undefined) setupIssues.unshift({ step: 1, message: 'Enter a valid end date and time.' });
+  if (earliest === undefined && !hist) setupIssues.unshift({ step: 1, message: 'Enter a valid start date and time.' });
+  if (latest === undefined && !hist) setupIssues.unshift({ step: 1, message: 'Enter a valid end date and time.' });
   // The name the new dataset gets if the run starts now (with the suffix, the current UTC hour).
   const newDatasetName = withDatasetSuffix(config, Date.now()).export?.datasetId ?? exportDataset.trim();
   const creatingDataset = delivery === 'export' && (exportKind === 'lake' ? exportCreate : lhMode === 'new');
@@ -460,16 +493,16 @@ export default function NewRunPage() {
   );
   if (overlaps.length && !ackOverlap) setupIssues.push({ step: 4, message: 'Earlier runs delivered this time range to the same destination. To deliver it again, tick "Deliver them anyway" in that warning.' });
   const errors = setupIssues.map((i) => i.message);
-  const n = earliest !== undefined && latest !== undefined ? countChunks(earliest, latest, chunkSeconds) : 0;
+  const n = hist ? historyChunks(hist).length : earliest !== undefined && latest !== undefined ? countChunks(earliest, latest, chunkSeconds) : 0;
   const parts = n > settings.maxChunks ? splitIntoParts(config, settings.maxChunks) : undefined;
   const plan = useMemo(
-    () => (n > 0 && n <= settings.maxChunks ? planChunks(earliest!, latest!, chunkSeconds) : []),
-    [earliest, latest, chunkSeconds, n, settings.maxChunks],
+    () => (hist ? historyChunks(hist).slice(0, settings.maxChunks) : n > 0 && n <= settings.maxChunks ? planChunks(earliest!, latest!, chunkSeconds) : []),
+    [earliest, latest, chunkSeconds, n, settings.maxChunks, hist],
   );
 
   // Section status for the progress stepper and the summary.
-  const queryOk = !!query.trim() && !issues.some((i) => i.level === 'error');
-  const timeOk = earliest !== undefined && latest !== undefined && latest > earliest && n > 0 && n <= settings.maxChunks;
+  const queryOk = hist ? hist.jobs.length > 0 : !!query.trim() && !issues.some((i) => i.level === 'error');
+  const timeOk = hist ? n > 0 : earliest !== undefined && latest !== undefined && latest > earliest && n > 0 && n <= settings.maxChunks;
   const deliveryOk =
     delivery === 'export'
       ? !!config.export && !validateExportTarget(config.export)
@@ -834,7 +867,7 @@ export default function NewRunPage() {
       ...(splitParts && parts ? [`${parts.length} runs of up to ${fmtNum(settings.maxChunks)} chunks each, covering the whole range with no gaps or overlaps.`] : []),
       ...[startLine(startChoice, splitParts ? parts?.length : undefined, (id) => summaries?.find((x) => x.id === id)?.name)].filter((l): l is string => !!l),
       ...(costLine ? [`Expected: ${costLine}.`] : []),
-      `${fmtNum(n)} ${n === 1 ? 'search' : 'searches'} of ${config.chunkLabel}, ${concurrency} at a time, run by Cribl (you can close the browser).`,
+      hist ? `${fmtNum(n)} saved ${n === 1 ? 'search' : 'searches'} from Search history, each read with $vt_results (not searched again) and delivered as one chunk, ${concurrency} at a time, run by Cribl (you can close the browser).` : `${fmtNum(n)} ${n === 1 ? 'search' : 'searches'} of ${config.chunkLabel}, ${concurrency} at a time, run by Cribl (you can close the browser).`,
     ];
     if (delivery === 'direct') lines.push(`Each chunk sends its events to Stream with: ${config.send && group === CUSTOM_URL_GROUP ? `send "${url}"` : `send${tee ? ' tee=true' : ''}${group !== 'default' ? ` group=${group}` : ''}`}.`);
     if (delivery === 'lake') {
@@ -1109,6 +1142,40 @@ export default function NewRunPage() {
             </div>
     </>
   );
+  const histJobs = hist ? historyChunks(hist) : [];
+  const historyPanel = hist && (
+    <div className="panel stack-md">
+      <HelpHeading help={`${HISTORY_LIMITS_TEXT} Users and Editors can only read searches they ran or that were shared with them; the server-side engine reads as the app.`}>Searches from Search history</HelpHeading>
+      <Text variant="body-sm-normal">{historySummary(hist)}</Text>
+      <div className="table-scroll">
+        <Table
+          aria-label="Saved searches to send"
+          columns={HISTORY_COLUMNS}
+          items={histJobs.slice(0, 200).map((c) => ({
+            id: c.sourceJobId!,
+            chunk: c.id,
+            window: `${fmtTime(c.earliest, tz)} to ${fmtTime(c.latest, tz).slice(11)}`,
+            from: hist.jobs.find((x) => x.jobId === c.sourceJobId)?.label ?? '—',
+            remove: histJobs.length > 1 ? () => setHist({ ...hist, jobs: hist.jobs.filter((x) => x.jobId !== c.sourceJobId) }) : undefined,
+          }))}
+          visibleColumns={['chunk', 'id', 'window', 'from', 'remove']}
+          density="compact"
+        />
+      </div>
+      {histJobs.length > 200 && <Text variant="body-sm-normal" color="subtle">{`And ${fmtNum(histJobs.length - 200)} more.`}</Text>}
+      <Alert appearance="info" layout="inline" title="Nothing is searched again">{HISTORY_LIMITS_TEXT}</Alert>
+      <div className="row-tight">
+        <Button size="sm" variant="secondary" onClick={() => { setHist(undefined); if (choice === 'search') setChoice('direct'); }}>Search the data instead</Button>
+        <Text variant="body-sm-normal" color="subtle">Drops these searches and lets you write a query and time range.</Text>
+      </div>
+    </div>
+  );
+  const historyTimePanel = hist && (
+    <div className="panel stack-md">
+      <HelpHeading help="$vt_results ignores the time range, so each chunk is one whole saved search and is never split or resized.">Time and chunks</HelpHeading>
+      <Text variant="body-sm-normal">{`${fmtNum(n)} ${n === 1 ? 'chunk' : 'chunks'}, one per saved search. Each keeps its own search's window as a label; nothing to set here.`}</Text>
+    </div>
+  );
   const runControls = (
     <>
             <NumberField
@@ -1128,6 +1195,9 @@ export default function NewRunPage() {
               parts={parts?.length}
               concurrency={concurrency}
               summaries={summaries}
+              onRefresh={refreshSummaries}
+              refreshedAt={summariesAt}
+              refreshing={summariesBusy}
               usageGroups={usageGroups}
               memberIds={[window.CRIBL_APP_ID ?? 'search-splitter']}
               settingsMax={settings.maxConcurrency}
@@ -1165,7 +1235,7 @@ export default function NewRunPage() {
               <RadioTile value="lake" icon={<Database />} description="Collect every chunk in a temporary Lake dataset, check the totals, then deliver once to one or more destinations (Stream, Lake, Lakehouse). Cribl.Cloud only.">Cribl Lake cache</RadioTile>
               <RadioTile value="export-lake" icon={<Upload />} description="Each chunk writes its events to a Cribl Lake dataset that you keep.">Export to a Lake dataset</RadioTile>
               <RadioTile value="export-search" icon={<Lakehouse />} description="Each chunk writes its events to a Search dataset on a lakehouse engine. Use this to migrate Lake or S3 data into Lakehouse.">Export to a Search dataset (Lakehouse)</RadioTile>
-              <RadioTile value="search" icon={<Search />} description="Run the searches only. Results stay in Cribl Search history.">Search only</RadioTile>
+              {!hist && <RadioTile value="search" icon={<Search />} description="Run the searches only. Results stay in Cribl Search history.">Search only</RadioTile>}
             </RadioGroup>
             <DeliveryExplainer method={choice} />
             <ApproachAdvice
@@ -1342,7 +1412,7 @@ export default function NewRunPage() {
           />
   );
   const alertPanel = (
-          <RunAlertPanel events={alertEvs} setEvents={setAlertEvs} lakeCache={delivery === 'lake'} stageMessages={stageMsgs} setStageMessages={setStageMsgs} notify={alertNotify} setNotify={setAlertNotify} legacySend={!!from?.alert?.send} sample={{ runId: runIdPreview, name: name.trim() || 'New run', config: { delivery, export: delivery === 'export' ? { kind: exportKind } as RunConfig['export'] : undefined }, chunks: n }} />
+          <RunAlertPanel events={alertEvs} setEvents={setAlertEvs} cadence={alertCadence} setCadence={setAlertCadence} lakeCache={delivery === 'lake'} stageMessages={stageMsgs} setStageMessages={setStageMsgs} notify={alertNotify} setNotify={setAlertNotify} legacySend={!!from?.alert?.send} sample={{ runId: runIdPreview, name: name.trim() || 'New run', config: { delivery, export: delivery === 'export' ? { kind: exportKind } as RunConfig['export'] : undefined }, chunks: n }} />
   );
   const verifyControl = (
                 <div className="stack-xs">
@@ -1506,7 +1576,7 @@ export default function NewRunPage() {
     return setupIssues.some((x) => x.step === k) || (k < WIZARD.length - 1 && !stepOk[k]);
   }
   const stepSub = [
-    queryOk ? (queryDatasets.length > 1 ? `${queryDatasets.length} datasets` : queryDataset ?? 'Query ready') : 'Pick datasets and a query',
+    hist ? `${fmtNum(n)} saved ${n === 1 ? 'search' : 'searches'}` : queryOk ? (queryDatasets.length > 1 ? `${queryDatasets.length} datasets` : queryDataset ?? 'Query ready') : 'Pick datasets and a query',
     timeOk ? `${fmtNum(n)} chunks of ${config.chunkLabel}` : 'Set a range and size',
     `${concurrency} at a time${tune ? ', tuned' : ''}`,
     DELIVERY_LABEL[choice],
@@ -1547,8 +1617,8 @@ export default function NewRunPage() {
           <Text variant="body-sm-normal">{WIZARD[wstep].intro}</Text>
         </div>
       </div>
-      {wstep === 0 && searchPanel}
-      {wstep === 1 && <div className="panel stack-md">{timeA}{timeB}</div>}
+      {wstep === 0 && (hist ? historyPanel : searchPanel)}
+      {wstep === 1 && (hist ? historyTimePanel : <div className="panel stack-md">{timeA}{timeB}</div>)}
       {wstep === 2 && (
         <>
           <div className="panel stack-md">{runIntro}{runControls}</div>
@@ -1676,11 +1746,11 @@ export default function NewRunPage() {
         <div className="span-8 stack-lg">
           {view === 'form' ? (
             <>
-              {searchPanel}
+              {hist ? historyPanel : searchPanel}
               <div className="panel stack-md">
-                {timeA}
+                {!hist && timeA}
                 {runControls}
-                {timeB}
+                {!hist && timeB}
               </div>
               {deliveryPanel}
               {eventTimePanel}

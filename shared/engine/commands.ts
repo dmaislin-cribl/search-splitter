@@ -90,7 +90,9 @@ export async function applyCommand(input: Run, cmd: Command, deps: EngineDeps): 
         parts.push(`${run.config.concurrency} at a time`);
       }
       if (cmd.chunkSeconds && cmd.chunkSeconds > 0 && cmd.chunkSeconds !== run.config.chunkSeconds) {
-        if (run.status !== 'paused') {
+        if (run.config.source) {
+          log(run, now, 'warn', 'Chunk size not changed: each chunk of a history run is one whole search from Search history.');
+        } else if (run.status !== 'paused') {
           log(run, now, 'warn', 'Chunk size not changed: pause the run first.');
         } else {
           const r = replanUnstarted(run.chunks, cmd.chunkSeconds, `r${now.toString(36)}_`);

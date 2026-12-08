@@ -70,11 +70,13 @@ export function jitterOffsetMs(seed: string, jitterMinutes: number | undefined):
 }
 
 /** Searches the app's runs use right now. */
-export function activeLoad(summaries: Pick<RunSummary, 'status' | 'concurrency' | 'name' | 'id' | 'startAt' | 'after'>[], now = Date.now()): { runs: number; searches: number; names: string[]; latestId?: string } {
+export function activeLoad(summaries: Pick<RunSummary, 'status' | 'concurrency' | 'name' | 'id' | 'startAt' | 'after' | 'running'>[], now = Date.now()): { runs: number; searches: number; runningNow?: number; names: string[]; latestId?: string } {
   const live = summaries.filter((s) => s.status === 'running' && !s.after && !(s.startAt && s.startAt > now));
+  const known = live.filter((s) => s.running !== undefined);
   return {
     runs: live.length,
     searches: live.reduce((n, s) => n + (s.concurrency ?? 1), 0),
+    ...(known.length === live.length && live.length ? { runningNow: known.reduce((n, s) => n + s.running!, 0) } : {}),
     names: live.map((s) => s.name),
     latestId: live[0]?.id,
   };
@@ -108,14 +110,17 @@ export interface StartAdvice {
  * "most parallel searches at a time" (a conservative stand-in). The engine also backs off on its own when
  * Cribl throttles, so this is about not causing the throttling in the first place.
  */
-export function startAdvice(p: { runs: number; concurrency: number; active: { runs: number; searches: number }; limit?: number; settingsMax: number }): StartAdvice {
+export function startAdvice(p: { runs: number; concurrency: number; active: { runs: number; searches: number; runningNow?: number }; limit?: number; settingsMax: number }): StartAdvice {
   const capacity = p.limit ?? Math.max(p.settingsMax, p.concurrency);
   const capacityFrom = p.limit ? 'usage group' : 'settings';
   const newSearches = p.runs * p.concurrency;
   const peak = p.active.searches + newSearches;
   const lines: string[] = [];
   const cap = `${capacity} searches at a time (${capacityFrom === 'usage group' ? 'your Usage Group limit' : "Settings' most parallel searches at a time; the app could not read your Usage Group's limit"})`;
-  if (p.active.runs) lines.push(`${p.active.runs} ${p.active.runs === 1 ? 'run is' : 'runs are'} already using about ${p.active.searches} ${p.active.searches === 1 ? 'search' : 'searches'} at a time.`);
+  if (p.active.runs) {
+    const now = p.active.runningNow;
+    lines.push(`${p.active.runs} ${p.active.runs === 1 ? 'run is' : 'runs are'} going, set to use up to ${p.active.searches} ${p.active.searches === 1 ? 'search' : 'searches'} at a time${now !== undefined ? `; ${now} ${now === 1 ? 'search is' : 'searches are'} running right now` : ''}.`);
+  }
 
   if (peak <= capacity) {
     if (p.runs > 1) {

@@ -1,13 +1,47 @@
 // Run-end notifications: saved search plus notification per target.
 import { ApiError } from '../api.js';
 import type { CriblApi } from '../api.js';
-import { ALERTS_DATASET, alertEvents, alertsOnStatus, ALERTS_LAKE, ALERTS_RETENTION_DAYS, ALERT_DELAY_TEXT, type AlertSubject, type NotifyTarget, alertFireAt, alertId, alertNotification, alertSavedSearch, alertTargets, alertText, alertSavedSearchId, describeTarget, notifyEventQuery, testAlertMessage, testAlertRun } from '../notify.js';
+import { ALERTS_DATASET, alertEvents, alertsOnStatus, ALERTS_LAKE, ALERTS_RETENTION_DAYS, ALERT_DELAY_TEXT, type AlertSubject, type NotifyTarget, alertFireAt, alertId, alertNotification, alertSavedSearch, alertTargets, alertText, alertSavedSearchId, describeTarget, notifyEventQuery, progressDue, progressMessage, testAlertMessage, testAlertRun } from '../notify.js';
+import { arrivalHolding } from './arrival.js';
 import { alertQuery } from '../query.js';
 import type { Run } from '../types.js';
 import { type EngineDeps, errMessage, log } from './core.js';
 
 export function shouldAlert(run: Run): boolean {
   return alertsOnStatus(run.config.alert, run.status);
+}
+
+/** The finish alert is owed now. A run that finished with no errors waits for its Lake arrival check,
+ * so the success alert can say whether the events landed in Lake. Failures alert at once. */
+export function finishAlertDue(run: Run): boolean {
+  if (!run.config.alert || run.alerted) return false;
+  return !(run.status === 'completed' && arrivalHolding(run) && shouldAlert(run));
+}
+
+export { progressDue };
+
+/** A progress digest while the run goes: the jobs finished since the last one. */
+export async function raiseProgressAlert(run: Run, deps: EngineDeps): Promise<void> {
+  const now = deps.now();
+  const message = progressMessage(run);
+  const done = run.chunks.filter((c) => c.status !== 'split' && (c.status === 'completed' || c.status === 'failed' || c.status === 'canceled')).length;
+  const count = (run.progressAlerted?.count ?? 0) + 1;
+  const notify = run.config.alert?.notify ?? [];
+  if (!notify.length) {
+    run.progressAlerted = { at: now, done, count };
+    log(run, now, 'info', `Progress: ${message}`);
+    return;
+  }
+  try {
+    const r = await queueAlert(deps.api, run, notify, now, { status: 'progress', message }, deps.markAlertSearches);
+    run.progressAlerted = { at: now, done, count, notified: r.ready.map((t) => t.id), ...(r.problems.length ? { error: r.problems.join('; ') } : {}) };
+    if (r.ready.length) log(run, now, 'info', `Progress digest ${count} queued for ${r.ready.map(describeTarget).join(', ')} (${ALERT_DELAY_TEXT}): ${message}`);
+    if (r.problems.length) log(run, now, 'warn', `Could not send progress digest ${count} to ${r.problems.join('; ')}.`);
+  } catch (e) {
+    // Counted as sent, so a broken target doesn't retry every step; the next digest tries again.
+    run.progressAlerted = { at: now, done, count, error: errMessage(e) };
+    log(run, now, 'warn', `Could not send progress digest ${count}: ${errMessage(e)}${notifyHint(e)}.`);
+  }
 }
 
 /** Lake cache runs alerting on cache_ready: the cache is complete and checked, nothing delivered yet. */

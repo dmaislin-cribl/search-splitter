@@ -1,7 +1,8 @@
 // KQL builders. Every user-supplied value that ends up inside a query string goes through `kqlString`
 // (a JSON-quoted literal) or is validated against a strict identifier pattern first.
 
-import { ENGINE_SIZES, type EventTags, type EventTime, type EventTimeUnit, type LakeLayout, type ExportTarget, type ExtraField, type Run, type RunConfig, type SendTarget } from './types.js';
+import { chunkSourceQuery } from './historySource.js';
+import { ENGINE_SIZES, type Chunk, type EventTags, type EventTime, type EventTimeUnit, type LakeLayout, type ExportTarget, type ExtraField, type Run, type RunConfig, type SendTarget } from './types.js';
 import { tagsStage, validateTags } from './tags.js';
 
 /** Lakehouse engine IDs. */
@@ -258,12 +259,12 @@ export function resultsLimitPrefix(maxResults: number | undefined): string {
 }
 
 /** The query one chunk runs. */
-export function chunkQuery(config: RunConfig, runId: string, cacheTag?: string): string {
-  return resultsLimitPrefix(config.maxResults) + chunkStages(config, runId, cacheTag);
+export function chunkQuery(config: RunConfig, runId: string, cacheTag?: string, chunk?: Pick<Chunk, 'sourceJobId'>): string {
+  return resultsLimitPrefix(config.maxResults) + chunkStages(config, runId, cacheTag, chunk);
 }
 
-function chunkStages(config: RunConfig, runId: string, cacheTag?: string): string {
-  const base = withExtraFields(config.query, config.extraFields, config.tags, config.eventTime);
+function chunkStages(config: RunConfig, runId: string, cacheTag?: string, chunk?: Pick<Chunk, 'sourceJobId'>): string {
+  const base = withExtraFields(chunkSourceQuery(config, chunk), config.extraFields, config.tags, config.eventTime);
   switch (config.delivery) {
     case 'search':
       return base;

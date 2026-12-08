@@ -16,13 +16,13 @@ export interface ChunkQuery {
 export const TAG_PLACEHOLDER = '<attempt tag>';
 
 /** The query every chunk sends (with its time range), in launch order, at most `limit`. */
-export function chunkQueries(config: RunConfig, runId: string, chunks: Pick<Chunk, 'id' | 'earliest' | 'latest' | 'cacheTag'>[], limit = 500): ChunkQuery[] {
+export function chunkQueries(config: RunConfig, runId: string, chunks: Pick<Chunk, 'id' | 'earliest' | 'latest' | 'cacheTag' | 'sourceJobId'>[], limit = 500): ChunkQuery[] {
   const needsTag = config.delivery === 'lake' || (config.delivery === 'export' && !!config.export?.tag);
   return chunks.slice(0, limit).map((c) => ({
     id: c.id,
     earliest: c.earliest,
     latest: c.latest,
-    query: chunkQuery(config, runId, needsTag ? (c.cacheTag ?? TAG_PLACEHOLDER) : undefined),
+    query: chunkQuery(config, runId, needsTag ? (c.cacheTag ?? TAG_PLACEHOLDER) : undefined, c),
   }));
 }
 

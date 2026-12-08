@@ -2,6 +2,7 @@
 // build. Defaults match New run's for a new run (src/pages/NewRunPage.tsx), so a run started by an
 // agent behaves like one started from the form with the same choices.
 
+import { progressCadence } from '../notify.js';
 import { LATE_RECOUNT_MAX_MINUTES } from '../countCheck.js';
 import { LAKE_ARRIVAL_MAX_SECONDS, LAKE_ARRIVAL_MIN_SECONDS, stagedLakeOutputs } from '../arrival.js';
 import { DEFAULT_LAUNCH_GAP_SECONDS, DEFAULT_STALL_MINUTES } from '../flow.js';
@@ -171,8 +172,12 @@ export interface RunSpec {
   tags?: string[];
   /** Older form: 'failure' = alertEvents ['failure'], 'always' = ['failure', 'success']. */
   alert?: 'off' | 'failure' | 'always';
-  /** What to alert on, any combination: failure, success (lake: delivered), cache_ready (lake only). Wins over alert. */
-  alertEvents?: Array<'failure' | 'success' | 'cache_ready'>;
+  /** What to alert on, any combination: failure, success (lake: delivered), cache_ready (lake only), progress (digests while it runs). Wins over alert. */
+  alertEvents?: Array<'failure' | 'success' | 'cache_ready' | 'progress'>;
+  /** progress: a digest every this many finished jobs (default 25)... */
+  progressEveryJobs?: number;
+  /** ...or every this many minutes with at least one finished (default 30). */
+  progressEveryMinutes?: number;
   /** A short System Message at each stage (started, on hold, ready to deliver, delivering, finished). Default true. */
   stageMessages?: boolean;
   /** Cribl notification targets for the alert (ids from list_notification_targets); email targets need `to`. */
@@ -256,11 +261,13 @@ export function configFromSpec(spec: RunSpec, settings: Settings, opts: { runId:
   const retention = spec.retentionDays ?? 30;
   const suffix = spec.datasetSuffix ?? true;
   const alertEvs = (spec.alertEvents?.length
-    ? (['failure', 'cache_ready', 'success'] as const).filter((e) => spec.alertEvents!.includes(e) && (e !== 'cache_ready' || delivery === 'lake'))
-    : spec.alert === 'always' ? (['failure', 'success'] as const) : spec.alert === 'failure' ? (['failure'] as const) : []) as Array<'failure' | 'success' | 'cache_ready'>;
+    ? (['failure', 'progress', 'cache_ready', 'success'] as const).filter((e) => spec.alertEvents!.includes(e) && (e !== 'cache_ready' || delivery === 'lake'))
+    : spec.alert === 'always' ? (['failure', 'success'] as const) : spec.alert === 'failure' ? (['failure'] as const) : []) as Array<'failure' | 'success' | 'cache_ready' | 'progress'>;
+  const cadence = alertEvs.includes('progress') ? progressCadence(spec) : undefined;
   const alert = alertEvs.length
     ? {
         events: alertEvs,
+        ...(cadence ? { progressEveryJobs: cadence.jobs, progressEveryMinutes: cadence.minutes } : {}),
         ...(spec.alertTargets?.length ? { notify: spec.alertTargets.filter((t) => t?.id).map((t) => ({ id: String(t.id), ...(t.type ? { type: String(t.type) } : {}), ...(t.to ? { to: String(t.to) } : {}) })) } : {}),
         ...(spec.alertUrl ? { send: { group: CUSTOM_URL_GROUP, url: spec.alertUrl.trim() } } : spec.alertGroup ? { send: { group: spec.alertGroup } } : {}),
       }

@@ -72,6 +72,8 @@ export interface Chunk {
   late?: ChunkCheck;
   /** Chunk id this one was split from, when auto-split created it. */
   splitFrom?: string;
+  /** History runs (RunConfig.source): the Search history job whose stored results this chunk delivers. */
+  sourceJobId?: string;
   error?: string;
   startedAt?: number;
   completedAt?: number;
@@ -444,7 +446,29 @@ export interface EventTime {
 }
 export type EventTimeUnit = 'auto' | 's' | 'ms' | 'us' | 'ns';
 
+/** One search picked from Search history for a history run. */
+export interface HistoryJob {
+  jobId: string;
+  /** The search's own window, epoch seconds: a label (\$vt_results ignores time). */
+  earliest: number;
+  latest: number;
+  /** Where it came from, for the run page: "chunk c3 of fw replay", or the job's query. */
+  label?: string;
+  /** Events the search kept, when known. */
+  events?: number;
+}
+
+/** A run that delivers the stored results of searches already in history (shared/historySource.ts). */
+export interface HistorySource {
+  kind: 'history';
+  jobs: HistoryJob[];
+  /** The run they came from, when picked from one. */
+  from?: { runId: string; runName?: string };
+}
+
 export interface RunConfig {
+  /** Missing = search the data (query over earliest..latest). history = deliver searches already in Search history. */
+  source?: HistorySource;
   name: string;
   query: string;
   /** Epoch seconds. */
@@ -512,14 +536,20 @@ export interface RunConfig {
 
 /** What a run alerts on. failure: it failed or finished with errors. success: it finished with no
  * errors (for a Lake cache run, the cache was delivered). cache_ready: Lake cache runs only, every
- * chunk is in the cache and the totals were checked, before anything is delivered. */
-export type AlertEvent = 'failure' | 'success' | 'cache_ready';
+ * chunk is in the cache and the totals were checked, before anything is delivered. progress: while
+ * the run goes, a digest of the jobs finished since the last one, every `progressEveryJobs` jobs or
+ * `progressEveryMinutes` minutes, whichever comes first (1.3.21). */
+export type AlertEvent = 'failure' | 'success' | 'cache_ready' | 'progress';
 
 export interface RunAlert {
   /** What to alert on, any combination (shared/notify.ts alertEvents). Missing on runs before 1.3.12. */
   events?: AlertEvent[];
   /** Before 1.3.12: only on failure, or on every finish. Read only when `events` is missing. */
   on?: 'failure' | 'always';
+  /** progress: send a digest once this many more jobs have finished (default PROGRESS_EVERY_JOBS). */
+  progressEveryJobs?: number;
+  /** progress: or once this many minutes have passed with at least one job finished (default PROGRESS_EVERY_MINUTES). */
+  progressEveryMinutes?: number;
   /** Cribl notification targets (Webhook, Slack, PagerDuty, SNS, Email) to notify, through one
    * scheduled saved search per target (shared/notify.ts). Missing or empty = in-app only. */
   notify?: NotifyTarget[];
@@ -648,6 +678,8 @@ export interface Run {
   alerted?: { at: number; sent?: boolean; error?: string; notified?: string[] };
   /** Lake cache runs alerting on cache_ready: the alert sent when the cache was complete and checked. */
   cacheAlerted?: { at: number; error?: string; notified?: string[] };
+  /** progress alerts: the last digest (when, how many jobs were done then, how many digests so far). */
+  progressAlerted?: { at: number; done: number; count: number; error?: string; notified?: string[] };
   /** Stages whose System Message was posted (RunConfig.stageMessages). */
   stageMessages?: string[];
   /** Set when the server-side engine hit a permission error and moved the run to the browser. */
@@ -688,6 +720,8 @@ export interface RunSummary {
   part?: { n: number; of: number };
   /** Searches at a time (the throttled limit when Cribl is throttling). */
   concurrency?: number;
+  /** Searches running right now (chunks running or launching); missing before 1.3.21. */
+  running?: number;
   startAt?: number;
   /** On hold until someone commits and deploys in Stream: the Worker Groups and what each needs. */
   streamHold?: Array<{ group: string; awaiting: 'commit' | 'deploy' }>;

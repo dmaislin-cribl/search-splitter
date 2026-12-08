@@ -174,9 +174,9 @@ describe('archives', () => {
     expect(v.getUint16(second + 8, true)).toBe(0);
   });
 
-  it('refuses a .zip over 4 GB (no ZIP64) and says to use .csv or .tgz', () => {
+  it('refuses a .zip over 4 GB (no ZIP64) and says to use the plain file or .tgz', () => {
     const big = { size: 5 * 1024 ** 3 } as Blob;
-    expect(zipTooLarge([{ blob: big }])).toMatch(/over 4 GB[^]*\.csv or \.tgz/);
+    expect(zipTooLarge([{ blob: big }])).toMatch(/over 4 GB[^]*\.csv or \.ndjson\) or \.tgz/);
     expect(zipTooLarge([{ blob: new Blob(['x']) }])).toBeUndefined();
     expect(() => zipBlob([{ name: 'a', blob: big, crc: 0 }])).toThrow(/over 4 GB/);
   });
@@ -209,5 +209,25 @@ describe('archives', () => {
     expect(epochSeconds(1_796_472_000)).toBe(1_796_472_000);
     expect(epochSeconds(1_796_472_000_123)).toBe(1_796_472_000);
     expect(epochSeconds('-6h')).toBeUndefined();
+  });
+});
+
+describe('NDJSON export', () => {
+  it('one JSON object per line, nested fields kept, the same source and time columns as CSV', async () => {
+    const { NdjsonStream, archiveName, partFileName, rowStream } = await import('../shared/resultsExport');
+    const s = new NdjsonStream({ sourceColumns: true, readableTime: true });
+    s.add({ jobId: 'j1', earliest: 60, latest: 120 }, [{ host: 'a', _time: 1_767_225_600, tags: { k: [1, 2] } }]);
+    s.add({ jobId: 'j1', earliest: 0, latest: 60 }, [{ msg: 'line "two"\nwrapped' }]);
+    const lines = (await s.blob().text()).split('\n');
+    expect(lines.at(-1)).toBe('');
+    expect(JSON.parse(lines[0]!)).toEqual({ job_id: 'j1', chunk_start: '1970-01-01T00:01:00.000Z', chunk_end: '1970-01-01T00:02:00.000Z', _time: 1_767_225_600, time_utc: '2026-01-01T00:00:00.000Z', host: 'a', tags: { k: [1, 2] } });
+    expect(Object.keys(JSON.parse(lines[0]!)).slice(0, 5)).toEqual(['job_id', 'chunk_start', 'chunk_end', '_time', 'time_utc']);
+    expect(JSON.parse(lines[1]!).msg).toBe('line "two"\nwrapped');
+    expect(s.rows).toBe(2);
+    expect(s.blob().type).toBe('application/x-ndjson');
+    expect(rowStream('csv')).not.toBeInstanceOf(NdjsonStream);
+    expect(archiveName('fw run', 'csv', 'ndjson')).toBe('fw_run.ndjson');
+    expect(archiveName('fw run', 'tgz', 'ndjson')).toBe('fw_run.tgz');
+    expect(partFileName({ jobId: 'j1', earliest: 0 }, 0, 'ndjson')).toBe('0001_19700101T0000Z_j1.ndjson');
   });
 });
