@@ -27,7 +27,7 @@ export default function StreamActionBanner() {
               <Link href={streamGroupUrl(a.group)} isExternal>{`Worker Group ${a.group}`}</Link>
               {a.hold.length > 0 && <>{': on hold until you commit and deploy, '}{runs(a.hold)}</>}
               {a.cleanup.length > 0 && <>{a.hold.length ? '; ' : ': '}{'cleanup not live yet, '}{runs(a.cleanup)}</>}
-              {'. The app never commits or deploys; the run page lists the steps.'}
+              {'. Review, commit and deploy on the run page, or follow the steps it lists in Stream.'}
             </Text>
           ))}
         </div>

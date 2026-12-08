@@ -200,7 +200,13 @@ export function sendClause(target: SendTarget): string {
   return `send${tee} group=${target.group}`;
 }
 
-const EVENT_TIME_DIVISOR: Record<Exclude<EventTimeUnit, 'auto'>, number> = { s: 1, ms: 1e3, us: 1e6, ns: 1e9 };
+// Cribl KQL rejects exponent literals (1e3 is a parse error), so these are written out.
+const EVENT_TIME_DIVISOR: Record<Exclude<EventTimeUnit, 'auto'>, string> = { s: '1', ms: '1000', us: '1000000', ns: '1000000000' };
+
+/** A field reference that also works for names KQL treats as words (time, type, count): ['time']. */
+export function fieldRef(name: string): string {
+  return `['${name}']`;
+}
 
 export function validateEventTime(et: EventTime): string | undefined {
   if (!IDENTIFIER.test(et.field)) return `"${et.field}" is not a valid field name. Use letters, digits and underscores.`;
@@ -217,10 +223,10 @@ export function validateEventTime(et: EventTime): string | undefined {
 export function eventTimeStage(et: EventTime): string {
   const err = validateEventTime(et);
   if (err) throw new Error(err);
-  const v = `todouble(${et.field})`;
+  const v = `todouble(${fieldRef(et.field)})`;
   const div = et.unit === 'auto'
-    ? `iff(${v} > 1e17, 1e9, iff(${v} > 1e14, 1e6, iff(${v} > 1e11, 1e3, 1)))`
-    : String(EVENT_TIME_DIVISOR[et.unit]);
+    ? `iff(${v} > 100000000000000000, 1000000000, iff(${v} > 100000000000000, 1000000, iff(${v} > 100000000000, 1000, 1)))`
+    : EVENT_TIME_DIVISOR[et.unit];
   const value = div === '1' ? v : `${v} / ${div}`;
   return `extend _time=iff(isnotnull(${v}), ${value}, _time)`;
 }

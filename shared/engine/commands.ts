@@ -186,7 +186,18 @@ export async function applyCommand(input: Run, cmd: Command, deps: EngineDeps): 
       if (!TERMINAL.has(run.status)) break;
       let n = 0;
       for (const x of run.streamSetup ?? []) {
-        if (x.shared) continue; // reusable Routes are shared with other runs: removed only in Stream
+        if (x.shared) {
+          // A reusable Route only when asked for by name (Remove / Disable the reusable Route); cleanup
+          // still keeps it while another active run uses it.
+          if (cmd.cleanupMode && x.state === 'ready' && (x.cleanup === 'skipped' || x.cleanup === 'failed')) {
+            x.cleanup = 'pending';
+            x.cleanupMode = cmd.cleanupMode;
+            delete x.error;
+            routingRetryDone(x);
+            n++;
+          }
+          continue;
+        }
         if (x.cleanup === 'failed' || (x.written && (x.cleanup === 'skipped' || (x.cleanup === 'completed' && cmd.cleanupMode === 'remove')))) {
           x.cleanup = 'pending';
           if (cmd.cleanupMode) x.cleanupMode = cmd.cleanupMode;

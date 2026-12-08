@@ -3,7 +3,7 @@ import { approachAdvice } from '../shared/advice.ts';
 import { CriblApi } from '../shared/api.ts';
 import { driveRun } from '../shared/driver.ts';
 import { VERIFY_INTERVAL_MS } from '../shared/engine.ts';
-import { eventTimeCheckQuery, explainEventTimeCheck, parsePartitionPath, partitionAdvice, partitionLabel } from '../shared/partitions.ts';
+import { dayPath, exampleEventQuery, exampleFields, hourPath, readEpoch, eventTimeCheckQuery, explainEventTimeCheck, parsePartitionPath, partitionAdvice, partitionLabel } from '../shared/partitions.ts';
 import { chunkQuery, eventTimeStage, validateEventTime, validateExportTarget, validateLakeLayout } from '../shared/query.ts';
 import { createRun, validateConfig } from '../shared/runs.ts';
 import { KvStore, RunStore } from '../shared/store.ts';
@@ -53,9 +53,15 @@ describe('partition advice', () => {
 
 describe('event time', () => {
   it('builds the stage for a fixed unit and for auto', () => {
-    expect(eventTimeStage({ field: 'time', unit: 'ms' })).toBe('extend _time=iff(isnotnull(todouble(time)), todouble(time) / 1000, _time)');
-    expect(eventTimeStage({ field: 'ts', unit: 's' })).toBe('extend _time=iff(isnotnull(todouble(ts)), todouble(ts), _time)');
-    expect(eventTimeStage({ field: 'ts', unit: 'auto' })).toContain('iff(todouble(ts) > 1e17, 1e9, iff(todouble(ts) > 1e14, 1e6, iff(todouble(ts) > 1e11, 1e3, 1)))');
+    expect(eventTimeStage({ field: 'time', unit: 'ms' })).toBe("extend _time=iff(isnotnull(todouble(['time'])), todouble(['time']) / 1000, _time)");
+    expect(eventTimeStage({ field: 'ts', unit: 's' })).toBe("extend _time=iff(isnotnull(todouble(['ts'])), todouble(['ts']), _time)");
+    expect(eventTimeStage({ field: 'ts', unit: 'auto' })).toContain("iff(todouble(['ts']) > 100000000000000000, 1000000000, iff(todouble(['ts']) > 100000000000000, 1000000, iff(todouble(['ts']) > 100000000000, 1000, 1)))");
+  });
+  it('writes no exponent literals, which Cribl KQL refuses (1e3 is a parse error)', () => {
+    for (const unit of ['auto', 's', 'ms', 'us', 'ns'] as const) {
+      expect(eventTimeStage({ field: 'time', unit })).not.toMatch(/\d[eE]\d/);
+      expect(eventTimeCheckQuery('dataset="x"', { field: 'time', unit })).not.toMatch(/\d[eE]\d/);
+    }
   });
   it('refuses bad fields', () => {
     expect(validateEventTime({ field: '_time', unit: 'ms' })).toMatch(/not _time/);
@@ -130,7 +136,7 @@ describe('Lake dataset layout', () => {
     expect(cribl.datasetBodies.get('sl_hourly')).toMatchObject({ format: 'parquet', acceleratedFields: ['source', 'region'] });
     expect(r!.log.some((l) => /Created Lake dataset sl_hourly.*Parquet, Lake Partitions source, region; hourly time partitions are automatic/.test(l.message))).toBe(true);
     const q = [...cribl.jobs.values()].find((j) => j.query.includes('export to'))!.query;
-    expect(q).toContain('| extend _time=iff(isnotnull(todouble(time)), todouble(time) / 1000, _time) | extend sc_run=');
+    expect(q).toContain("| extend _time=iff(isnotnull(todouble(['time'])), todouble(['time']) / 1000, _time) | extend sc_run=");
   });
 });
 
@@ -150,5 +156,26 @@ describe('chunks over a day-partitioned source', () => {
     const a = approachAdvice({ delivery: 'export', exportKind: 'lake', query: 'dataset="sl"', concurrency: 2, tuneConcurrency: true, partition: { summary: 'Partitioned by day.', daySeconds: 86_400, eventTimeSet: false, field: 'time' }, chunkSeconds: 3600, earliest: 0 });
     expect(a.map((x) => x.id)).toEqual(['event-time', 'align-day']);
     expect(a[1].why).toMatch(/24 chunks read the same day's files 24 times/);
+  });
+});
+
+describe('partition time from an example event', () => {
+  it('reads epoch numbers in any unit and ignores other values', () => {
+    expect(readEpoch(1682690400)).toEqual({ seconds: 1682690400, unit: 's' });
+    expect(readEpoch(1682690400123)?.unit).toBe('ms');
+    expect(readEpoch('1682690400123456')?.unit).toBe('us');
+    expect(readEpoch(1682690400123456000)?.unit).toBe('ns');
+    expect(readEpoch(443)).toBeUndefined();
+    expect(readEpoch('2023-04-28T14:00:00Z')).toBeUndefined();
+  });
+  it('lists the fields, time fields first, without Cribl\'s own', () => {
+    const f = exampleFields({ _time: 1, _raw: 'x', cribl_breaker: 'y', region: 'us-west-2', time: 1682690400123 });
+    expect(f.map((x) => x.name)).toEqual(['time', 'region']);
+    expect(f[0].epochSeconds).toBeCloseTo(1682690400.123);
+  });
+  it('shows the day and hour folders', () => {
+    expect(dayPath(1682690400)).toBe('2023/04/28');
+    expect(hourPath(1682690400)).toBe('2023/04/28/14');
+    expect(exampleEventQuery('dataset="x" |')).toBe('dataset="x" | limit 1');
   });
 });

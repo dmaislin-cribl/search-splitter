@@ -295,6 +295,17 @@ export class RunStore {
     return (await this.kv.keys(prefix)).map((k) => k.slice(prefix.length)).filter(Boolean);
   }
 
+  /** Names of active runs (either engine) other than `exceptRunId` whose Stream setup uses this Route. */
+  async runsUsingRoute(routeId: string, exceptRunId: string): Promise<string[]> {
+    const ids = [...new Set([...(await this.activeRunIds('browser')), ...(await this.activeRunIds('backend'))])].filter((id) => id !== exceptRunId);
+    const names: string[] = [];
+    for (const id of ids) {
+      const r = await this.getRun(id);
+      if (r && needsEngine(r) && (r.streamSetup ?? []).some((s) => s.routeId === routeId)) names.push(r.config.name);
+    }
+    return names;
+  }
+
   async summaries(): Promise<RunSummary[]> {
     const keys = await this.kv.keys('runs/sum/');
     const out: RunSummary[] = [];

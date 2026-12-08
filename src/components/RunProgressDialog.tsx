@@ -47,7 +47,7 @@ export function slowStep(run: Run, now = Date.now()): ProgressStep | undefined {
     return {
       key: `${run.id}:stream-setup`,
       title: 'Setting up Stream',
-      text: `The app is adding ${plural(setting.length, 'Route')} (${setting.map((s) => s.routeId).join(', ')}) in Worker Group ${groups.join(', ')}. It doesn't commit or deploy: once the changes are in, the run waits for you to do that in Stream.`,
+      text: `The app is adding ${plural(setting.length, 'Route')} (${setting.map((s) => s.routeId).join(', ')}) in Worker Group ${groups.join(', ')}. Once the changes are in, the run waits for them to be committed and deployed: press Review, commit and deploy on the run page (you see the diff first), or do it in Stream.`,
       note: lakeNote(setting.map((s) => s.key)),
     };
   }
@@ -60,8 +60,8 @@ export function slowStep(run: Run, now = Date.now()): ProgressStep | undefined {
     });
     return {
       key: `${run.id}:stream-hold:${holding.map((s) => `${s.key}=${s.awaiting}`).join(',')}`,
-      title: 'Commit and deploy in Stream to start sending',
-      text: `The app added what the run needs in Stream (${holding.map((s) => `Route ${s.routeId}`).join(', ')}), but those changes aren't live until you commit and deploy them; the app never does that itself. In Stream: ${steps.join('; ')}. The run checks every 30 seconds and starts sending by itself once the group runs the new version. Stop ends the wait.`,
+      title: 'Commit and deploy to start sending',
+      text: `The app added what the run needs in Stream (${holding.map((s) => `Route ${s.routeId}`).join(', ')}), but those changes aren't live until they are committed and deployed. Press Review, commit and deploy in the Stream routing card on the run page: it shows the exact files and diff and commits only the app's files. Or, in Stream: ${steps.join('; ')}. The run checks every 30 seconds and starts sending by itself once the group runs the new version. Stop ends the wait.`,
       note: lakeNote(holding.map((s) => s.key)),
       action: true,
       streamSteps: holding.map((s) => ({ group: s.group, variant: 'hold' as const, files: s.awaiting === 'deploy' ? [] : s.commitFiles ?? configFiles(s.group, { router: touchesOutputs(s), input: !!s.enabledSource }), others: s.othersUndeployed })),

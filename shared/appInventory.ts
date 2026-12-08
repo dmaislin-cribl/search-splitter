@@ -148,7 +148,7 @@ export function lakeDestinationFor(dataset: string, groups: GroupInventory[]): S
 
 /**
  * Deletes one left-over item from a group's working config, re-checking first that nothing uses it.
- * The app never commits or deploys: the caller shows the steps. `lock` takes the group's lease.
+ * Nothing is committed or deployed here: the caller shows the steps. `lock` takes the group's lease.
  */
 export async function deleteStreamItem(api: Pick<CriblApi, 'routesTable' | 'saveRoutesTable' | 'streamOutputs' | 'deleteStreamOutput'>, item: Pick<StreamItem, 'group' | 'kind' | 'id'>, activeRunIds: string[], lock?: (name: string, ttlMs: number) => Promise<(() => Promise<void>) | undefined>): Promise<void> {
   assertAppId(item.id, kindLabel[item.kind], 'delete');

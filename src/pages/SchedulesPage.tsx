@@ -25,6 +25,7 @@ import ScheduleModal from '../components/ScheduleModal';
 import { useAppState } from '../lib/hooks';
 import { store } from '../lib/clients';
 import { fmtTime } from '../lib/format';
+import { confirmDanger } from '../lib/confirm';
 
 type Row = {
   id: string;
@@ -127,7 +128,7 @@ export default function SchedulesPage() {
   }
 
   const remove = (s: Schedule) =>
-    Modal.danger({
+    confirmDanger({
       title: `Delete schedule "${s.name}"?`,
       content: `No more runs start from it. The ${s.runIds.length} ${s.runIds.length === 1 ? 'run' : 'runs'} it already started, and any events they sent, are not touched. This can't be undone.`,
       confirmButtonText: 'Delete schedule',

@@ -53,6 +53,7 @@ import DiagnoseModal, { DiagnosisView } from '../components/DiagnoseModal';
 import RunOverview, { type NextAction, type OverviewTarget } from '../components/RunOverview';
 import { slowestChunk, type Diagnosis } from '../../shared/flow';
 import { runReport } from '../../shared/report';
+import { confirmWarning, confirmDanger } from '../lib/confirm';
 
 /** The engine should save a heartbeat at least once a minute; warn well after that. */
 const STALE_MS = 4 * 60_000;
@@ -244,7 +245,7 @@ export default function RunDetailPage() {
   const cacheLeft = !!run.cache && run.cache.create === 'completed' && run.cache.cleanup !== 'completed';
 
   const confirmStop = () =>
-    Modal.warning({
+    confirmWarning({
       title: 'Stop this run?',
       content: `Running searches are canceled and waiting chunks are skipped. ${run.config.delivery === 'direct' ? 'Chunks that already sent events are not undone. ' : run.config.delivery === 'export' ? 'Events already written to the dataset stay there. ' : ''}You can retry the unfinished chunks later.`,
       confirmButtonText: 'Stop run',
@@ -344,7 +345,7 @@ export default function RunDetailPage() {
   })();
 
   const confirmDeleteCache = () =>
-    Modal.danger({
+    confirmDanger({
       title: 'Delete the cache dataset?',
       content: `Lake dataset "${run.config.lake?.datasetId}" and the events in it are deleted. This can't be undone. Cribl can take 24 hours or more to finish removing it.`,
       confirmButtonText: 'Delete dataset',
@@ -352,7 +353,7 @@ export default function RunDetailPage() {
     });
 
   const confirmDeleteRun = () =>
-    Modal.danger({
+    confirmDanger({
       title: 'Delete this run?',
       content: `"${run.config.name}" is removed from the app. Nothing in Cribl Search, Lake or your destinations is deleted.${cacheLeft ? ' Its cache dataset is kept; delete it from Cache datasets.' : ''}`,
       confirmButtonText: 'Delete run',
@@ -361,7 +362,7 @@ export default function RunDetailPage() {
 
   // Runs execute on Cribl. Older runs still on the browser engine can be moved there; nothing moves the other way.
   const confirmMove = () =>
-    Modal.warning({
+    confirmWarning({
       title: 'Run this on Cribl instead?',
       content: 'The server-side engine takes over. You can close the browser and the run keeps going. Its searches use the app’s permissions.',
       confirmButtonText: 'Move run',

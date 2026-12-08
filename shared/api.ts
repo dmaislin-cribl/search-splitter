@@ -563,6 +563,49 @@ export class CriblApi {
     return [...new Set(files.flat())].sort();
   }
 
+  /**
+   * Commits only the given files in the group (effective config), when the user presses Commit and
+   * deploy on the run page after reviewing them. Leader-level commit with the group named in the
+   * body, as Cribl's own Terraform provider does (Cribl refuses `effective` without `group`).
+   * Returns the commit id, or undefined when there was nothing to commit.
+   */
+  async commitFiles(group: string, files: string[], message: string): Promise<string | undefined> {
+    if (!files.length) throw new Error('No files to commit.');
+    const body = JSON.stringify({ message, group, effective: true, files });
+    let res = await this.call('/version/commit', { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+    // Older Leaders: the group-scoped path.
+    if (res.status === 404 || res.status === 405) res = await this.call(this.gp(group, '/version/commit'), { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+    if (!res.ok) return toError(res);
+    const c = (await res.json())?.items?.[0]?.commit;
+    return typeof c === 'string' && c ? c : undefined;
+  }
+
+  /** Deploys a commit to a Stream Worker Group (POST; the older PATCH forms as a fallback). */
+  async deployGroup(group: string, version: string): Promise<void> {
+    const path = `/products/stream/groups/${encodeURIComponent(group)}/deploy`;
+    const init = { headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version }) };
+    const res = await this.call(path, { method: 'POST', ...init });
+    if (res.ok) return;
+    if (res.status !== 404 && res.status !== 405) return toError(res);
+    const old = await this.call(path, { method: 'PATCH', ...init });
+    if (old.ok) return;
+    if (old.status !== 404 && old.status !== 405) return toError(old);
+    const legacy = await this.call(`/master/groups/${encodeURIComponent(group)}/deploy`, { method: 'PATCH', ...init });
+    if (!legacy.ok) return toError(legacy);
+  }
+
+  /**
+   * The uncommitted changes to one config file, against the last commit (GET /m/<group>/version/diff
+   * ?filename=, Cribl's `git diff HEAD -- file`), as lines starting with +, - or a space. Undefined
+   * when Cribl doesn't offer it.
+   */
+  async versionDiff(group: string, file: string): Promise<string[] | undefined> {
+    const res = await this.call(this.gp(group, `/version/diff?commit=HEAD&diffLineLimit=400&filename=${encodeURIComponent(file)}`));
+    if (res.status === 404 || res.status === 501) return undefined;
+    if (!res.ok) return toError(res);
+    return diffLines((await res.json())?.items?.[0]?.diffJson);
+  }
+
   /** The files one commit changed in a group (GET /m/<group>/version/files?commit=<hash>). */
   async commitFilesOf(group: string, commit: string): Promise<string[]> {
     const res = await this.call(this.gp(group, `/version/files?commit=${encodeURIComponent(commit)}`));
@@ -968,6 +1011,27 @@ export function newUuid(): string {
 const CHANGED_LOG_WINDOW = 100;
 /** At most this many undeployed commits are opened to list their files. */
 const MAX_CHANGED_COMMITS = 25;
+
+/**
+ * Cribl's diffJson as plain diff lines. It is diff2html's shape ([{oldName, newName, blocks: [{header,
+ * lines: [{type: 'insert' | 'delete' | 'context', content}]}]}]); a string (raw diff) is split as is.
+ */
+export function diffLines(diffJson: unknown): string[] | undefined {
+  if (typeof diffJson === 'string') return diffJson.split('\n');
+  if (!Array.isArray(diffJson)) return undefined;
+  const out: string[] = [];
+  for (const f of diffJson as Array<{ blocks?: Array<{ header?: string; lines?: Array<{ type?: string; content?: string }> }> }>) {
+    for (const b of f?.blocks ?? []) {
+      if (b.header) out.push(b.header);
+      for (const l of b.lines ?? []) {
+        const c = String(l.content ?? '');
+        // diff2html keeps the +/- prefix in content; add one when it doesn't.
+        out.push(/^[+\- ]/.test(c) ? c : `${l.type === 'insert' ? '+' : l.type === 'delete' ? '-' : ' '}${c}`);
+      }
+    }
+  }
+  return out;
+}
 
 /** Full or abbreviated hashes of the same commit. */
 export function sameCommit(a: string, b: string): boolean {

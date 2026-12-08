@@ -1,9 +1,9 @@
 import { Alert, Button, Checkbox, SelectField, Text, TextField, type Key } from '@capra/core';
 import CreateTargetModal from './CreateTargetModal';
 import { useEffect, useState } from 'react';
-import { ALERT_DELAY_TEXT, ALERT_EVENT_ORDER, alertEventLabel, alertFor, EMAIL_SPAM_TIP, NOTIFY_TYPES, normalizeRecipients, pickableTargets, SYSTEM_EMAIL_TARGET, SYSTEM_MESSAGES_TARGET, systemTestMessage, validateNotify, type NotificationTarget } from '../../shared/notify';
+import { ALERT_DELAY_TEXT, ALERT_EVENT_ORDER, alertEventLabel, alertPreviews, alertFor, EMAIL_SPAM_TIP, NOTIFY_TYPES, normalizeRecipients, pickableTargets, SYSTEM_EMAIL_TARGET, SYSTEM_MESSAGES_TARGET, systemTestMessage, validateNotify, type NotificationTarget } from '../../shared/notify';
 import { sendTestAlert } from '../../shared/engine';
-import type { AlertEvent, NotifyTarget, RunAlert } from '../../shared/types';
+import type { AlertEvent, NotifyTarget, RunAlert, RunConfig } from '../../shared/types';
 import { markAlertSearches } from '../../shared/alertCleanup';
 import { api, store } from '../lib/clients';
 import { HelpHeading } from './HelpTip';
@@ -22,6 +22,8 @@ interface Props {
   setNotify: (v: NotifyTarget[]) => void;
   /** The run this one was copied from sent its alert to Stream, which New run no longer offers. */
   legacySend?: boolean;
+  /** The run being set up, for the preview of what each alert says. */
+  sample?: { runId: string; name: string; config: Partial<Pick<RunConfig, 'delivery' | 'export'>>; chunks: number };
 }
 
 /** Builds the run's alert config from the panel's state. */
@@ -37,7 +39,7 @@ function eventsNote(events: AlertEvent[], lakeCache: boolean): string {
 }
 
 /** When the run finishes: flag it in the app, and optionally notify Cribl notification targets. */
-export default function RunAlertPanel({ events, setEvents, lakeCache, stageMessages, setStageMessages, notify, setNotify, legacySend }: Props) {
+export default function RunAlertPanel({ events, setEvents, lakeCache, stageMessages, setStageMessages, notify, setNotify, legacySend, sample }: Props) {
   const shown = ALERT_EVENT_ORDER.filter((e) => e !== 'cache_ready' || lakeCache);
   const active = events.filter((e) => shown.includes(e));
   const on = active.length > 0;
@@ -194,6 +196,7 @@ export default function RunAlertPanel({ events, setEvents, lakeCache, stageMessa
           )}
         </div>
       )}
+      {sample && on && <AlertPreviewBox sample={sample} events={active} lakeCache={lakeCache} notify={notify} />}
       <CreateTargetModal
         isOpen={creating}
         onClose={() => setCreating(false)}
@@ -222,5 +225,36 @@ function TestRow({ label, text, busy, disabled, onPress, ok, error, errorTitle }
         {error && <Alert appearance="danger" layout="inline" title={errorTitle}>{error}</Alert>}
       </div>
     </>
+  );
+}
+
+/** What each ticked alert says: the line for the bell, Slack, Teams and webhooks, and the email subject and body. */
+function AlertPreviewBox({ sample, events, lakeCache, notify }: { sample: NonNullable<Props['sample']>; events: AlertEvent[]; lakeCache: boolean; notify: NotifyTarget[] }) {
+  const previews = alertPreviews(sample, events, lakeCache);
+  const email = notify.some((t) => t.type === 'smtp' || t.id === SYSTEM_EMAIL_TARGET);
+  const other = notify.filter((t) => t.type !== 'smtp' && t.id !== SYSTEM_EMAIL_TARGET);
+  const where = [
+    'the Runs page banner',
+    'the Cribl bell',
+    ...other.filter((t) => t.id !== SYSTEM_MESSAGES_TARGET).map((t) => t.id),
+  ];
+  return (
+    <div className="stack-sm">
+      <Text variant="body-sm-semibold">What the alerts say</Text>
+      <Text variant="body-xs-normal" color="subtle">{`With this run's name and its ${sample.chunks.toLocaleString('en-US')} chunks. Sent ${ALERT_DELAY_TEXT} after the run finishes${email ? '; email can take a few minutes more' : ''}.`}</Text>
+      {previews.map((p) => (
+        <div key={p.event} className="panel stack-xs">
+          <Text variant="body-sm-semibold">{alertEventLabel(p.event, lakeCache)}</Text>
+          <Text variant="body-xs-normal" color="subtle">{`Message (${where.join(', ')}):`}</Text>
+          <code className="mono">{p.text.message}</code>
+          {email && (
+            <>
+              <Text variant="body-xs-normal" color="subtle">Email:</Text>
+              <pre className="diff-view">{`Subject: ${p.text.subject}\n\n${p.text.body}`}</pre>
+            </>
+          )}
+        </div>
+      ))}
+    </div>
   );
 }

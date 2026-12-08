@@ -36,7 +36,7 @@ import StreamSteps from '../components/StreamSteps';
 import { LATE_RECOUNT_MAX_MINUTES } from '../../shared/countCheck';
 import { rowLimitApplies } from '../../shared/limits';
 import { lakeNameConflict } from '../../shared/datasets';
-import { cacheDatasetId, newRunId, validateConfig, withDatasetSuffix } from '../../shared/runs';
+import { cacheDatasetId, newRunId, validateSetup, withDatasetSuffix, type SetupIssue } from '../../shared/runs';
 import { CACHE_DATASET_PREFIX, ENGINE_SIZE_INFO, type AlertEvent, type CacheDestination, type ChunkOrder, type EngineSize, type DeliveryMode, type EngineKind, type ExportKind, type EventTimeUnit, type ExtraField, type LakeFormat, type LakeSearchVersion, type NotifyTarget, type RunConfig, type StreamRouting, type TimeZoneMode } from '../../shared/types';
 import EngineBanner from '../components/EngineBanner';
 import LakehouseTarget, { NEW_ENGINE } from '../components/LakehouseTarget';
@@ -48,6 +48,8 @@ import ResultsLimitPanel from '../components/ResultsLimitPanel';
 import EventTagsPanel from '../components/EventTagsPanel';
 import EventTimePanel from '../components/newrun/EventTimePanel';
 import LakeLayoutFields from '../components/newrun/LakeLayoutFields';
+import StillNeeded from '../components/newrun/StillNeeded';
+import { PendingEntries } from '../components/newrun/pending';
 import { partitionAdvice, partitionSeconds } from '../../shared/partitions';
 import RunAlertPanel, { alertFrom } from '../components/RunAlertPanel';
 import { alertEvents, alertWhenText, describeTarget } from '../../shared/notify';
@@ -141,9 +143,12 @@ export default function NewRunPage() {
   const [name, setName] = useState(initial.name ?? from?.name ?? '');
   const [query, setQuery] = useState(initial.query ?? from?.query ?? template?.query ?? '');
   const [tz, setTz] = useState<TimeZoneMode>(initialTz);
-  // New runs default to the last 24 whole hours: start and end sit on the hour, and both stay editable.
-  const [startText, setStartText] = useState(() => toInputValue(from?.earliest ?? floorToHour(nowSec(), initialTz) - 86_400, initialTz));
-  const [endText, setEndText] = useState(() => toInputValue(from?.latest ?? floorToHour(nowSec(), initialTz), initialTz));
+  // New runs default to -2h@h to -1h@h: one whole hour that ended at least an hour ago, so its
+  // events have arrived (no near-now warning). Both stay editable.
+  const [startText, setStartText] = useState(() => toInputValue(from?.earliest ?? floorToHour(nowSec(), initialTz) - 7_200, initialTz));
+  const [endText, setEndText] = useState(() => toInputValue(from?.latest ?? floorToHour(nowSec(), initialTz) - 3_600, initialTz));
+  /** The end was moved back SETTLE_SECONDS for the user (quick range or End 5 minutes ago): say so. */
+  const [settledNote, setSettledNote] = useState(false);
   const [chunkAmount, setChunkAmount] = useState(fromChunk?.amount ?? 1);
   const [unit, setUnit] = useState<ChunkUnit>(fromChunk?.unit ?? 'hours');
   const [order, setOrder] = useState<ChunkOrder>(from?.order ?? 'oldest');
@@ -206,8 +211,7 @@ export default function NewRunPage() {
   const [eventTimeOn, setEventTimeOn] = useState(!!from?.eventTime || repartition);
   const [eventField, setEventField] = useState(from?.eventTime?.field ?? '');
   const [eventUnit, setEventUnit] = useState<EventTimeUnit>(from?.eventTime?.unit ?? 'auto');
-  const [lakeFormat, setLakeFormat] = useState<LakeFormat | undefined>(from?.export?.create?.format ?? (repartition ? 'parquet' : undefined));
-  const [lakePartitions, setLakePartitions] = useState<string[]>(from?.export?.create?.partitions ?? []);
+  const [lakeFormat, setLakeFormat] = useState<LakeFormat | undefined>(from?.export?.create?.format ?? 'parquet');
   const [tagField, setTagField] = useState(from?.tags?.field ?? DEFAULT_TAG_FIELD);
   const [tagTemplates, setTagTemplates] = useState<string[]>(from?.tags?.templates ?? ['ss_{YYmmddHH}']);
   const [maxResults, setMaxResults] = useState<number | undefined>(from?.maxResults);
@@ -235,6 +239,19 @@ export default function NewRunPage() {
   // Runs always execute on Cribl (server-side). The browser engine only finishes older runs.
   const engine: EngineKind = 'backend';
   const [submitted, setSubmitted] = useState(false);
+  /** Next was pressed on this step while it still had problems: show them as errors there. */
+  const [triedStep, setTriedStep] = useState<number>();
+  /** Entries filled in but not added (PendingEntries): block Next until added or cleared. */
+  const [pendingEntries, setPendingEntries] = useState<Record<string, string>>({});
+  const reportPending = useCallback((key: string, message: string | undefined) => {
+    setPendingEntries((p) => {
+      if ((p[key] ?? undefined) === message) return p;
+      const next = { ...p };
+      if (message) next[key] = message;
+      else delete next[key];
+      return next;
+    });
+  }, []);
   const [starting, setStarting] = useState(false);
   const [test, setTest] = useState<TestResult>();
   /** What the count or the samples found; sizing is worked out from it below. */
@@ -354,7 +371,7 @@ export default function NewRunPage() {
             create:
               exportKind === 'lake'
                 ? exportCreate
-                  ? { retentionDays: exportRetention, searchVersion: lakeVersion, suffix: exportSuffix || undefined, format: lakeFormat, partitions: lakePartitions.length ? lakePartitions : undefined }
+                  ? { retentionDays: exportRetention, searchVersion: lakeVersion, suffix: exportSuffix || undefined, format: lakeFormat }
                   : undefined
                 : lhMode === 'new'
                   ? {
@@ -404,10 +421,11 @@ export default function NewRunPage() {
   };
 
   const issues = checkQuery(query, delivery);
-  const errors = validateConfig(config, settings);
-  if (eventTimeOn && !eventField.trim()) errors.push('Event time: enter the field that holds each event\'s time, or turn Event time off.');
-  if (earliest === undefined) errors.unshift('Enter a valid start date and time.');
-  if (latest === undefined) errors.unshift('Enter a valid end date and time.');
+  // Each problem with the step it is fixed on, so Still needed can say where (no step: not yours to fix).
+  const setupIssues: Array<Omit<SetupIssue, 'step'> & { step?: SetupIssue['step'] }> = validateSetup(config, settings);
+  if (eventTimeOn && !eventField.trim()) setupIssues.push({ step: 3, message: 'Partition time: choose the event\'s time field (Load an example event lists them), or use _time.' });
+  if (earliest === undefined) setupIssues.unshift({ step: 1, message: 'Enter a valid start date and time.' });
+  if (latest === undefined) setupIssues.unshift({ step: 1, message: 'Enter a valid end date and time.' });
   // The name the new dataset gets if the run starts now (with the suffix, the current UTC hour).
   const newDatasetName = withDatasetSuffix(config, Date.now()).export?.datasetId ?? exportDataset.trim();
   const creatingDataset = delivery === 'export' && (exportKind === 'lake' ? exportCreate : lhMode === 'new');
@@ -415,21 +433,23 @@ export default function NewRunPage() {
     delivery === 'export' && exportKind === 'lake' && exportCreate && lakeDatasets && exportDataset.trim()
       ? lakeNameConflict(newDatasetName, lakeDatasets)
       : undefined;
-  if (nameConflict) errors.push(nameConflict);
+  if (nameConflict) setupIssues.push({ step: 3, message: nameConflict });
+  for (const m of Object.values(pendingEntries)) setupIssues.push({ step: 3, message: m });
   const engineBlockers = !backend
     ? ['Checking that the server-side engine is available…']
     : !backend.available
       ? [`Runs execute on Cribl, and the server-side engine is not available: ${backend.reason}`]
       : [];
-  errors.push(...engineBlockers);
+  setupIssues.push(...engineBlockers.map((message) => ({ message })));
   const findings = useMemo(() => scanConfig(config), [JSON.stringify(config.extraFields), JSON.stringify(config.tags?.templates), config.send?.url, config.alert?.send?.url]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (findings.length && !ackSecrets) errors.push('Check the possible secrets or personal data in that warning, then tick its box.');
+  if (findings.length && !ackSecrets) setupIssues.push({ step: 4, message: 'Check the possible secrets or personal data in that warning, then tick its box.' });
   const target = deliveryTarget(config);
   const overlaps = useMemo(
     () => (summaries && earliest !== undefined && latest !== undefined ? findOverlaps(config, summaries, target) : []),
     [summaries, target, earliest, latest, query, delivery], // eslint-disable-line react-hooks/exhaustive-deps
   );
-  if (overlaps.length && !ackOverlap) errors.push('Earlier runs delivered this time range to the same destination. To deliver it again, tick "Deliver them anyway" in that warning.');
+  if (overlaps.length && !ackOverlap) setupIssues.push({ step: 4, message: 'Earlier runs delivered this time range to the same destination. To deliver it again, tick "Deliver them anyway" in that warning.' });
+  const errors = setupIssues.map((i) => i.message);
   const n = earliest !== undefined && latest !== undefined ? countChunks(earliest, latest, chunkSeconds) : 0;
   const parts = n > settings.maxChunks ? splitIntoParts(config, settings.maxChunks) : undefined;
   const plan = useMemo(
@@ -451,7 +471,7 @@ export default function NewRunPage() {
   const queryDatasets = useMemo(() => datasetsInQuery(query), [query]);
   const queryDataset = queryDatasets[0];
   // How the source is partitioned (shared/partitions.ts): a day-partitioned source is offered Event
-  // time, Parquet and Lake Partitions once, and chunks are aligned to whole days.
+  // time once, and chunks are aligned to whole days. New Lake datasets are Parquet by default.
   const srcDataset = searchDatasets?.find((d) => d.id === queryDataset);
   const srcAdvice = useMemo(() => (srcDataset ? partitionAdvice(srcDataset) : undefined), [srcDataset]);
   const prefilledFor = useRef<string | undefined>(undefined);
@@ -459,8 +479,6 @@ export default function NewRunPage() {
     if (!srcAdvice?.coarse || !srcDataset || prefilledFor.current === srcDataset.id || from) return;
     prefilledFor.current = srcDataset.id;
     if (!eventField.trim() && srcAdvice.eventTime) { setEventField(srcAdvice.eventTime.field); setEventUnit(srcAdvice.eventTime.unit); }
-    if (!lakeFormat) setLakeFormat('parquet');
-    if (!lakePartitions.length) setLakePartitions(srcAdvice.partitions);
   }, [srcAdvice, srcDataset]); // eslint-disable-line react-hooks/exhaustive-deps
   const tagSuggestions = useMemo(
     () => suggestTags({ datasets: queryDatasets, delivery, exportKind, sourceKinds: queryDatasets.map((d) => searchDatasets?.find((x) => x.id === d)?.type ?? '') }),
@@ -832,14 +850,14 @@ export default function NewRunPage() {
       }
       const created = exportKind === 'lake' ? exportCreate : !!c;
       lines.push(`Each chunk writes its events to the ${exportKind === 'lake' ? 'Lake' : 'Search'} dataset "${created ? newDatasetName : exportDataset}"${created ? `, which is created first${c?.engineId ? ` on engine ${c.engineId}` : ''} with ${exportRetention} days retention if it does not exist` : ''}. Written events are not removed if you stop the run.`);
-      if (created && exportKind === 'lake' && (c?.format || c?.partitions?.length)) lines.push(`The new Lake dataset is stored as ${c.format === 'parquet' ? 'Parquet' : 'JSON'}, partitioned by hour${c.partitions?.length ? ` and then by ${c.partitions.join(', ')}` : ''}.`);
+      if (created && exportKind === 'lake' && (c?.format || c?.partitions?.length)) lines.push(`The new Lake dataset is stored as ${c.format === 'parquet' ? 'Parquet' : 'JSON'}, partitioned by hour.`);
       if (exportTag) lines.push('Every event gets sc_run and sc_try fields, so the app can count each chunk exactly afterwards.');
     }
     const changes = planStreamChanges(plannedSetups(runIdPreview, config), (x) => routedTargets(config).find((t) => t.key === x.key)?.send.routing);
     if (changes.length && splitParts) lines.push('Each part adds and cleans up its own Route; a reusable Route is shared by every part.');
     if (changes.length) {
       const groups = [...new Set(changes.map((c) => c.group))].join(', ');
-      lines.push(`The app adds these to Stream but doesn't commit or deploy them. The run then waits on hold until you commit and deploy Worker Group ${groups} in Stream, and starts sending by itself once ${groups} runs that version. Its cleanup at the end needs another commit and deploy from you. The run page shows what to commit.`);
+      lines.push(`The app adds these to Stream, then the run waits on hold until Worker Group ${groups} is committed and deployed: on the run page, Review, commit and deploy shows the exact files and diff and commits only the app's files after you confirm (or do it in Stream). It starts sending by itself once ${groups} runs that version. The cleanup at the end needs another commit and deploy.`);
     }
     const toLake = routedTargets(config).flatMap((t) => (t.send.routing ? lakeDestinationsOf(t.send.routing) : []));
     if (toLake.length) lines.push(lakeStagingText(toLake));
@@ -872,7 +890,7 @@ export default function NewRunPage() {
     </>
   );
 
-  const showErr = (cond: boolean) => submitted && cond;
+  const showErr = (cond: boolean) => (submitted || triedStep === wstep) && cond;
 
   // Sections of the page. The step-by-step wizard and the one-page form show the same blocks, so
   // both edit one draft and follow the same rules.
@@ -960,25 +978,45 @@ export default function NewRunPage() {
             <div className="field-pair">
               <TextField label={`Start (${tzLabel(tz)})`} type="datetime-local" value={startText} onChange={setStartText}
                 appearance={showErr(earliest === undefined) ? 'danger' : 'default'} />
-              <TextField label={`End (${tzLabel(tz)})`} type="datetime-local" value={endText} onChange={setEndText}
+              <TextField label={`End (${tzLabel(tz)})`} type="datetime-local" value={endText} onChange={(v) => { setEndText(v); setSettledNote(false); }}
                 appearance={showErr(latest === undefined || (earliest !== undefined && latest <= earliest)) ? 'danger' : 'default'}
                 helperText={earliest !== undefined && latest !== undefined && latest <= earliest ? 'The end must be after the start.' : undefined} />
             </div>
             <div className="row">
               {QUICK.map((q) => (
-                <Button key={q.label} size="sm" variant="secondary" onClick={() => { const r = quickRange(q.sec, nowSec(), tz); setEndText(toInputValue(r.latest, tz)); setStartText(toInputValue(r.earliest, tz)); }}>
+                <Button key={q.label} size="sm" variant="secondary" onClick={() => {
+                  // Quick ranges end SETTLE_SECONDS ago (the newest minutes are still arriving); the note below says so.
+                  const now = nowSec();
+                  const r = quickRange(q.sec, now, tz);
+                  const settled = Math.floor((now - SETTLE_SECONDS) / 60) * 60;
+                  const shift = Math.max(0, r.latest - settled);
+                  setEndText(toInputValue(r.latest - shift, tz));
+                  setStartText(toInputValue(r.earliest - shift, tz));
+                  setSettledNote(shift > 0);
+                }}>
                   {q.label}
                 </Button>
               ))}
             </div>
-            {latest !== undefined && earliest !== undefined && latest > earliest && latest > nowSec() - SETTLE_SECONDS && (
+            {latest !== undefined && earliest !== undefined && latest > earliest && latest > nowSec() - SETTLE_SECONDS ? (
               <Alert appearance="warning" layout="inline" title="The range ends at or near now">
                 {`Events indexed after a chunk runs are missed, and the newest minutes are often still arriving. Ending the range ${SETTLE_SECONDS / 60} minutes ago avoids most of that; Recount late data (Delivery and checks) reports what was missed.`}
                 <div className="row-tight">
-                  <Button size="sm" variant="secondary" onClick={() => setEndText(toInputValue(nowSec() - SETTLE_SECONDS, tz))}>{`End ${SETTLE_SECONDS / 60} minutes ago`}</Button>
+                  <Button size="sm" variant="primary" onClick={() => {
+                    const end = Math.floor((nowSec() - SETTLE_SECONDS) / 60) * 60;
+                    setEndText(toInputValue(end, tz));
+                    setSettledNote(true);
+                  }}>{`End ${SETTLE_SECONDS / 60} minutes ago`}</Button>
                 </div>
               </Alert>
-            )}
+            ) : settledNote && latest !== undefined ? (
+              <Alert appearance="info" layout="inline" title={`Ends ${SETTLE_SECONDS / 60} minutes ago`}>
+                {`The range now ends at ${endText.replace('T', ' ')}, ${SETTLE_SECONDS / 60} minutes before you set it, because the newest events are often still arriving and a chunk that runs before they land misses them. To see anything that arrives later anyway, turn on Recount late data (Delivery and checks).`}
+                <div className="row-tight">
+                  <Button size="sm" variant="tertiary" onClick={() => { setEndText(toInputValue(Math.floor(nowSec() / 60) * 60, tz)); setSettledNote(false); }}>End now instead</Button>
+                </div>
+              </Alert>
+            ) : null}
             <div className="row">
               <Checkbox checked={autoSize} onChange={(e) => { setAutoSize(e.target.checked); if (!e.target.checked) { sizeGen.current++; setSuggesting(false); } }}>
                 Recommended chunks
@@ -1004,9 +1042,9 @@ export default function NewRunPage() {
                 <WithHelp label="Recommended chunk sizes" help="Three recommendations from the same estimate. Safer uses small chunks, so a failed chunk redoes little. Faster uses fewer, larger chunks with less overhead, still inside the results limit. Balanced sits between. Choosing one turns on Recommended chunks.">
                   <Text variant="body-sm-semibold">Recommended chunk sizes</Text>
                 </WithHelp>
-                <RadioGroup name="preset" layout="horizontal" value={autoSize ? preset : ''} onChange={(e) => { setPreset(e.target.value as PresetId); setSizeBy('time'); setAutoSize(true); }}>
+                <RadioGroup name="preset" layout="horizontal" FORCE__className="tile-grid tile-grid-3" value={autoSize ? preset : ''} onChange={(e) => { setPreset(e.target.value as PresetId); setSizeBy('time'); setAutoSize(true); }}>
                   {presets.map((p) => (
-                    <RadioTile key={p.id} value={p.id} description={p.blurb}>
+                    <RadioTile key={p.id} value={p.id} description={p.blurb} FORCE__className="tile-even">
                       {`${p.title}: ${sizeAdjective(p.suggestion)} chunks, ${fmtNum(p.suggestion.chunks)} ${p.suggestion.chunks === 1 ? 'search' : 'searches'}${p.suggestion.totalSeconds !== undefined ? `, about ${fmtEstimate(p.suggestion.totalSeconds)}` : ''}`}
                     </RadioTile>
                   ))}
@@ -1111,7 +1149,7 @@ export default function NewRunPage() {
           <div className="panel stack-md">
             <HelpHeading help="Where each chunk's events go: straight to Stream, a Lake cache you send from once, a Lake or Lakehouse dataset you keep, or nowhere (Search only).">Delivery</HelpHeading>
             {teeNote && <Alert appearance="info" layout="inline">{teeNote}</Alert>}
-            <RadioGroup name="delivery" value={choice} onChange={(e) => setChoice(e.target.value as DeliveryChoice)} layout="vertical">
+            <RadioGroup name="delivery" value={choice} onChange={(e) => setChoice(e.target.value as DeliveryChoice)} layout="vertical" FORCE__className="tile-stack">
               <RadioTile value="direct" icon={<Stream />} description="Each chunk sends its events to a Stream Worker Group as it finishes.">Direct to Stream</RadioTile>
               <RadioTile value="lake" icon={<Database />} description="Collect every chunk in a temporary Lake dataset, check the totals, then deliver once to one or more destinations (Stream, Lake, Lakehouse). Cribl.Cloud only.">Cribl Lake cache</RadioTile>
               <RadioTile value="export-lake" icon={<Upload />} description="Each chunk writes its events to a Cribl Lake dataset that you keep.">Export to a Lake dataset</RadioTile>
@@ -1158,7 +1196,7 @@ export default function NewRunPage() {
                     </div>
                   ) : null}
                   {exportKind === 'lake' && exportCreate && (
-                    <LakeLayoutFields format={lakeFormat} setFormat={setLakeFormat} partitions={lakePartitions} setPartitions={setLakePartitions} pathFields={srcAdvice?.layout?.fields ?? srcAdvice?.partitions ?? []} />
+                    <LakeLayoutFields format={lakeFormat} setFormat={setLakeFormat} />
                   )}
                   {exportKind === 'lake' && exportCreate ? null : (
                     <SelectField
@@ -1293,7 +1331,7 @@ export default function NewRunPage() {
           />
   );
   const alertPanel = (
-          <RunAlertPanel events={alertEvs} setEvents={setAlertEvs} lakeCache={delivery === 'lake'} stageMessages={stageMsgs} setStageMessages={setStageMsgs} notify={alertNotify} setNotify={setAlertNotify} legacySend={!!from?.alert?.send} />
+          <RunAlertPanel events={alertEvs} setEvents={setAlertEvs} lakeCache={delivery === 'lake'} stageMessages={stageMsgs} setStageMessages={setStageMsgs} notify={alertNotify} setNotify={setAlertNotify} legacySend={!!from?.alert?.send} sample={{ runId: runIdPreview, name: name.trim() || 'New run', config: { delivery, export: delivery === 'export' ? { kind: exportKind } as RunConfig['export'] : undefined }, chunks: n }} />
   );
   const verifyControl = (
                 <div className="stack-xs">
@@ -1303,6 +1341,17 @@ export default function NewRunPage() {
                       delivery === 'direct' ? 'sent to Stream' : delivery === 'lake' ? 'saved in the cache' : delivery === 'export' ? (exportTag ? 'wrote to the dataset (exact, from the event tags)' : 'reported writing (turn on event tags for an exact count from the dataset)') : 'returned'
                     }. Adds one count search per chunk (${fmtNum(n)}), run ${concurrency} at a time.${delivery === 'lake' ? ' It runs before delivery, and a mismatch stops automatic delivery.' : ''} Results are on the Validation tab and in the chunk table.`}
                   </Text>
+                  {verifyCounts && (
+                    <Alert appearance="info" layout="inline" title="Validation adds a wait after the chunks">
+                      {`Each count is a search over that chunk's whole window, so it takes about as long as the chunk's own search: ${fmtNum(n)} ${n === 1 ? 'count' : 'counts'}, ${concurrency} at a time, is about ${fmtNum(Math.ceil(n / Math.max(1, concurrency)))} ${Math.ceil(n / Math.max(1, concurrency)) === 1 ? 'round' : 'rounds'} of searches.${
+                        delivery === 'lake' || (delivery === 'export' && exportKind === 'lake')
+                          ? ' Before counting what was written, the run waits for Lake to make the events searchable: it counts every 30 seconds until two totals match, usually under 5 minutes, at most 15.'
+                          : delivery === 'direct'
+                            ? ' Sends to a Cribl Lake Destination through Stream are staged first: Stream closes those files about 5 minutes after the last events, so Lake shows them later than the count.'
+                            : ''
+                      } The run page shows a progress bar and the time left while this runs, so a long wait is not a stall.`}
+                    </Alert>
+                  )}
                   <div className="field-pair">
                     <NumberField
                       label="Recount late data after (minutes)"
@@ -1393,6 +1442,16 @@ export default function NewRunPage() {
   ];
   const stepOfFlow: Record<FlowStepId, number> = { data: 0, plan: 1, run: 2, check: 3, deliver: 3, notify: 4 };
   const goStep = (i: number) => {
+    // Forward only past steps that are filled in properly: stop at the first one that isn't.
+    if (i > wstep) {
+      const stuck = Array.from({ length: i - wstep }, (_, k) => wstep + k).find((k) => stepBlocked(k));
+      if (stuck !== undefined) {
+        setWstep(stuck);
+        setTriedStep(stuck);
+        requestAnimationFrame(() => document.querySelector('.still-needed')?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
+        return;
+      }
+    }
     setWstep(Math.max(0, Math.min(WIZARD.length - 1, i)));
     requestAnimationFrame(() => wizardTop.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
   };
@@ -1401,6 +1460,10 @@ export default function NewRunPage() {
     setWstep(stepOfFlow[f]);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const stepOk = [queryOk, timeOk, true, deliveryOk, !errors.length];
+  /** Step k still has something to fill in (its own problems, or its section isn't complete). */
+  function stepBlocked(k: number): boolean {
+    return setupIssues.some((x) => x.step === k) || (k < WIZARD.length - 1 && !stepOk[k]);
+  }
   const stepSub = [
     queryOk ? (queryDatasets.length > 1 ? `${queryDatasets.length} datasets` : queryDataset ?? 'Query ready') : 'Pick datasets and a query',
     timeOk ? `${fmtNum(n)} chunks of ${config.chunkLabel}` : 'Set a range and size',
@@ -1484,11 +1547,7 @@ export default function NewRunPage() {
               ))}
             </dl>
             {safeguards}
-            {errors.length > 0 && (
-              <Alert appearance={submitted ? 'danger' : 'info'} layout="inline" title={submitted ? 'Fix these before starting' : 'Still needed'}>
-                <ul className="tight-list">{errors.map((e) => <li key={e}>{e}</li>)}</ul>
-              </Alert>
-            )}
+            <StillNeeded issues={setupIssues} steps={WIZARD} current={wstep} onGo={goStep} submitted={submitted} />
           </div>
         </>
       )}
@@ -1511,7 +1570,7 @@ export default function NewRunPage() {
   );
 
   return (
-    <>
+    <PendingEntries.Provider value={reportPending}>
       <PageHeader breadcrumbs={<Breadcrumbs><Breadcrumb href="/">Runs</Breadcrumb><Breadcrumb>New run</Breadcrumb></Breadcrumbs>} actions={
         <div className="row-tight">
           <ToggleButtonGroup aria-label="Layout" size="sm" disallowEmptySelection selectedKeys={new Set([view])}
@@ -1537,7 +1596,7 @@ export default function NewRunPage() {
             </div>
           )}
           {fresh && (
-            <RadioGroup name="goal" aria-label="Start from a goal" layout="horizontal" value={goal?.id ?? ''} onChange={(e) => {
+            <RadioGroup name="goal" aria-label="Start from a goal" layout="horizontal" FORCE__className="tile-grid tile-grid-4" value={goal?.id ?? ''} onChange={(e) => {
               const t = TEMPLATES.find((x) => x.id === e.target.value);
               if (!t) return;
               setGoalId(t.id);
@@ -1546,7 +1605,7 @@ export default function NewRunPage() {
               if (t.query && !query.trim()) setQuery(t.query);
             }}>
               {TEMPLATES.map((t) => (
-                <RadioTile key={t.id} value={t.id} icon={DELIVERY_ICON[t.delivery]} description={`Uses ${DELIVERY_GUIDE[t.delivery].label}`}>{t.title}</RadioTile>
+                <RadioTile key={t.id} value={t.id} FORCE__className="tile-even" icon={DELIVERY_ICON[t.delivery]} description={`Uses ${DELIVERY_GUIDE[t.delivery].label}`}>{t.title}</RadioTile>
               ))}
             </RadioGroup>
           )}
@@ -1651,11 +1710,7 @@ export default function NewRunPage() {
                   {config.alert && (<><dt>Alert</dt><dd>{`${alertWhenText(config.alert, !!config.lake)}, ${config.alert.notify?.length ? `in the app and to ${config.alert.notify.map(describeTarget).join(', ')}` : 'in the app'}`}</dd></>)}
                 </dl>}
                 {!reviewing && safeguards}
-                {!reviewing && errors.length > 0 && (
-                  <Alert appearance={submitted ? 'danger' : 'info'} layout="inline" title={submitted ? 'Fix these before starting' : 'Still needed'}>
-                    <ul className="tight-list">{errors.map((e) => <li key={e}>{e}</li>)}</ul>
-                  </Alert>
-                )}
+                {!reviewing && <StillNeeded issues={setupIssues} steps={WIZARD} current={view === 'wizard' ? wstep : undefined} onGo={view === 'wizard' ? goStep : undefined} submitted={submitted} blocking={view === 'wizard' && triedStep === wstep && stepBlocked(wstep)} />}
                 {view === 'form' && (
                 <div className="row-end">
                   <Button variant="secondary" onClick={() => navigate('/')}>Cancel</Button>
@@ -1734,6 +1789,6 @@ export default function NewRunPage() {
           </Card>
         </div>
       </div>
-    </>
+    </PendingEntries.Provider>
   );
 }

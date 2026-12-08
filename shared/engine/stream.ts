@@ -108,7 +108,7 @@ const AWAIT_POLL_MS = 30_000;
  * Sets up each pending Route: checks the Cribl HTTP Source, the Destinations and the Pipeline,
  * adds what the run needs (the Lake dataset and Cribl Lake Destination, the Output Router for
  * several Destinations, and the Route at the top of the table), then puts the run on hold
- * (awaiting 'commit'): the app never commits or deploys. The hold ends when none of its files are
+ * (awaiting 'commit'): the engine never commits or deploys on its own (a person does, on the run page after review or in Stream). The hold ends when none of its files are
  * uncommitted and the group runs a newer version than when the app wrote its changes
  * (baseVersion). Returns true when every setup is ready. A setup that cannot be done fails the
  * run; cleanup then removes whatever it wrote.
@@ -171,6 +171,7 @@ export async function setupStreamRouting(run: Run, deps: EngineDeps): Promise<bo
           if (!s.written) {
             const status = await deps.api.versionStatus(s.group);
             const theirs = pendingConflicts(status, files);
+            s.othersInFiles = theirs.length ? theirs : undefined;
             if (theirs.length) log(run, now, 'warn', `${shortFiles(theirs)} in Worker Group ${s.group} already ${theirs.length === 1 ? 'has' : 'have'} someone else's uncommitted edits. The run's changes go into the same ${theirs.length === 1 ? 'file' : 'files'}, so check those edits in Stream before you commit.`);
             // Before writing anything: the version the group runs, and what a deploy would also publish.
             s.baseVersion = await deps.api.groupConfigVersion(s.group);
@@ -214,7 +215,7 @@ export async function setupStreamRouting(run: Run, deps: EngineDeps): Promise<bo
             log(run, deps.now(), 'warn', `${what[0].toUpperCase()}${what.slice(1)} was already in Stream and committed (perhaps by hand), so there is nothing to commit. If that commit isn't deployed yet, deploy ${s.group} in Stream; the run is starting now.`);
             continue;
           }
-          // The app never commits or deploys: hold the run until someone does both in Stream.
+          // The engine never commits or deploys: hold the run until a person does (run page or Stream).
           s.awaiting = 'commit';
           s.commitFiles = toCommit;
           delete s.error;
@@ -337,7 +338,7 @@ export async function changeRoutingTable(deps: Pick<EngineDeps, 'api'>, group: s
 /**
  * When the run has ended: removes everything it added in Stream (the Route, its Output Router and
  * the Cribl Lake Destinations it created that nothing else uses), or only disables the Route, as
- * chosen. The app never commits or deploys: the run page then asks the user to commit and deploy
+ * chosen. The engine never commits or deploys: the run page then asks the user to commit and deploy
  * to finish. A failure is recorded on the run without changing its outcome; Clean up now
  * (command cleanupStream) tries again.
  */
@@ -346,13 +347,23 @@ export async function cleanupStreamRouting(run: Run, deps: EngineDeps): Promise<
     if (s.cleanup !== 'pending' && s.cleanup !== 'running') continue;
     const now = deps.now();
     if ((s.retryAt ?? 0) > now) continue;
-    const mode = s.cleanupMode ?? routingOf(run, s)?.cleanup ?? 'remove';
+    let mode = s.cleanupMode ?? routingOf(run, s)?.cleanup ?? 'remove';
     if (s.shared) {
-      s.cleanup = 'skipped';
-      if (s.state === 'ready') log(run, now, 'info', `Kept the reusable Route ${s.routeId} in Worker Group ${s.group} for later runs. Remove it in Stream when no run needs it.`);
-      continue;
-    }
-    if (!s.written) {
+      const want = s.cleanupMode ?? routingOf(run, s)?.reuseCleanup ?? 'keep';
+      const users = want !== 'keep' && deps.routeInUse ? await deps.routeInUse(s.routeId, run.id).catch(() => undefined) : undefined;
+      if (want === 'keep' || !deps.routeInUse || !users || users.length || s.state !== 'ready') {
+        s.cleanup = 'skipped';
+        if (s.state === 'ready') {
+          log(run, now, 'info', want === 'keep'
+            ? `Kept the reusable Route ${s.routeId} in Worker Group ${s.group} for later runs. Remove it in Stream when no run needs it.`
+            : users?.length
+              ? `Kept the reusable Route ${s.routeId} in Worker Group ${s.group}: ${users.slice(0, 3).join(', ')}${users.length > 3 ? ` and ${users.length - 3} more` : ''} still ${users.length === 1 ? 'uses' : 'use'} it. Remove or disable it in Stream once they finish.`
+              : `Kept the reusable Route ${s.routeId} in Worker Group ${s.group}: the app couldn't check whether another run still uses it.`);
+        }
+        continue;
+      }
+      mode = want;
+    } else if (!s.written) {
       s.cleanup = 'skipped';
       continue;
     }
@@ -366,6 +377,9 @@ export async function cleanupStreamRouting(run: Run, deps: EngineDeps): Promise<
     s.cleanup = 'running';
     try {
       try {
+        // Someone else's uncommitted edits in the files cleanup changes: Commit and deploy refuses them.
+        const theirs = pendingConflicts(await deps.api.versionStatus(s.group).catch(() => undefined), configFiles(s.group, { router: mode === 'remove' && (!!s.routerId || !!s.createdOutputs?.length) }));
+        s.othersInFiles = theirs.length ? theirs : undefined;
         const table = await deps.api.routesTable(s.group);
         if (hasRoute(table, s.routeId, false)) {
           await changeRoutingTable(deps, s.group, (t) => withoutRoute(t, s.routeId, mode), (t) => (mode === 'remove' ? !hasRoute(t, s.routeId, false) : hasRoute(t, s.routeId, false) && !hasRoute(t, s.routeId)));

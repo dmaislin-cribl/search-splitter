@@ -1,4 +1,4 @@
-import { Alert, Breadcrumb, Breadcrumbs, Card, EmptyState, IconButton, Link, Modal, PageHeader, Pill, Spinner, TabNav, Table, Text, Toast, defineColumns } from '@capra/core';
+import { Alert, Breadcrumb, Breadcrumbs, Card, EmptyState, IconButton, Link, PageHeader, Pill, Spinner, TabNav, Table, Text, Toast, defineColumns } from '@capra/core';
 import { Reload, Trash } from '@capra/icons';
 import { useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
@@ -13,6 +13,7 @@ import { api, store } from '../lib/clients';
 import { streamGroupUrl } from '../lib/criblLinks';
 import { usePolled } from '../lib/hooks';
 import CacheDatasetsTab from './cleanup/CacheDatasetsTab';
+import { confirmDanger } from '../lib/confirm';
 
 /** Most runs read in full per refresh (newest first), to find what they created. */
 const MAX_RUN_READS = 60;
@@ -154,9 +155,9 @@ export default function CleanupPage() {
   const activeIds = (data?.summaries ?? []).filter((s) => ACTIVE.has(s.status)).map((s) => s.id);
 
   const confirmDelete = (i: StreamItem) =>
-    Modal.danger({
+    confirmDanger({
       title: `Delete ${streamItemLabel(i)}?`,
-      content: `In Worker Group ${i.group}, the app deletes ${streamItemLabel(i)} from Stream's working config. Nothing else changes.${i.status === 'reusable' ? ' Later runs to the same Destinations will add it again.' : ''}${i.kind === 'lake' ? ` The Lake dataset ${i.dataset ?? ''} and its events stay.` : ''} The app doesn't commit or deploy: afterwards, commit and deploy ${i.group} in Stream to make it live.`,
+      content: `In Worker Group ${i.group}, the app deletes ${streamItemLabel(i)} from Stream's working config. Nothing else changes.${i.status === 'reusable' ? ' Later runs to the same Destinations will add it again.' : ''}${i.kind === 'lake' ? ` The Lake dataset ${i.dataset ?? ''} and its events stay.` : ''} Afterwards, commit and deploy ${i.group} in Stream to make it live.`,
       confirmButtonText: 'Delete',
       onConfirm: async () => {
         setBusy(true);
@@ -182,7 +183,7 @@ export default function CleanupPage() {
         breadcrumbs={<Breadcrumbs><Breadcrumb>Cleanup</Breadcrumb></Breadcrumbs>}
         actions={
           <div className="row">
-            <HelpTip placement="bottom" label="Cleanup" text="Everything the app may leave behind: its Stream Routes, Output Routers and Cribl Lake Destinations, the Lake datasets it created, cache datasets and alert searches. The app never commits or deploys Stream, and never deletes a Lake dataset by itself." />
+            <HelpTip placement="bottom" label="Cleanup" text="Everything the app may leave behind: its Stream Routes, Output Routers and Cribl Lake Destinations, the Lake datasets it created, cache datasets and alert searches. Nothing in Stream is committed or deployed from this page (commit and deploy in Stream afterwards), and the app never deletes a Lake dataset by itself." />
             {needsInventory && <IconButton icon={Reload} aria-label="Refresh" variant="tertiary" onClick={() => void refresh()} />}
           </div>
         }

@@ -24,6 +24,7 @@ import { DELIVERY_LABEL } from '../components/newrun/parts';
 import { store } from '../lib/clients';
 import { fmtTime } from '../lib/format';
 import { choiceFor, templateRunState } from '../lib/templates';
+import { confirmDanger } from '../lib/confirm';
 
 type Row = { id: string; name: string; description: string; delivery: string; range: string; updated: string; t: RunTemplate };
 
@@ -72,7 +73,7 @@ export default function TemplatesPage() {
   const use = (t: RunTemplate) => navigate('/runs/new', { state: templateRunState(t, Math.floor(Date.now() / 1000)) });
 
   const remove = (t: RunTemplate) =>
-    Modal.danger({
+    confirmDanger({
       title: `Delete template "${t.name}"?`,
       content: 'Only the template is deleted. Runs and schedules started from it are not touched. This can\'t be undone.',
       confirmButtonText: 'Delete template',

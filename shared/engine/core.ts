@@ -17,6 +17,9 @@ export interface EngineDeps {
    * runs unlocked, which is safe for a single engine.
    */
   lock?: (name: string, ttlMs: number) => Promise<(() => Promise<void>) | undefined>;
+  /** Names of other active runs whose Stream setup uses this Route (a reusable one), so cleanup
+   * never disables or removes it under them. Without it, a reusable Route is only kept. */
+  routeInUse?: (routeId: string, exceptRunId: string) => Promise<string[]>;
   /** Records that an alert was queued for these saved searches, so idle ones can be deleted later. */
   markAlertSearches?: (savedIds: string[], at: number) => Promise<void>;
 }
@@ -116,6 +119,23 @@ export function runtimeGrant(message: string): string | undefined {
  * execute on Cribl, where backend functions act with the app's approved policies alone, so the fix
  * is an admin approving them. (Older builds: a server-side refusal moved the run to the browser.)
  */
+/**
+ * Cribl Search refused the query itself (a KQL syntax error). Every chunk runs the same query, so a
+ * retry can't succeed: the caller fails the run's unstarted chunks instead of retrying each one.
+ */
+export function isQueryError(e: unknown): boolean {
+  if (!(e instanceof ApiError) || e.status !== 400) return false;
+  return /KustoError|mismatched input|no viable alternative|extraneous input|missing .* at|syntax error|parse error/i.test(e.message);
+}
+
+/** Matches the words below, so the run can end as failed. */
+export const QUERY_ERROR = /Cribl Search could not read the query/;
+
+/** The words shown for a query Cribl can't parse. */
+export function queryErrorText(msg: string): string {
+  return `Cribl Search could not read the query: ${msg} Every chunk runs the same query, so the other chunks were not started. Fix the query (Test query on New run shows the error) and start the run again.`;
+}
+
 export function permissionFailure(run: Run, c: Chunk, now: number, hint: string): void {
   failAttempt(run, c, now, hint, false);
 }

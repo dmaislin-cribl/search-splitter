@@ -170,9 +170,12 @@ export interface StreamRouting {
   enableSource?: boolean;
   /** Route mode: use one standing Route per Worker Group and Destination set, shared by every run
    * that sends there. The first run adds it (you commit and deploy); later runs find it and start
-   * without another deploy. It is never removed automatically (`cleanup` does not apply). */
+   * without another deploy. `cleanup` does not apply; see `reuseCleanup`. */
   reuse?: boolean;
-  /** Ignored since 1.3.7: the app never commits or deploys; every routed run waits for the user to
+  /** Reusable Route: what happens to it when this run ends. Missing = keep (for later runs). Disable
+   * or remove skip it while another active run still uses the Route. */
+  reuseCleanup?: 'keep' | 'disable' | 'remove';
+  /** Ignored since 1.3.7: the engine never commits or deploys on its own; every routed run waits for a person to
    * commit and deploy in Stream. Kept so older saved runs, schedules and templates still load. */
   deploy?: 'auto' | 'manual';
   /** Ignored since 1.3.7 (see `deploy`). */
@@ -220,7 +223,7 @@ export interface StreamSetup {
   pipeline?: string;
   /** Reusable Route: it was already in place, so this run committed and deployed nothing. */
   reused?: boolean;
-  /** On hold, waiting for someone to act in Stream (the app never commits or deploys): 'commit'
+  /** On hold, waiting for someone to commit and deploy (in Stream, or Commit and deploy on the run page): 'commit'
    * (commit the files and deploy the group) or 'deploy' (committed; the group isn't running it yet). */
   awaiting?: 'commit' | 'deploy';
   /** The version the group ran when the app wrote its changes; a deploy is seen as a change from it. */
@@ -239,6 +242,9 @@ export interface StreamSetup {
   cleanupLiveAt?: number;
   /** The config files the user needs to commit in Stream, for the hold or the cleanup. */
   commitFiles?: string[];
+  /** Of those files, the ones that already held someone else's uncommitted edits when the app wrote
+   * them: Commit and deploy on the run page refuses them (committing would publish those edits). */
+  othersInFiles?: string[];
   /** Cribl Lake Destinations to create (copied from the routing). Kept after the run. */
   lakeOutputs?: LakeOutputPlan[];
   /** Lake Destinations and datasets this setup created. */

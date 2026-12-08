@@ -5,7 +5,7 @@ import { isStalled, progressDue, recordProgress, tuneFlow } from '../flow.js';
 import { keptResultsCapCount, rowLimitApplies } from '../limits.js';
 import { chunkQuery, newCacheTag, writesAsItRuns } from '../query.js';
 import type { Chunk, Run, RunStatus } from '../types.js';
-import { type EngineDeps, LAUNCH_GRACE_MS, MAX_POLL_ERRORS, type PollErrors, backoffMs, errMessage, failAttempt, log, permissionFailure, permissionHint } from './core.js';
+import { type EngineDeps, LAUNCH_GRACE_MS, MAX_POLL_ERRORS, type PollErrors, backoffMs, errMessage, failAttempt, isQueryError, log, permissionFailure, permissionHint, queryErrorText } from './core.js';
 
 export async function pollChunks(run: Run, deps: EngineDeps): Promise<void> {
   const timeoutMs = run.config.jobTimeoutMinutes * 60_000;
@@ -331,7 +331,17 @@ export async function launchChunks(run: Run, deps: EngineDeps): Promise<void> {
       }
       const msg = errMessage(e);
       const hint = permissionHint(msg);
-      if (hint) {
+      if (isQueryError(e)) {
+        // Same query in every chunk: fail them all once instead of retrying each one.
+        failAttempt(run, c, now, queryErrorText(msg), false);
+        for (const o of leafChunks(run.chunks)) {
+          if (o === c || o.status !== 'pending') continue;
+          o.status = 'failed';
+          o.error = 'Not started: the query has an error (see the first failed chunk).';
+          o.completedAt = now;
+        }
+        return;
+      } else if (hint) {
         permissionFailure(run, c, now, hint);
         if (run.engine !== deps.engine) return; // handed off: launch nothing more here
       } else if (!retrySafe(run) && !(e instanceof ApiError && e.status >= 400 && e.status < 500)) {

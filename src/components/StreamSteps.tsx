@@ -26,7 +26,7 @@ export function streamStepTexts(group: string, files: string[], variant: StreamS
 }
 
 /**
- * The numbered steps the user takes in Stream (the app never commits or deploys): open the group,
+ * The numbered steps the user takes in Stream (or Review, commit and deploy on the run page): open the group,
  * commit the files, deploy, then the app carries on by itself.
  */
 export default function StreamSteps({ group, files, variant, runName, others }: { group: string; files: string[]; variant: StreamStepsVariant; runName?: string; others?: string[] }) {

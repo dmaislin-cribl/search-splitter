@@ -16,11 +16,11 @@ describe('progress dialogs and the Lake staging note', () => {
     expect(r.streamSetup?.[0].state).toBe('pending');
     const step = slowStep(r)!;
     expect(step.key).toBe('r1:stream-setup');
-    expect(step.text).toMatch(/doesn't commit or deploy/);
+    expect(step.text).toMatch(/waits for them to be committed and deployed: press Review, commit and deploy/);
     r.streamSetup![0].awaiting = 'commit';
     r.streamSetup![0].commitFiles = ['groups/default/local/cribl/pipelines/route.yml'];
     const hold = slowStep(r)!;
-    expect(hold).toMatchObject({ title: 'Commit and deploy in Stream to start sending', action: true });
+    expect(hold).toMatchObject({ title: 'Commit and deploy to start sending', action: true });
     expect(hold.text).toMatch(/commit .*route\.yml.* in Worker Group default, then deploy default/);
     r.streamSetup![0].awaiting = 'deploy';
     expect(slowStep(r)!.key).not.toBe(hold.key);

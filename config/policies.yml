@@ -82,15 +82,21 @@ policies:
   #     deleteStreamOutput).
   #   - routes PATCH: adds one Route search_splitter_<run>_<dest> (passthru or the chosen Pipeline) at the top of the table
   #     and later removes or disables only that Route; every other Route is sent back unchanged.
-  # The app never commits or deploys (no version/commit or deploy grants). After setup the run is on
-  # hold until someone commits and deploys the group in Stream; it reads version/status and the
-  # deployed version (configVersion) to see when that happened. Cleanup's changes, too, wait for
-  # someone to commit and deploy; the app reads version/status and configVersion again to mark the
-  # cleanup live. The Cleanup page reads routes and outputs in every group and, only after you
-  # confirm, deletes one left-over search_splitter_* Route (routes PATCH) or output (outputs DELETE)
-  # nothing else sends to. No new grants.
+  # Commit and deploy happen only when a person presses Commit and deploy on the run page, after a
+  # review that shows the exact files and their diff (version/diff). The app then commits only the
+  # files it changed (pipelines/route.yml, plus outputs.yml / inputs.yml when it changed them), with
+  # a message naming the run, and deploys that commit to the group. Other people's uncommitted
+  # changes in other files are left alone; if a file the app changed also holds someone else's
+  # uncommitted edits, the app won't commit it and says to commit in Stream. If the group has other
+  # people's committed but undeployed changes, the review lists them and the deploy waits for a
+  # second confirmation, since it makes them live too. Without a press, the run waits on hold until
+  # someone commits and deploys in Stream, as before; it reads version/status and the deployed
+  # version (configVersion) to see when that happened. Cleanup works the same way.
+  # The Cleanup page reads routes and outputs in every group and, only after you confirm, deletes
+  # one left-over search_splitter_* Route (routes PATCH) or output (outputs DELETE) nothing else sends to.
   # A reusable Route (search_splitter_shared_<hash>, one per group and Destination set) is added the same
-  # way, once, and is never removed or changed by cleanup; later runs only read it.
+  # way, once. By default it is kept for later runs; a run can instead disable or remove it at the
+  # end, unless another active run still uses it.
   - object: '/m/*/system/inputs/*'
     actions: ['GET', 'PATCH']
   - object: '/m/*/system/outputs'
@@ -119,6 +125,20 @@ policies:
     actions: ['GET']
   - object: '/products/stream/groups/*/configVersion'
     actions: ['GET']
+  # The review before Commit and deploy: each file's uncommitted diff (git diff HEAD -- file).
+  - object: '/m/*/version/diff'
+    actions: ['GET']
+  # Commit and deploy (run page, after review and confirmation only). Commits go to the Leader with
+  # the group named in the body ({message, group, effective, files}); the group path is for older Leaders.
+  - object: '/version/commit'
+    actions: ['POST']
+  - object: '/m/*/version/commit'
+    actions: ['POST']
+  - object: '/products/stream/groups/*/deploy'
+    actions: ['POST', 'PATCH']
+  # Older Leaders' deploy path, used only when the one above is missing (404/405).
+  - object: '/master/groups/*/deploy'
+    actions: ['PATCH']
 
   # Lake cache (optional; Cribl.Cloud). One temporary dataset per run, named SearchChunker2_Cache_<runId>.
   # Cleanup > Cache datasets also lists and, when you confirm, deletes the older Search Chunker app's

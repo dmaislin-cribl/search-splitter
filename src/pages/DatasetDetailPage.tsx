@@ -6,7 +6,6 @@ import {
   Card,
   Checkbox,
   EmptyState,
-  Modal,
   NumberField,
   PageHeader,
   Pill,
@@ -35,6 +34,7 @@ import { fmtNum } from '../lib/format';
 import { usePolled } from '../lib/hooks';
 import { kindOf, migrateState } from './ExplorePage';
 import HelpTip, { HelpHeading } from '../components/HelpTip';
+import { confirmDanger } from '../lib/confirm';
 
 const WINDOWS = [
   { id: '3600', label: 'Last hour' },
@@ -159,7 +159,7 @@ export default function DatasetDetailPage() {
         {parts?.coarse && (
           <div className="span-12">
             <Alert appearance="warning" title={parts.summary}>
-              {`A search over ${id} lists and reads a whole ${parts.layout?.timeUnit === 'none' ? 'path' : parts.layout?.timeUnit ?? 'day'} of objects, even for one hour. Re-partition by hour rewrites it into a Cribl Lake dataset partitioned by hour${parts.partitions.length ? ` and ${parts.partitions.join(', ')}` : ''}, with each event filed under its own time${parts.eventTime ? ` (from ${parts.eventTime.field})` : ''}. Later searches then read only the hours they ask for.`}
+              {`A search over ${id} lists and reads a whole ${parts.layout?.timeUnit === 'none' ? 'path' : parts.layout?.timeUnit ?? 'day'} of objects, even for one hour. Re-partition by hour rewrites it into a Cribl Lake dataset partitioned by hour, with each event filed under its own time${parts.eventTime ? ` (from ${parts.eventTime.field})` : ''}. Later searches then read only the hours they ask for.`}
             </Alert>
           </div>
         )}
@@ -350,7 +350,7 @@ function IntelligenceTab({ datasetId }: { datasetId: string }) {
   }
 
   const disable = () =>
-    Modal.danger({
+    confirmDanger({
       title: 'Turn off Dataset Intelligence?',
       content: `The reference file for "${datasetId}" is deleted. Investigations will sample the dataset again instead. You can turn it back on at any time.`,
       confirmButtonText: 'Turn off',

@@ -1,8 +1,8 @@
-import { Alert, Button, Checkbox, Radio, RadioGroup, SelectField, Text, Toast, type Key } from '@capra/core';
+import { Alert, Button, Checkbox, Pill, Radio, RadioGroup, SelectField, Text, Toast, type Key } from '@capra/core';
 import { Copy, Reload } from '@capra/icons';
 import { useEffect, useState } from 'react';
 import { CUSTOM_URL_GROUP, lakeOutputId, MAX_ROUTED_OUTPUTS, targetMarker } from '../../../shared/query';
-import { checkCriblHttp, CRIBL_HTTP_ID, LAKE_OUTPUT_PREFIX, lakeDestinationsOf, lakeStagingText, MARKER_FIELD, OBJECT_FORMAT_LABEL, OBJECT_STORE_TYPES, objectFormatText, PASSTHRU, pickableOutputs, type ObjectFormat, preflightAdvice, readPreflight, routeFilter, type Preflight, type SourceCheck } from '../../../shared/streamRouting';
+import { buildRoute, checkCriblHttp, CRIBL_HTTP_ID, routeInPlace, setupFor, type RoutesTable, LAKE_OUTPUT_PREFIX, lakeDestinationsOf, lakeStagingText, MARKER_FIELD, OBJECT_FORMAT_LABEL, OBJECT_STORE_TYPES, objectFormatText, PASSTHRU, pickableOutputs, type ObjectFormat, preflightAdvice, readPreflight, routeFilter, type Preflight, type SourceCheck } from '../../../shared/streamRouting';
 import type { StreamRouting } from '../../../shared/types';
 import { api } from '../../lib/clients';
 import { HelpHeading } from '../HelpTip';
@@ -27,6 +27,8 @@ interface GroupInfo {
   preflight?: Preflight;
   /** Pipeline ids in the group; undefined if they couldn't be listed. */
   pipelines?: string[];
+  /** The group's Routing table, to tell whether a reusable Route is already in place. */
+  routes?: RoutesTable;
   error?: string;
 }
 
@@ -37,8 +39,8 @@ function loadGroup(group: string, fresh = false): Promise<GroupInfo> {
   if (fresh) cache.delete(group);
   let p = cache.get(group);
   if (!p) {
-    p = Promise.all([api.streamInput(group, CRIBL_HTTP_ID), api.streamOutputs(group), readPreflight(api, group).catch(() => undefined), api.streamPipelines(group).catch(() => undefined)])
-      .then(([input, outputs, preflight, pipelines]) => ({ check: checkCriblHttp(input), outputs: pickableOutputs(outputs), preflight, pipelines }))
+    p = Promise.all([api.streamInput(group, CRIBL_HTTP_ID), api.streamOutputs(group), readPreflight(api, group).catch(() => undefined), api.streamPipelines(group).catch(() => undefined), api.routesTable(group).catch(() => undefined)])
+      .then(([input, outputs, preflight, pipelines, routes]) => ({ check: checkCriblHttp(input), outputs: pickableOutputs(outputs), preflight, pipelines, routes }))
       .catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
     cache.set(group, p);
   }
@@ -109,6 +111,14 @@ export default function StreamTargetPanel({ group, routing, onChange, runId, tar
     description: id === PASSTHRU ? 'Events unchanged (recommended)' : undefined,
   }));
   const pipelineMissing = !!info?.pipelines && !info.pipelines.includes(pipeline);
+  // The Route this target will add, as Stream will hold it, and whether a reusable one is already there.
+  const preview = routing.mode === 'route' && !custom && chosen.length ? setupFor(runId, targetKey, { group: group || 'default', tee: false, routing }) : undefined;
+  const previewRoute = preview ? buildRoute(preview, 'this run') : undefined;
+  const existing = previewRoute && info?.routes ? info.routes.routes.find((x) => x.id === previewRoute.id) : undefined;
+  const routeState = !previewRoute || !info?.routes ? undefined
+    : existing && routeInPlace(info.routes, previewRoute) ? 'in-place'
+      : existing ? (existing.disabled ? 'disabled' : 'differs') : 'new';
+  const reuseCleanup = routing.reuseCleanup ?? 'keep';
   const forbidden = info?.error && /HTTP 403|forbidden|not authori/i.test(info.error);
 
   const status = custom ? (
@@ -140,7 +150,7 @@ export default function StreamTargetPanel({ group, routing, onChange, runId, tar
       {status}
       {info?.check?.state === 'disabled' && routing.mode === 'route' && (
         <Checkbox checked={!!routing.enableSource} onChange={(e) => set({ enableSource: e.target.checked })}>
-          {`Turn ${CRIBL_HTTP_ID} on when the run starts (the app commits and deploys that change too)`}
+          {`Turn ${CRIBL_HTTP_ID} on when the run starts (part of the same commit and deploy)`}
         </Checkbox>
       )}
       <RadioGroup
@@ -212,7 +222,7 @@ export default function StreamTargetPanel({ group, routing, onChange, runId, tar
           </RadioGroup>
           <Text variant="body-sm-normal" color="subtle">
             {reuse
-              ? `The first run that needs it adds the Route (one commit and deploy). Later runs to the same Destinations in ${group || 'default'} find it in place and start without changing Stream or deploying. It is never removed automatically, because other runs and schedules use it; remove it in Stream when you no longer need it.`
+              ? `The first run that needs it adds the Route (one commit and deploy). Later runs to the same Destinations in ${group || 'default'} find it in place and start without changing Stream or deploying.`
               : 'The run adds its own Route at the start and cleans it up at the end: two commits and deploys per run. Best for one-off runs.'}
           </Text>
           <Text variant="body-sm-normal" color="subtle">
@@ -223,11 +233,68 @@ export default function StreamTargetPanel({ group, routing, onChange, runId, tar
                 : `One ${via} Route at the top of ${group || 'default'}'s Routing table sends ${reuse ? 'the' : "this run's"} events to one Output Router, which copies every event to all ${chosen.length}: ${chosen.join(', ')}.`}
             {` The events carry ${MARKER_FIELD}="${marker}"${reuse ? ' (the same for every run to these Destinations)' : ''} so the Route can find them.`}
           </Text>
+          {previewRoute && (
+            <div className="panel stack-sm">
+              <div className="row-between">
+                <Text variant="body-sm-semibold">{reuse ? 'The reusable Route' : 'The Route this run adds'}</Text>
+                {routeState && (
+                  <Pill variant="muted" inline appearance={routeState === 'in-place' ? 'success' : routeState === 'new' ? 'info' : 'warning'}>
+                    {routeState === 'in-place' ? 'Already in Stream' : routeState === 'new' ? (reuse ? 'Not in Stream yet' : 'Added at Start') : routeState === 'disabled' ? 'In Stream, disabled' : 'In Stream, different'}
+                  </Pill>
+                )}
+              </div>
+              <div className="routing-list">
+                <Text variant="body-sm-normal" color="subtle">Position</Text>
+                <Text variant="body-sm-normal">{`Top of ${group || 'default'}'s Routing table, so it sees the events first`}</Text>
+                <Text variant="body-sm-normal" color="subtle">Route ID</Text>
+                <Text variant="body-sm-normal"><code>{String(previewRoute.id)}</code></Text>
+                <Text variant="body-sm-normal" color="subtle">Name</Text>
+                <Text variant="body-sm-normal">{String(previewRoute.name)}</Text>
+                <Text variant="body-sm-normal" color="subtle">Filter</Text>
+                <code className="mono">{String(previewRoute.filter)}</code>
+                <Text variant="body-sm-normal" color="subtle">Pipeline</Text>
+                <Text variant="body-sm-normal">{String(previewRoute.pipeline)}</Text>
+                <Text variant="body-sm-normal" color="subtle">Output</Text>
+                <Text variant="body-sm-normal">{preview!.routerId ? `Output Router ${preview!.routerId}, which copies every event to ${preview!.outputs.join(', ')}` : preview!.outputs[0]}</Text>
+                <Text variant="body-sm-normal" color="subtle">Final</Text>
+                <Text variant="body-sm-normal">Yes: matching events stop here, so no other Route sends them anywhere else</Text>
+              </div>
+              <Text variant="body-xs-normal" color="subtle">
+                {routeState === 'in-place'
+                  ? `${group || 'default'} already has this Route, enabled and the same. ${reuse ? 'Runs start without changing Stream or a deploy, unless its file has uncommitted changes.' : ''}`
+                  : routeState === 'new'
+                    ? `${reuse ? 'The first run adds it at Start' : 'Start adds it'}; it is live after one commit and deploy (Review, commit and deploy on the run page, or in Stream).`
+                    : routeState === 'disabled'
+                      ? 'A Route with this ID is in Stream but disabled. Start replaces it with this one, enabled; that needs a commit and deploy.'
+                      : routeState === 'differs'
+                        ? 'A Route with this ID is in Stream with other settings (filter, Pipeline or output). Start replaces it with this one; that needs a commit and deploy.'
+                        : info?.routes === undefined && info ? 'The Routing table could not be read, so the app checks for the Route at Start.' : ''}
+              </Text>
+            </div>
+          )}
+          {reuse && (<>
+            <RadioGroup
+              name={`reuse-cleanup-${targetKey}`}
+              aria-label="When the run ends (reusable Route)"
+              layout="horizontal"
+              value={reuseCleanup}
+              onChange={(e) => set({ reuseCleanup: e.target.value as NonNullable<StreamRouting['reuseCleanup']> })}
+            >
+              <Radio value="keep">Keep it for later runs (recommended)</Radio>
+              <Radio value="disable">Disable the Route</Radio>
+              <Radio value="remove">Remove everything the run added</Radio>
+            </RadioGroup>
+            <Text variant="body-sm-normal" color="subtle">
+              {reuseCleanup === 'keep'
+                ? 'The Route stays, so the next run to these Destinations starts without a commit or deploy. Remove it later on the run page, the Cleanup page or in Stream.'
+                : `When the run ends, the app ${reuseCleanup === 'remove' ? `removes the Route${chosen.length > 1 ? ' and its Output Router' : ''}${(routing.lakeOutputs ?? []).length ? ' and the Lake Destinations this run created (Lake datasets and their events stay)' : ''}` : 'disables the Route'}, unless another active run still uses it (then it stays). The next run adds it back with one more commit and deploy. The cleanup is live once committed and deployed.`}
+            </Text>
+          </>)}
           {(() => {
             const advice = info?.preflight ? preflightAdvice(info.preflight, { group: group || 'default', routerId: chosen.length > 1 ? 'router' : undefined, lakeOutputs: routing.lakeOutputs }, routing) : undefined;
             return (
-              <Alert appearance={advice?.level === 'warning' ? 'warning' : 'info'} layout="inline" title="You commit and deploy in Stream">
-                {advice?.text ?? `The app adds what the run needs in ${group || 'default'} but never commits or deploys. The run waits on hold until you commit and deploy ${group || 'default'} in Stream, then starts sending by itself.`}
+              <Alert appearance={advice?.level === 'warning' ? 'warning' : 'info'} layout="inline" title="Commit and deploy, after you review">
+                {advice?.text ?? `The app adds what the run needs in ${group || 'default'}, then the run waits on hold until it is committed and deployed. On the run page, Review, commit and deploy shows the exact files and diff and commits only the app's files, after you confirm; or commit and deploy ${group || 'default'} in Stream. The run then starts sending by itself.`}
               </Alert>
             );
           })()}
@@ -248,7 +315,7 @@ export default function StreamTargetPanel({ group, routing, onChange, runId, tar
               ? 'Everything stays in Stream after the run. Remove it in Stream, or with Clean up now on the run page.'
               : `${routing.cleanup === 'remove'
                 ? `When the run finishes, fails or is stopped, the app removes the Route${chosen.length > 1 ? ', the Output Router' : ''}${(routing.lakeOutputs ?? []).length ? ' and the Lake Destinations it created (unless something else sends to them; Lake datasets and their events stay)' : ''}.`
-                : 'When the run finishes, fails or is stopped, the app disables the Route.'} Like setup, cleanup doesn't commit or deploy: commit and deploy ${group || 'default'} again to finish. Retry puts the Route back.`}
+                : 'When the run finishes, fails or is stopped, the app disables the Route.'} Like setup, the cleanup is live once committed and deployed (Review, commit and deploy on the run page, or in Stream). Retry puts the Route back.`}
           </Text>
           </>)}
         </div>

@@ -159,13 +159,16 @@ export default function DocsPage() {
           review), one section at a time, with <em>Previous</em> and <em>Next</em> at the bottom. Above the steps, a preview of the run
           draws your datasets, chunk dates, parallel searches at a time and destinations, and plays the run as an animation, labelled
           <em> Preview</em> because nothing runs until you start it. Click any box in the preview to jump to its step. The last step
-          lists every choice with a <em>Change</em> link, then <em>Start run</em> or <em>Schedule…</em>. Choose
+          lists every choice with a <em>Change</em> link, then <em>Start run</em> or <em>Schedule…</em>. <em>Still needed</em>, in the
+          Summary, groups what blocks Start by the step it is fixed on, each with the step&apos;s number and a <em>Go to step</em> link:
+          the current step&apos;s first, then later steps, so a reminder about a later step (such as choosing a Stream Destination) says
+          where it belongs. Choose
           <strong> All on one page</strong> at the top right to see every setting at once, as before; both layouts edit the same run.
           The sections:
         </p>
         <ul>
           <li><strong>Search.</strong> Name the run and write the KQL query. The dataset picker sets <code>dataset=&quot;…&quot;</code>; pick several to read them together (see Several datasets in one run). <em>Fields</em> chooses which fields reach the destination, renaming or combining them across datasets, or adds a count by a field. <em>Test query</em> runs the query over a short window at the start of the range (the first chunk's window), with <code>| limit 20</code>; nothing is sent. Problems with the query (for example an <code>export</code> or <code>send</code> already in it) show under the query, followed by <em>Query tips</em>. <em>Ask Billy</em> opens a conversation with the Cribl AI Copilot.</li>
-          <li><strong>Time range.</strong> Start and end in Local or UTC time, or a quick range: Last 5 minutes, 15 minutes, hour, 4 hours, 24 hours, 7 days or 30 days. New runs start with the last 24 whole hours. Quick ranges under a day end at the current minute; a day or longer ends on the hour; edit either end to any minute. <em>Recommended chunks</em> (on by default) sizes the chunks for you and shows a table of other sizes with what to expect from each. <em>Smaller chunks</em> and <em>Larger chunks</em> step the size, and <em>Use</em> picks a size from the table. Run order (oldest or newest first) and parallel searches at a time can be set by hand.</li>
+          <li><strong>Time range.</strong> Start and end in Local or UTC time, or a quick range: Last 5 minutes, 15 minutes, hour, 4 hours, 24 hours, 7 days or 30 days. New runs start with one whole hour that ended at least an hour ago (at 14:20, 12:00 to 13:00), so late events have arrived. Quick ranges end 5 minutes ago, because the newest events may still be arriving; a note says so and offers <em>End now instead</em>. An end within 5 minutes of now shows a warning with <em>End 5 minutes ago</em>. Edit either end to any minute. <em>Recommended chunks</em> (on by default) sizes the chunks for you and shows a table of other sizes with what to expect from each. <em>Smaller chunks</em> and <em>Larger chunks</em> step the size, and <em>Use</em> picks a size from the table. Run order (oldest or newest first) and parallel searches at a time can be set by hand.</li>
           <li><strong>Delivery.</strong> Direct to Stream, Cribl Lake cache, Export to a Lake dataset, Export to a Search (Lakehouse) dataset, or Search only. Each has its own options, described under Delivery below.</li>
           <li><strong>Limits, retries and extra fields.</strong> The row limit to watch for, automatic retries, how long before a chunk is canceled, auto-split, and extra fields added to every event.</li>
           <li><strong>Chunk plan and Summary.</strong> Every window, and a summary of what will happen. Start (or Ctrl+Enter, Cmd+Enter on a Mac) once nothing needs fixing, or choose <em>Schedule…</em> to start it later or on repeat.</li>
@@ -597,8 +600,8 @@ export default function DocsPage() {
           can show as a minimum (≥). New Lake
           datasets are created as dataset type v2 unless you choose v1; v2 needs an Enterprise license with Search v2 turned on.
           Wherever the app creates a Lake dataset (Export to Lake, a Lake destination of a Lake cache run, a Lake dataset written
-          through Stream), choose its format, Parquet (faster searches on structured events) or JSON (Cribl&apos;s default), and up to
-          three Lake Partitions. An existing dataset keeps its own format. For S3, Azure Blob or Google Cloud Storage reached through a
+          through Stream), its format is Parquet (faster searches on structured events) unless you choose JSON. Lake Partitions aren&apos;t
+          offered: they are cardinality settings that belong with the Stream Workers that write the data. An existing dataset keeps its own format. For S3, Azure Blob or Google Cloud Storage reached through a
           Stream Destination (federated), the format (JSON, Raw or Parquet) belongs to that Destination and the app never changes it:
           Route to Destinations shows what each picked one writes, and <em>Format that lands in object storage</em> says which to change
           in Stream (Data &gt; Destinations &gt; General Settings &gt; Data format) when it differs from the one you choose.
@@ -622,11 +625,14 @@ export default function DocsPage() {
             unchanged.
           </li>
           <li>
-            <strong>You commit and deploy; the run waits on hold.</strong> The app never commits or deploys in Stream. Once it has added
+            <strong>Commit and deploy, after you review; the run waits on hold.</strong> The run never commits or deploys by itself. Once it has added
             the Route (and any Output Router, Lake Destination or Source change), the run is <em>on hold</em>: a dialog and the run
             page&apos;s <em>Stream routing</em> card say exactly which files to commit (only the ones that changed: <code>pipelines/route.yml</code>,
             and <code>outputs.yml</code> or <code>inputs.yml</code> when needed) and which Worker Group to deploy. The run checks every 30 seconds
-            and starts sending by itself once the group runs the new version; Stop ends the wait. If the files already had someone
+            and starts sending by itself once the group runs the new version; Stop ends the wait. <em>Review, commit and deploy</em> on the run
+            page shows each file&apos;s diff, what the app added, the other uncommitted files it leaves alone and any undeployed changes a
+            deploy would also make live (tick to confirm), then commits only the app&apos;s files with a message naming the run and deploys
+            that commit. It refuses when a file also holds someone else&apos;s uncommitted edits. Or commit and deploy in Stream. If the files already had someone
             else&apos;s uncommitted edits, or the group has committed changes nobody deployed yet, the run log and New run warn you,
             because your commit or deploy includes them too.
           </li>
@@ -694,10 +700,12 @@ export default function DocsPage() {
             schedules saved before 1.3.10 keep the Route they had). Its id and marker come from the Worker Group, the set of Destinations and the Pipeline
             (<code>search_splitter_shared_&lt;hash&gt;</code>), so every such run shares it. The first run adds it and waits for your commit and
             deploy; later runs find it in place and start at once, with nothing to commit. If someone changed or disabled it, the next run puts it
-            back. The app never removes a reusable Route, because other runs and schedules use it: remove it on the Cleanup page (or in Stream) when no run needs it.
+            back. New run previews the Route (position, id, name, filter, Pipeline, output, Final) and says whether it is already in Stream. <em>When the run ends</em>
+            you choose to keep it (recommended, other runs and schedules use it), disable it or remove it; the app does so only when no other active
+            run uses it, and otherwise keeps it and logs why. A finished run&apos;s page also offers Remove or Disable, and the Cleanup page lists it.
           </li>
           <li>
-            <strong>The app never commits or deploys.</strong> Its policies don&apos;t even grant it. If you already committed the
+            <strong>Nothing is committed without you.</strong> The engine never commits or deploys; only your press after the review does. If you already committed the
             Route by hand, the run finds nothing to commit and starts at once (deploy the group if you haven&apos;t).
           </li>
           <li>
@@ -731,11 +739,12 @@ export default function DocsPage() {
         <p>
           A source partitioned only by day (Amazon Security Lake writes <code>…/eventDay=20230428/…</code>) makes every search list
           and read a whole day of objects, even for one hour. Choose <em>Re-partition by hour</em> on the dataset. New run exports it to
-          a new Lake dataset; Cribl Lake partitions every dataset by <code>_time</code> down to the hour. <em>Event time</em> sets each
-          event&apos;s <code>_time</code> from its own field first (for Security Lake, <code>time</code> in milliseconds), so a day&apos;s events
-          don&apos;t all land in one hour. <em>Check event time</em> shows how many hours a sample spans before and after. The new dataset is
-          Parquet, with up to three Lake Partitions taken from the source&apos;s path (such as source and region). Chunks are whole days,
-          because shorter ones each list the whole day again. If Cribl refuses the format or partitions, the dataset is created with
+          a new Lake dataset; Cribl Lake partitions every dataset by <code>_time</code> down to the hour. <em>Partition time</em> is <code>_time</code> by
+          default; choose <em>A time field from the event</em> to set each event&apos;s <code>_time</code> from its own field first (for Security
+          Lake, <code>time</code> in milliseconds), so a day&apos;s events don&apos;t all land in one hour. <em>Load an example event</em> runs the query
+          with <code>| limit 1</code> and lists its fields; <em>How the folders change</em> shows its folder as <code>%Y/%m/%d</code> and as
+          <code>%Y/%m/%d/%H</code>. <em>Check event time</em> shows how many hours a sample spans. The new dataset is Parquet. Chunks are whole days,
+          because shorter ones each list the whole day again. If Cribl refuses the format, the dataset is created with
           Cribl&apos;s defaults and the run log says so.
         </p>
 
@@ -970,7 +979,7 @@ export default function DocsPage() {
           Dataset Intelligence each need their own grants. Routing to Stream Destinations reads each group&apos;s Sources, Destinations, the list of Pipelines,
           Routes, Git status and the files changed since its deployed version. It writes only the app&apos;s own objects (<code>search_splitter_*</code>): the
           run&apos;s Route, its Output Router and Cribl Lake Destinations, plus a new Lake dataset when you name one and the Cribl HTTP Source when you
-          asked to turn it on. It never commits or deploys: you do both in Stream, and its policies don&apos;t grant either. Cribl policies can&apos;t limit a grant to an id prefix, so the Destinations grant covers the whole
+          asked to turn it on. It commits and deploys only when you press <em>Commit and deploy</em> after reviewing the diff, with grants for <code>version/diff</code>, <code>version/commit</code> and the group deploy; the engine never calls them. Cribl policies can&apos;t limit a grant to an id prefix, so the Destinations grant covers the whole
           group; the app&apos;s code refuses to change any Destination it didn&apos;t create. Alerts to notification targets need the grants to list and create notification
           targets and to create saved searches and their notifications. If one is missing, the chunk or step fails and its error
           names the grant.

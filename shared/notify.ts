@@ -158,6 +158,33 @@ export function alertText(run: AlertSubject, override: { status?: string; messag
   return { message: `${ALERT_SUBJECT}: ${line}`, subject: `${ALERT_SUBJECT}: "${name}" ${word}`, body };
 }
 
+export interface AlertPreview {
+  event: AlertEvent;
+  text: AlertText;
+}
+
+/**
+ * What each ticked alert says, from the same alertText the engine sends, for New run's preview: a
+ * sample run with this name, delivery and chunk count (failure shows two failed chunks).
+ */
+export function alertPreviews(sample: { runId: string; name: string; config: Partial<Pick<RunConfig, 'delivery' | 'export'>>; chunks: number }, events: AlertEvent[], lakeCache: boolean): AlertPreview[] {
+  const total = Math.max(1, sample.chunks);
+  const run = (status: string, failed: number): AlertSubject => ({
+    id: sample.runId,
+    status: status as AlertSubject['status'],
+    config: { name: sample.name || 'Run', delivery: sample.config.delivery ?? 'search', export: sample.config.export } as AlertSubject['config'],
+    chunks: Array.from({ length: total }, (_, i) => ({ status: i < failed ? 'failed' : 'completed' })) as AlertSubject['chunks'],
+  });
+  return ALERT_EVENT_ORDER.filter((e) => events.includes(e) && (e !== 'cache_ready' || lakeCache)).map((e) => ({
+    event: e,
+    text: e === 'failure'
+      ? alertText(run('failed', Math.min(2, total)))
+      : e === 'cache_ready'
+        ? alertText(run('cache_ready', 0), { status: 'cache_ready', message: `"${sample.name || 'Run'}": cache ready, 1,234,567 events. Delivering now.` })
+        : alertText(run('completed', 0)),
+  }));
+}
+
 /**
  * Cribl copies every notification to System Messages (the bell). So when other targets are chosen,
  * a System Messages target would only show the alert twice there; it is left out.

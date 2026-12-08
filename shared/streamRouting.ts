@@ -166,27 +166,30 @@ export function routedTargets(config: Pick<RunConfig, 'delivery' | 'send' | 'lak
 export function plannedSetups(runId: string, config: Pick<RunConfig, 'delivery' | 'send' | 'lake'>): StreamSetup[] {
   return routedTargets(config)
     .filter((t) => t.send.routing?.mode === 'route' && t.send.group !== CUSTOM_URL_GROUP)
-    .map(({ key, send }) => {
-      const r = send.routing!;
-      const group = send.group || 'default';
-      const shared = !!r.reuse;
-      const marker = targetMarker(send, runId, key);
-      const id = shared ? `${ROUTE_PREFIX}${marker}` : `${ROUTE_PREFIX}${safe(runId)}_${safe(key)}`;
-      const outputs = shared ? [...r.outputs].sort() : [...r.outputs];
-      return {
-        key,
-        group,
-        marker,
-        routeId: id,
-        routerId: outputs.length > 1 ? id : undefined,
-        outputs,
-        ...(shared ? { shared: true } : {}),
-        ...(r.pipeline && r.pipeline !== PASSTHRU ? { pipeline: r.pipeline } : {}),
-        ...(r.lakeOutputs?.length ? { lakeOutputs: r.lakeOutputs.map((l) => ({ ...l })) } : {}),
-        state: 'pending',
-        cleanup: 'pending',
-      };
-    });
+    .map(({ key, send }) => setupFor(runId, key, send));
+}
+
+/** The setup record for one routed target (also New run's preview of the Route it will add). */
+export function setupFor(runId: string, key: string, send: SendTarget): StreamSetup {
+  const r = send.routing!;
+  const group = send.group || 'default';
+  const shared = !!r.reuse;
+  const marker = targetMarker(send, runId, key);
+  const id = shared ? `${ROUTE_PREFIX}${marker}` : `${ROUTE_PREFIX}${safe(runId)}_${safe(key)}`;
+  const outputs = shared ? [...r.outputs].sort() : [...r.outputs];
+  return {
+    key,
+    group,
+    marker,
+    routeId: id,
+    routerId: outputs.length > 1 ? id : undefined,
+    outputs,
+    ...(shared ? { shared: true } : {}),
+    ...(r.pipeline && r.pipeline !== PASSTHRU ? { pipeline: r.pipeline } : {}),
+    ...(r.lakeOutputs?.length ? { lakeOutputs: r.lakeOutputs.map((l) => ({ ...l })) } : {}),
+    state: 'pending',
+    cleanup: 'pending',
+  };
 }
 
 /** The Pipeline a setup's Route uses (passthru unless the run chose another). */
@@ -373,7 +376,7 @@ export interface StreamChangePlan {
   lakeDestinations: Array<{ id: string; dataset: string }>;
   /** The Cribl HTTP Source is turned on if it is off. */
   enableSource: boolean;
-  /** The files the user commits in Stream (the app never commits or deploys). */
+  /** The files to commit (Review, commit and deploy on the run page, or in Stream). */
   commitFiles: string[];
   /** What happens to the Route when the run ends. */
   afterRun: 'removed' | 'disabled' | 'kept' | 'reused';
@@ -407,7 +410,7 @@ export function describeStreamChanges(p: StreamChangePlan): string[] {
     ...p.createDatasets.map((d) => `Creates Lake dataset ${d.id} (${d.retentionDays} days retention) if it doesn't exist.`),
     ...p.lakeDestinations.map((d) => `Adds Cribl Lake Destination ${d.id}, writing to Lake dataset ${d.dataset}, if it isn't there yet.`),
     ...(p.enableSource ? [`Turns on the Cribl HTTP Source ${CRIBL_HTTP_ID} if it is off.`] : []),
-    `Then the run is on hold: the app doesn't commit or deploy. In Stream, commit ${files} and deploy ${p.group}; the run starts sending by itself once ${p.group} runs that version.`,
+    `Then the run is on hold until ${files} in ${p.group} ${files.includes(',') ? 'are' : 'is'} committed and deployed: Review, commit and deploy on the run page (you see the diff first), or in Stream. The run starts sending by itself once ${p.group} runs that version.`,
     p.afterRun === 'reused'
       ? 'The Route stays after the run for later runs to the same Destinations.'
       : p.afterRun === 'removed'

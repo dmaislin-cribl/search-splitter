@@ -1,3 +1,4 @@
+import { latestActivity } from '../lib/activity';
 import { Button, Card, Pill, Progress, Text } from '@capra/core';
 import { useMemo, type ReactNode } from 'react';
 import { flowLabels, FLOW_STEPS, modelFromRun, STEP_TITLE, type FlowStepId, type FlowStepState } from '../../shared/flowModel';
@@ -72,16 +73,16 @@ function validationLines(run: Run): { lines: string[]; worse?: FlowStepState } {
   };
 }
 
-/** The last few log lines. */
 function activityTile(run: Run): Tile {
-  const last = run.log.slice(-3).reverse();
+  const last = latestActivity(run.log);
   const worst = last.some((l) => l.level === 'error') ? 'error' : last.some((l) => l.level === 'warn') ? 'warning' : 'done';
+  const clipped = (m: string) => (m.length > 110 ? `${m.slice(0, 107)}…` : m);
   return {
     id: 'activity',
     title: 'Latest activity',
     state: last.length ? worst : 'idle',
     word: last.length ? (worst === 'done' ? 'OK' : STATE_WORD[worst]) : '',
-    lines: last.length ? last.map((l) => `${fmtAgo(l.at)}: ${l.message.length > 110 ? `${l.message.slice(0, 107)}…` : l.message}`) : ['Nothing logged yet'],
+    lines: last.length ? last.map((l) => `${fmtAgo(l.at)}${l.times > 1 ? ` (${l.times.toLocaleString('en-US')} times)` : ''}: ${clipped(l.message)}`) : ['Nothing logged yet'],
     open: 'activity',
   };
 }
@@ -162,7 +163,7 @@ export default function RunOverview({ run, next, onOpen }: { run: Run; next: Nex
                     {t.progress !== undefined && (
                       <Progress size="sm" aria-label={`${t.title} progress`} value={Math.round(t.progress * 100)} appearance={t.state === 'error' ? 'error' : t.state === 'done' && t.progress >= 1 ? 'success' : 'default'} />
                     )}
-                    {t.lines.map((l) => <Text key={l} variant="body-xs-normal" color="subtle">{l}</Text>)}
+                    {t.lines.filter(Boolean).slice(0, 4).map((l) => <span key={l} className="tile-line" title={l}><Text variant="body-xs-normal" color="subtle">{l}</Text></span>)}
                   </div>
                 </button>
               </li>

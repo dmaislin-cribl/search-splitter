@@ -5,7 +5,7 @@
 // Pure, so the rules are tested.
 
 import type { SearchDataset } from './api.js';
-import { eventTimeStage, trimTrailingPipe } from './query.js';
+import { eventTimeStage, fieldRef, trimTrailingPipe } from './query.js';
 import type { EventTime } from './types.js';
 
 export type TimeUnit = 'none' | 'year' | 'month' | 'day' | 'hour' | 'minute';
@@ -68,6 +68,8 @@ export interface PartitionAdvice {
   summary: string;
   /** Amazon Security Lake layout. */
   securityLake: boolean;
+  /** A Cribl Lake dataset: _time is already each event's own time. */
+  criblLake?: boolean;
   /** Event time field and unit to suggest for the rewrite. */
   eventTime?: EventTime;
   /** Lake Partitions to suggest for the new dataset (at most 3, broad first). */
@@ -88,7 +90,7 @@ export function partitionAdvice(ds: Pick<SearchDataset, 'type' | 'provider' | 'l
   const kind = `${ds.type ?? ''} ${ds.provider ?? ''}`;
   if (ds.lakehouse) return { coarse: false, summary: 'Lakehouse dataset: indexed by time.', securityLake: false, partitions: [] };
   if (/cribl_lake/i.test(kind) && !ds.path) {
-    return { coarse: false, summary: 'Cribl Lake dataset: partitioned by hour.', securityLake: false, partitions: [] };
+    return { coarse: false, summary: 'Cribl Lake dataset: partitioned by hour.', securityLake: false, criblLake: true, partitions: [] };
   }
   const layout = parsePartitionPath(ds.path);
   const securityLake = /^aws-security-data-lake-/i.test(ds.bucket ?? '') || /eventDay=/i.test(ds.path ?? '') || /security.?lake/i.test(kind);
@@ -132,7 +134,7 @@ export const EVENT_TIME_CHECK_EVENTS = 10_000;
  */
 export function eventTimeCheckQuery(query: string, et: EventTime): string {
   const q = trimTrailingPipe(query);
-  const f = `todouble(${et.field})`;
+  const f = `todouble(${fieldRef(et.field)})`;
   return `${q} | limit ${EVENT_TIME_CHECK_EVENTS} | extend sc_orig=_time | ${eventTimeStage(et)} | summarize events=count(), with_field=countif(isnotnull(${f})), hours=dcount(bin(_time, 1h)), orig_hours=dcount(bin(sc_orig, 1h)), first=min(_time), last=max(_time)`;
 }
 
@@ -173,4 +175,57 @@ export function partitionLabel(a: PartitionAdvice): string {
   if (/Lakehouse/.test(a.summary)) return 'Indexed';
   if (/Cribl Lake/.test(a.summary)) return 'By hour';
   return '';
+}
+
+
+// ---- Picking the partition time field from an example event -------------------------------------
+
+/** Reads one event from the start of the range, to list its fields. */
+export function exampleEventQuery(query: string): string {
+  return `${trimTrailingPipe(query)} | limit 1`;
+}
+
+export interface ExampleField {
+  name: string;
+  /** The value as shown (clipped). */
+  value: string;
+  /** Seconds since 1970 when the value is an epoch number in a plausible range, else undefined. */
+  epochSeconds?: number;
+  /** The unit that value was read in. */
+  unit?: 's' | 'ms' | 'us' | 'ns';
+}
+
+/** An epoch number in seconds, ms, µs or ns that falls between 1990 and 2100. */
+export function readEpoch(v: unknown): { seconds: number; unit: 's' | 'ms' | 'us' | 'ns' } | undefined {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && /^\d{9,19}(\.\d+)?$/.test(v.trim()) ? Number(v) : NaN;
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  const [div, unit] = n > 1e17 ? [1e9, 'ns' as const] : n > 1e14 ? [1e6, 'us' as const] : n > 1e11 ? [1e3, 'ms' as const] : [1, 's' as const];
+  const seconds = n / div;
+  return seconds >= 631_152_000 && seconds <= 4_102_444_800 ? { seconds, unit } : undefined;
+}
+
+/** The example event's top-level fields, epoch-number ones first. Cribl's own fields (cribl_*, _raw...) are left out. */
+export function exampleFields(row: Record<string, unknown> | undefined): ExampleField[] {
+  if (!row) return [];
+  const out: ExampleField[] = [];
+  for (const [name, v] of Object.entries(row)) {
+    if (name === '_time' || name === '_raw' || name.startsWith('cribl') || name.startsWith('sc_') || !/^[A-Za-z_]\w*$/.test(name)) continue;
+    const text = typeof v === 'string' ? v : JSON.stringify(v);
+    const e = readEpoch(v);
+    out.push({ name, value: text.length > 60 ? `${text.slice(0, 57)}…` : text, epochSeconds: e?.seconds, unit: e?.unit });
+  }
+  return out.sort((a, b) => Number(b.epochSeconds !== undefined) - Number(a.epochSeconds !== undefined) || a.name.localeCompare(b.name));
+}
+
+const pad = (n: number) => String(n).padStart(2, '0');
+
+/** The Lake folder an event at this time is written to: 2023/04/28/14 (UTC, %Y/%m/%d/%H). */
+export function hourPath(seconds: number): string {
+  const d = new Date(seconds * 1000);
+  return `${d.getUTCFullYear()}/${pad(d.getUTCMonth() + 1)}/${pad(d.getUTCDate())}/${pad(d.getUTCHours())}`;
+}
+
+/** The day folder of the same time: 2023/04/28 (%Y/%m/%d). */
+export function dayPath(seconds: number): string {
+  return hourPath(seconds).split('/').slice(0, 3).join('/');
 }

@@ -498,3 +498,19 @@ describe('engine: pause and resume', () => {
     expect(done.log.some((l) => /^Resumed by .*4 chunks to go/.test(l.message))).toBe(true);
   });
 });
+
+describe('engine: a query Cribl cannot parse', () => {
+  it('fails the run once instead of retrying every chunk', async () => {
+    const t = setup({ latest: 1_000 + 6 * 86_400, concurrency: 2, retries: 3 });
+    t.cribl.refuseQuery = /dataset/;
+    await t.store.saveRun(t.run);
+    const done = await t.until((r) => r.status !== 'running');
+    expect(done.status).toBe('failed');
+    const jobPosts = done.log.filter((l) => /Attempt \d+ failed/.test(l.message));
+    expect(jobPosts).toHaveLength(0);
+    const failed = done.chunks.filter((c) => c.status === 'failed');
+    expect(failed.length).toBe(done.chunks.length);
+    expect(failed[0].error).toMatch(/could not read the query/);
+    expect(done.chunks.filter((c) => c.attempts > 0)).toHaveLength(1);
+  });
+});

@@ -40,7 +40,7 @@ export interface NewRunState {
 }
 
 /** Re-partition by hour: New run on `datasetId`, exporting into a new Lake dataset `<id>_hourly`
- * with Event time, Parquet and Lake Partitions filled in from the source's partitions. */
+ * with the partition time field suggested from the source and Parquet. */
 export function repartitionState(datasetId: string): NewRunState {
   return {
     template: 'repartition',

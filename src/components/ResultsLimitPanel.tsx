@@ -1,4 +1,4 @@
-import { Alert, Button, Modal, NumberField, Text, Toast } from '@capra/core';
+import { Alert, Button, NumberField, Text, Toast } from '@capra/core';
 import { useState } from 'react';
 import {
   RESULTS_MAX,
@@ -15,6 +15,7 @@ import { undoUsageGroupChange } from '../lib/audit';
 import { usageGroupChange, type AuditEntry } from '../../shared/audit';
 import { fmtNum } from '../lib/format';
 import HelpTip from './HelpTip';
+import { confirmDanger } from '../lib/confirm';
 
 const APP_ID = window.CRIBL_APP_ID ?? 'search-splitter';
 
@@ -60,7 +61,7 @@ export default function ResultsLimitPanel({ groups, error, onGroups, perChunk, p
     const isSystem = g.id === SYSTEM_GROUP;
     const members = g.usersCount ?? (g.users ? Object.keys(g.users).length : undefined);
     const old = g.rules.maxResultsPerSearch?.limit;
-    Modal.danger({
+    confirmDanger({
       title: `Change the Results limit of Usage Group "${g.id}"?`,
       content: `${isSystem ? 'The system group caps every search in this Cribl Search workspace, by every user, Pack and dashboard.' : `This applies to every search by ${members !== undefined ? `the ${fmtNum(members)} ${members === 1 ? 'member' : 'members'} of` : 'every member of'} "${g.id}", not only this run.`} The Results limit goes from ${old !== undefined ? fmtNum(Number(old)) : 'not set (Cribl default)'} to ${fmtNum(n)}. Larger limits keep more events per search job, which uses more Search storage and makes result pages slower. Everything else in the group stays as it is. You can change it back in Cribl Search > Settings > Usage Groups.`,
       confirmButtonText: `Set ${g.id} to ${fmtNum(n)}`,

@@ -1,4 +1,4 @@
-import { Alert, Button, EmptyState, IconButton, Link, Modal, Pill, Table, Text, Toast, defineColumns, Spinner } from '@capra/core';
+import { Alert, Button, EmptyState, IconButton, Link, Pill, Table, Text, Toast, defineColumns, Spinner } from '@capra/core';
 import { Reload, Trash } from '@capra/icons';
 import { useMemo, useState } from 'react';
 import { cacheDatasetRow, isCacheDataset, LEGACY_CACHE_PREFIXES, type CacheDatasetRow, type CacheStatus } from '../../../shared/cacheDatasets';
@@ -11,6 +11,7 @@ import { useAppState, usePolled } from '../../lib/hooks';
 import HelpTip from '../../components/HelpTip';
 import TableFilterBar from '../../components/TableFilterBar';
 import { useTableView } from '../../lib/tableView';
+import { confirmDanger } from '../../lib/confirm';
 
 const STATUS: Record<CacheStatus, ['info' | 'warning' | 'default' | 'danger', string]> = {
   in_use: ['info', 'In use'],
@@ -121,7 +122,7 @@ export default function CacheDatasetsTab() {
   }
 
   const confirm = (targets: Row[]) =>
-    Modal.danger({
+    confirmDanger({
       title: targets.length === 1 ? 'Delete this cache dataset?' : `Delete ${targets.length} cache datasets?`,
       content: `${targets.map((t) => t.id).join(', ')} and the events in ${targets.length === 1 ? 'it' : 'them'} will be deleted from Lake "${settings.lakeId}". This can't be undone.${targets.some((t) => t.status === 'waiting') ? ' At least one run has not sent its cache yet, and can no longer be sent once it is gone.' : ''}${targets.some((t) => t.status === 'stopped') ? ' The events a stopped run already saved go with it.' : ''}`,
       confirmButtonText: 'Delete',

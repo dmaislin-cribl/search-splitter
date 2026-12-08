@@ -128,7 +128,7 @@ describe('stream routing: pure planning', () => {
     const lines = routingSummary(setups, () => ({ mode: 'route', outputs: ['a', 'b'], cleanup: 'remove', enableSource: true }));
     expect(lines.join('\n')).toMatch(/Route search_splitter_r1_send/);
     expect(lines.join('\n')).toMatch(/Adds Output Router search_splitter_r1_send, copying every event to a, b/);
-    expect(lines.join('\n')).toMatch(/on hold: the app doesn't commit or deploy\. In Stream, commit pipelines\/route.yml, outputs.yml, inputs.yml and deploy default/);
+    expect(lines.join('\n')).toMatch(/on hold until pipelines\/route.yml, outputs.yml, inputs.yml in default are committed and deployed: Review, commit and deploy on the run page/);
     expect(lines.join('\n')).toMatch(/Turns on the Cribl HTTP Source in_cribl_http/);
     expect(lines.join('\n')).toMatch(/When the run ends, the app removes what it added \(the Route, the Output Router\); commit and deploy default again/);
   });
@@ -208,12 +208,10 @@ describe('stream routing: engine', () => {
     expect(live.streamSetup![0].cleanupLiveAt).toBe(t.now());
   });
 
-  it('the app has no permission to commit or deploy', async () => {
-    const { default: text } = await import('../config/policies.yml?raw');
-    const policies = String(text).split('\n').filter((l: string) => !l.trim().startsWith('#')).join('\n');
-    expect(policies).not.toMatch(/version\/commit|\/deploy/);
-    expect(Object.keys(CriblApi.prototype)).not.toContain('commitFiles');
-    expect('deployGroup' in CriblApi.prototype).toBe(false);
+  it('the engine never commits or deploys by itself; only a person, after review, through shared/streamCommit', async () => {
+    const files = import.meta.glob(['../shared/engine/*.ts', '../shared/driver.ts', '../shared/engine.ts', '../backend/*.ts'], { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
+    expect(Object.keys(files).length).toBeGreaterThan(5);
+    for (const [f, text] of Object.entries(files)) expect(text, f).not.toMatch(/commitFiles\(|deployGroup\(|streamCommit/);
   });
 
   it('the Routing table lives in pipelines/route.yml (the file the user commits)', () => {
@@ -435,9 +433,11 @@ describe('stream routing: reusable Route', () => {
     expect(t.g.deploys).toHaveLength(1);
     expect(done.log.some((l) => /Kept the reusable Route/.test(l.message))).toBe(true);
     expect(needsEngine(done)).toBe(false);
-    // Clean up now does not touch a reusable Route.
-    const after = await applyCommand(done, { id: 'c', runId: 'r1', type: 'cleanupStream', at: 1, cleanupMode: 'remove' }, { api: t.api, now: t.now, engine: 'backend' });
-    expect(after.streamSetup![0].cleanup).toBe('skipped');
+    // Clean up now without a mode leaves a reusable Route alone; Remove the reusable Route asks for it.
+    const untouched = await applyCommand(structuredClone(done), { id: 'c', runId: 'r1', type: 'cleanupStream', at: 1 }, { api: t.api, now: t.now, engine: 'backend' });
+    expect(untouched.streamSetup![0].cleanup).toBe('skipped');
+    const asked = await applyCommand(structuredClone(done), { id: 'c', runId: 'r1', type: 'cleanupStream', at: 1, cleanupMode: 'remove' }, { api: t.api, now: t.now, engine: 'backend' });
+    expect(asked.streamSetup![0]).toMatchObject({ cleanup: 'pending', cleanupMode: 'remove' });
 
     const r2 = createRun(config(direct(reuse({ outputs: ['s3_archive', 'splunk_hec'] }))), 'backend', 'r2', t.now());
     await t.store.saveRun(r2);
@@ -752,5 +752,83 @@ describe('stream routing: undeployed changes, as Cribl reports them', () => {
     expect(await t.api.filesChangedSince('default', c1.slice(0, 7))).toEqual(['groups/default/local/cribl/pipelines/main/conf.yml']);
     expect(await t.api.filesChangedSince('default', c2)).toEqual(['groups/default/local/cribl/pipelines/main/conf.yml']);
     expect(await t.api.filesChangedSince('default', 'fffffff')).toBeUndefined();
+  });
+});
+
+describe('Commit and deploy from the run page (after review)', () => {
+  it('reviews the exact files, diff and Route, commits only those files with a message naming the run, deploys, and the run starts', async () => {
+    const { reviewCommit, commitAndDeploy } = await import('../shared/streamCommit.ts');
+    const t = setup(direct(routing()));
+    await t.store.saveRun(t.run);
+    let r = (await t.drive())!;
+    const s = r.streamSetup![0];
+    expect(s.awaiting).toBe('commit');
+    t.g.pending.add('groups/default/local/cribl/pipelines/other.yml'); // someone else's, elsewhere
+    const review = await reviewCommit(t.api, r, s, 'setup');
+    expect(review.files).toEqual(['groups/default/local/cribl/pipelines/route.yml']);
+    expect(review.leftAlone).toEqual(['groups/default/local/cribl/pipelines/other.yml']);
+    expect(review.diffs['groups/default/local/cribl/pipelines/route.yml']).toContain('+  - id: search_splitter_route');
+    expect(review.added[0].conf).toMatchObject({ id: s.routeId, filter: expect.stringContaining('sc_route==') });
+    expect(review.message).toMatch(/run ".*" \(r1\)/);
+    expect(review.blocked).toBeUndefined();
+    t.cribl.userApproved = true;
+    const { commit } = await commitAndDeploy(t.api, review, { message: review.message, alsoUndeployed: false });
+    t.cribl.userApproved = false;
+    expect(t.g.commits.at(-1)).toMatchObject({ commit, files: ['groups/default/local/cribl/pipelines/route.yml'] });
+    expect(t.g.pending.has('groups/default/local/cribl/pipelines/other.yml')).toBe(true);
+    expect(t.g.deploys.at(-1)?.version).toBe(commit);
+    r = await t.until((x) => x.streamSetup![0].state === 'ready', 30_000, 10, false);
+    expect(r.streamSetup![0].awaiting).toBeUndefined();
+  });
+
+  it('refuses a file that also holds someone else\'s uncommitted edits, and an unconfirmed deploy of others\' undeployed commits', async () => {
+    const { reviewCommit, commitAndDeploy } = await import('../shared/streamCommit.ts');
+    const t = setup(direct(routing()));
+    t.g.pending.add('groups/default/local/cribl/pipelines/route.yml');
+    await t.store.saveRun(t.run);
+    const r = (await t.drive())!;
+    const review = await reviewCommit(t.api, r, r.streamSetup![0], 'setup');
+    expect(review.othersInFiles).toEqual(['groups/default/local/cribl/pipelines/route.yml']);
+    expect(review.blocked).toMatch(/someone else's uncommitted edits/);
+    await expect(commitAndDeploy(t.api, review, { message: 'x', alsoUndeployed: true })).rejects.toThrow(/someone else/);
+    await expect(commitAndDeploy(t.api, { ...review, blocked: undefined, undeployed: ['groups/default/local/cribl/outputs.yml'] }, { message: 'x', alsoUndeployed: false })).rejects.toThrow(/Confirm/);
+    expect(t.g.commits).toHaveLength(0);
+  });
+});
+
+describe('reusable Route cleanup', () => {
+  const finish = async (reuseCleanup: StreamRouting['reuseCleanup'], otherActive: boolean) => {
+    const t = setup(direct(routing({ reuse: true, reuseCleanup })));
+    t.cribl.planner = () => ({ polls: 1, final: 'completed', count: 1 });
+    await t.store.saveRun(t.run);
+    const first = (await t.drive())!;
+    const routeId = first.streamSetup![0].routeId;
+    if (otherActive) {
+      const other = createRun(config(direct(routing({ reuse: true }))), 'browser', 'r2', t.now());
+      other.streamSetup = [{ ...first.streamSetup![0] }];
+      await t.store.saveRun(other);
+    }
+    const r = await t.until((x) => x.status !== 'running' && x.streamSetup![0].cleanup !== 'pending' && x.streamSetup![0].cleanup !== 'running');
+    return { t, r, routeId, inTable: () => t.g.routes.routes.some((x) => x.id === routeId && x.disabled !== true) };
+  };
+
+  it('keeps it by default', async () => {
+    const { r, inTable } = await finish(undefined, false);
+    expect(r.streamSetup![0].cleanup).toBe('skipped');
+    expect(inTable()).toBe(true);
+  });
+
+  it('removes it when chosen and no other run uses it', async () => {
+    const { r, inTable } = await finish('remove', false);
+    expect(r.streamSetup![0].cleanup).toBe('completed');
+    expect(inTable()).toBe(false);
+    expect(r.streamSetup![0].cleanupUncommitted).toBe(true);
+  });
+
+  it('keeps it while another active run uses it', async () => {
+    const { r, inTable } = await finish('disable', true);
+    expect(r.streamSetup![0].cleanup).toBe('skipped');
+    expect(r.log.some((l) => /still uses it/.test(l.message))).toBe(true);
+    expect(inTable()).toBe(true);
   });
 });

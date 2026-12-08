@@ -54,9 +54,9 @@ export default function DeliveryExplainer({ method, goal }: Props) {
 /** The five delivery methods as tiles, each with what it's best for (Welcome's example run). */
 export function DeliveryTiles({ value, onChange, name = 'delivery-method' }: { value: DeliveryKey; onChange: (m: DeliveryKey) => void; name?: string }) {
   return (
-    <RadioGroup name={name} aria-label="Delivery method" layout="horizontal" value={value} onChange={(e) => onChange(e.target.value as DeliveryKey)}>
+    <RadioGroup name={name} aria-label="Delivery method" layout="horizontal" FORCE__className="tile-grid" value={value} onChange={(e) => onChange(e.target.value as DeliveryKey)}>
       {DELIVERY_ORDER.map((m) => (
-        <RadioTile key={m} value={m} icon={DELIVERY_ICON[m]} description={DELIVERY_GUIDE[m].bestFor}>{DELIVERY_GUIDE[m].label}</RadioTile>
+        <RadioTile key={m} value={m} FORCE__className="tile-even" icon={DELIVERY_ICON[m]} description={DELIVERY_GUIDE[m].bestFor}>{DELIVERY_GUIDE[m].label}</RadioTile>
       ))}
     </RadioGroup>
   );

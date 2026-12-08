@@ -38,7 +38,7 @@ export interface SpecDestination {
   routeReuse?: boolean;
   /** Route to Cribl Lake datasets through Lake Destinations the app creates (search_splitter_lake_<dataset>). */
   routeToLake?: SpecLakeRoute[];
-  /** Ignored since 1.3.7: the app never commits or deploys. Accepted so older specs still load. */
+  /** Ignored since 1.3.7: the engine never commits or deploys on its own. Accepted so older specs still load. */
   routeDeploy?: 'auto' | 'manual';
   /** Ignored since 1.3.7. */
   deployOthers?: boolean;
@@ -128,7 +128,7 @@ export interface RunSpec {
   routeReuse?: boolean;
   /** Route to Cribl Lake datasets through Lake Destinations the app creates (search_splitter_lake_<dataset>). */
   routeToLake?: SpecLakeRoute[];
-  /** Ignored since 1.3.7: the app never commits or deploys. Accepted so older specs still load. */
+  /** Ignored since 1.3.7: the engine never commits or deploys on its own. Accepted so older specs still load. */
   routeDeploy?: 'auto' | 'manual';
   /** Ignored since 1.3.7. */
   deployOthers?: boolean;
@@ -145,9 +145,8 @@ export interface RunSpec {
   lakeVersion?: LakeSearchVersion;
   /** Add _YYYYmmddHH to a new dataset's name (default on). */
   datasetSuffix?: boolean;
-  /** export-lake with createDataset: Parquet or JSON, and up to 3 Lake Partitions. */
+  /** export-lake with createDataset: Parquet (default, as in New run) or JSON. */
   lakeFormat?: LakeFormat;
-  lakePartitions?: string[];
   /** Set each event's _time from this field before it is written (Re-partition by hour). */
   eventTimeField?: string;
   eventTimeUnit?: EventTimeUnit;
@@ -277,7 +276,7 @@ export function configFromSpec(spec: RunSpec, settings: Settings, opts: { runId:
           lakeId: exportKind === 'lake' ? settings.lakeId : undefined,
           create: spec.createDataset
             ? exportKind === 'lake'
-              ? { retentionDays: retention, searchVersion: lakeVersion, suffix: suffix || undefined, format: spec.lakeFormat, partitions: spec.lakePartitions?.length ? spec.lakePartitions : undefined }
+              ? { retentionDays: retention, searchVersion: lakeVersion, suffix: suffix || undefined, format: spec.lakeFormat ?? 'parquet' }
               : { retentionDays: retention, engineId: (spec.engine ?? '').trim(), newEngine: spec.newEngineSize ? { tierSize: spec.newEngineSize } : undefined, suffix: suffix || undefined }
             : undefined,
           tag: true,

@@ -36,6 +36,7 @@ import { useRuns } from '../lib/hooks';
 import { TEMPLATES, runAgainState, type TemplateId } from '../lib/templates';
 import { DELIVERY_GUIDE } from '../../shared/deliveryGuide';
 import HelpTip, { WithHelp } from '../components/HelpTip';
+import { confirmWarning } from '../lib/confirm';
 
 type Row = {
   id: string;
@@ -151,7 +152,7 @@ export default function RunsPage() {
   }
 
   async function stop(id: string, name: string) {
-    Modal.warning({
+    confirmWarning({
       title: `Stop "${name}"?`,
       content: 'Running searches are canceled and waiting chunks are skipped. You can retry the unfinished chunks later.',
       confirmButtonText: 'Stop run',

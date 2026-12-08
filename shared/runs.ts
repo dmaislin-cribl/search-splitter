@@ -22,17 +22,35 @@ export function runIdFromDataset(datasetId: string): string | undefined {
   return datasetId.startsWith(CACHE_DATASET_PREFIX) ? datasetId.slice(CACHE_DATASET_PREFIX.length) || undefined : undefined;
 }
 
+/** New run's wizard steps, by index: Data, Time and chunks, How it runs, Delivery and checks, Notify and review. */
+export type SetupStep = 0 | 1 | 2 | 3 | 4;
+export const SETUP_STEPS = ['Data', 'Time and chunks', 'How it runs', 'Delivery and checks', 'Notify and review'] as const;
+
+export interface SetupIssue {
+  step: SetupStep;
+  message: string;
+}
+
 /** Every problem that should block Start. Warnings are returned separately by `checkQuery`. */
 export function validateConfig(config: RunConfig, settings: Settings): string[] {
-  const errors: string[] = [];
+  return validateSetup(config, settings).map((i) => i.message);
+}
+
+/** validateConfig, with the New run step each problem is fixed on. */
+export function validateSetup(config: RunConfig, settings: Settings): SetupIssue[] {
+  const out: SetupIssue[] = [];
+  let step: SetupStep = 0;
+  const errors = { push: (...m: string[]) => void out.push(...m.map((message) => ({ step, message }))) };
   if (!config.name.trim()) errors.push('Give the run a name.');
   for (const i of checkQuery(config.query, config.delivery)) if (i.level === 'error') errors.push(i.message);
+  step = 1;
   if (!(config.latest > config.earliest)) errors.push('The end time must be after the start time.');
   if (!(config.chunkSeconds > 0)) errors.push('The chunk size must be greater than zero.');
   const n = countChunks(config.earliest, config.latest, config.chunkSeconds);
   if (n > settings.maxChunks) {
     errors.push(`This would create ${n.toLocaleString()} chunks. The limit is ${settings.maxChunks.toLocaleString()}. Use a larger chunk size or a shorter time range.`);
   }
+  step = 2;
   if (!(config.concurrency >= 1 && config.concurrency <= settings.maxConcurrency)) {
     errors.push(`Run between 1 and ${settings.maxConcurrency} parallel searches at a time.`);
   }
@@ -40,6 +58,7 @@ export function validateConfig(config: RunConfig, settings: Settings): string[] 
     const e = validateExtraField(f);
     if (e) errors.push(e);
   }
+  step = 3;
   if (config.eventTime) {
     const e = validateEventTime(config.eventTime);
     if (e) errors.push(`Event time: ${e}`);
@@ -49,14 +68,17 @@ export function validateConfig(config: RunConfig, settings: Settings): string[] 
     if (e) errors.push(e);
     if (config.extraFields.some((f) => f.name === config.tags!.field)) errors.push(`"${config.tags.field}" is both an extra field and the tags field. Use one or the other.`);
   }
+  step = 4;
   if (config.alert?.send) {
     const e = validateSendTarget({ ...config.alert.send, tee: false });
     if (e) errors.push(`Alert: ${e}`);
   }
   for (const e of validateNotify(config.alert?.notify)) errors.push(`Alert: ${e}`);
+  step = 2;
   if (config.maxResults !== undefined && !(Number.isInteger(config.maxResults) && config.maxResults >= 1 && config.maxResults <= 10_000_000)) {
     errors.push('The results limit must be a whole number from 1 to 10,000,000.');
   }
+  step = 3;
   if (config.delivery === 'export') {
     if (!config.export) errors.push('Choose the dataset to export to.');
     else {
@@ -78,7 +100,7 @@ export function validateConfig(config: RunConfig, settings: Settings): string[] 
     if (!config.lake) errors.push('Lake cache settings are missing.');
     else if (!config.lake.exportClause.includes('{dataset}')) errors.push('The export operator in Settings must contain {dataset}.');
   }
-  return errors;
+  return out;
 }
 
 /** `_YYYYmmddHH` in UTC for a time in ms, e.g. `_2026120509`. */

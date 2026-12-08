@@ -1,9 +1,12 @@
 import { Alert, Button, Card, Link, Modal, Pill, Text } from '@capra/core';
+import { useState } from 'react';
 import type { Run, StreamSetup } from '../../shared/types';
 import { configFiles, lakeDestinationsOf, lakeStagingText, MARKER_FIELD, PASSTHRU, pipelineOf, routedTargets, routeFilter, touchesOutputs } from '../../shared/streamRouting';
 import { CUSTOM_URL_GROUP } from '../../shared/query';
 import { HelpHeading } from './HelpTip';
 import StreamSteps from './StreamSteps';
+import StreamCommitDialog from './StreamCommitDialog';
+import type { CommitStage } from '../../shared/streamCommit';
 
 const SETUP: Record<StreamSetup['state'], { text: string; appearance: 'info' | 'success' | 'danger' | 'warning' }> = {
   pending: { text: 'Adding to Stream', appearance: 'info' },
@@ -22,15 +25,27 @@ const FINISHED = new Set<Run['status']>(['completed', 'completed_with_errors', '
 
 /**
  * Run detail: what the run added in Stream (Route, Output Router, Lake Destinations) and its cleanup,
- * with what the user must commit and deploy in Stream (the app never does), and Clean up now for a
+ * with what needs a commit and deploy (Review, commit and deploy here, or in Stream), and Clean up now for a
  * cleanup that failed or a Route that was kept. Custom URL targets show the filter that matches the
  * run's events.
  */
-export default function StreamRoutingCard({ run, busy, onCleanup, onCheckCleanup }: { run: Run; busy?: boolean; onCleanup: (mode?: 'remove') => void; onCheckCleanup?: () => void }) {
+export default function StreamRoutingCard({ run, busy, onCleanup, onCheckCleanup }: { run: Run; busy?: boolean; onCleanup: (mode?: 'remove' | 'disable') => void; onCheckCleanup?: () => void }) {
   const setups = run.streamSetup ?? [];
+  const [review, setReview] = useState<{ key: string; stage: CommitStage }>();
+  const reviewing = review && setups.find((x) => x.key === review.key);
   const manual = routedTargets(run.config).filter((t) => t.send.routing?.mode === 'manual' || t.send.group === CUSTOM_URL_GROUP);
   if (!setups.length && !manual.length) return null;
   const finished = FINISHED.has(run.status);
+
+  /** A reusable Route, on request: remove or disable it (kept while another active run uses it). */
+  const confirmShared = (s: StreamSetup, mode: 'remove' | 'disable') => {
+    Modal.confirm({
+      title: mode === 'remove' ? 'Remove the reusable Route?' : 'Disable the reusable Route?',
+      content: `In Worker Group ${s.group}, the app ${mode === 'remove' ? `removes Route ${s.routeId}${s.routerId ? ` and Output Router ${s.routerId}` : ''}` : `disables Route ${s.routeId}`}, unless another active run still uses it (then it stays). Later runs to these Destinations add it again (one more commit and deploy). Afterwards, commit and deploy ${s.group} to make the change live: here with Commit and deploy, or in Stream.`,
+      confirmButtonText: mode === 'remove' ? 'Remove Route' : 'Disable Route',
+      onConfirm: () => onCleanup(mode),
+    });
+  };
 
   /** mode 'remove' overrides the run's choice (a kept or disabled Route); undefined retries it. */
   const confirm = (s: StreamSetup, mode?: 'remove') => {
@@ -38,7 +53,7 @@ export default function StreamRoutingCard({ run, busy, onCleanup, onCheckCleanup
     const removes = mode === 'remove' || chosen !== 'disable';
     Modal.confirm({
       title: removes ? 'Remove the Stream Route now?' : 'Disable the Stream Route now?',
-      content: `In Worker Group ${s.group}, the app ${removes ? `removes Route ${s.routeId}${s.routerId ? `, Output Router ${s.routerId}` : ''}${s.createdOutputs?.length ? ` and the Cribl Lake Destinations it created that nothing else uses (${s.createdOutputs.join(', ')})` : ''}` : `disables Route ${s.routeId}`}. Nothing else changes. The app doesn't commit or deploy: afterwards, commit and deploy ${s.group} in Stream to make the cleanup live.`,
+      content: `In Worker Group ${s.group}, the app ${removes ? `removes Route ${s.routeId}${s.routerId ? `, Output Router ${s.routerId}` : ''}${s.createdOutputs?.length ? ` and the Cribl Lake Destinations it created that nothing else uses (${s.createdOutputs.join(', ')})` : ''}` : `disables Route ${s.routeId}`}. Nothing else changes. Afterwards, commit and deploy ${s.group} to make the cleanup live: here with Commit and deploy (you review the diff first), or in Stream.`,
       confirmButtonText: removes ? 'Remove Route' : 'Disable Route',
       onConfirm: () => onCleanup(mode),
     });
@@ -47,7 +62,7 @@ export default function StreamRoutingCard({ run, busy, onCleanup, onCheckCleanup
   return (
     <Card>
       <Card.Header>
-        <HelpHeading help={`send delivers to each Worker Group's Cribl HTTP Source. The run adds one Route (passthru unless it picked a Pipeline) that matches only its events (${MARKER_FIELD}), plus any Output Router or Lake Destination it needs, and takes them out when it ends. The app never commits or deploys: you do both in Stream, once to start sending and once to finish the cleanup.`}>
+        <HelpHeading help={`send delivers to each Worker Group's Cribl HTTP Source. The run adds one Route (passthru unless it picked a Pipeline) that matches only its events (${MARKER_FIELD}), plus any Output Router or Lake Destination it needs, and takes them out when it ends. Each change is live only after a commit and deploy, once to start sending and once to finish the cleanup: press Commit and deploy here (you review the exact files and diff first, and only the app's files are committed), or do it in Stream.`}>
           Stream routing
         </HelpHeading>
       </Card.Header>
@@ -93,25 +108,43 @@ export default function StreamRoutingCard({ run, busy, onCleanup, onCheckCleanup
                 </div>
                 {s.shared && (
                   <Text variant="body-sm-normal" color="subtle">
-                    {`${s.reused ? 'This run found the reusable Route already in place, so it changed nothing in Stream.' : s.written ? 'This run added the reusable Route.' : ''} It stays for later runs to the same Destinations and is never removed by the app: remove ${s.routeId}${s.routerId ? ` and Output Router ${s.routerId}` : ''} in Stream when no run needs it.`.trim()}
+                    {`${s.reused ? 'This run found the reusable Route already in place, so it changed nothing in Stream.' : s.written ? 'This run added the reusable Route.' : ''} ${s.cleanup === 'completed' ? '' : `It stays for later runs to the same Destinations. Remove or disable it when no run needs it (kept while another active run uses it).`}`.trim()}
                   </Text>
                 )}
+                {s.shared && finished && s.state === 'ready' && (s.cleanup === 'skipped' || s.cleanup === 'failed') && (
+                  <div className="row-tight">
+                    <Button size="sm" variant="secondary" pending={busy} onClick={() => confirmShared(s, 'remove')}>Remove the reusable Route</Button>
+                    <Button size="sm" variant="tertiary" pending={busy} onClick={() => confirmShared(s, 'disable')}>Disable it</Button>
+                  </div>
+                )}
                 {s.awaiting && s.state === 'pending' && !finished && (
-                  <Alert appearance="warning" title={s.awaiting === 'commit' ? `Your turn in Stream: commit and deploy ${s.group} to start sending` : `Your turn in Stream: deploy ${s.group} to start sending`}>
+                  <Alert appearance="warning" title={s.awaiting === 'commit' ? `Your turn: commit and deploy ${s.group} to start sending` : `Your turn in Stream: deploy ${s.group} to start sending`}>
                     <div className="stack-sm">
                       <Text variant="body-sm-normal">{s.awaiting === 'commit'
-                        ? `The app added the Route${s.routerId ? ', the Output Router' : ''}${s.createdOutputs?.length ? ' and the Lake Destinations' : ''} the run needs. They aren't live until you commit and deploy them; the app never does that itself. Stop ends the wait.`
+                        ? `The app added the Route${s.routerId ? ', the Output Router' : ''}${s.createdOutputs?.length ? ' and the Lake Destinations' : ''} the run needs. They aren't live until they are committed and deployed. Review and commit them here (only the app's files), or do it in Stream. Stop ends the wait.`
                         : `The changes are committed. Deploy ${s.group} so it runs them. Stop ends the wait.`}</Text>
+                      {s.awaiting === 'commit' && (
+                        <div className="row-tight">
+                          <Button size="sm" variant="primary" onClick={() => setReview({ key: s.key, stage: 'setup' })}>Review, commit and deploy…</Button>
+                          <Text variant="body-xs-normal" color="subtle">Shows the exact files and diff first; nothing changes until you confirm.</Text>
+                        </div>
+                      )}
                       <StreamSteps group={s.group} variant="hold" runName={run.config.name} files={s.awaiting === 'commit' ? s.commitFiles ?? configFiles(s.group, { router: touchesOutputs(s), input: !!s.enabledSource }) : []} others={s.othersUndeployed} />
                     </div>
                   </Alert>
                 )}
                 {finished && s.cleanupUncommitted && (
-                  <Alert appearance="warning" title={`Your turn in Stream: commit and deploy ${s.group} to finish the cleanup`} action={onCheckCleanup && s.cleanupWatchUntil === undefined ? { label: 'Check again', onClick: onCheckCleanup } : undefined}>
+                  <Alert appearance="warning" title={`Your turn: commit and deploy ${s.group} to finish the cleanup`} action={onCheckCleanup && s.cleanupWatchUntil === undefined ? { label: 'Check again', onClick: onCheckCleanup } : undefined}>
                     <div className="stack-sm">
                       <Text variant="body-sm-normal">{s.cleanupCommit
                         ? `The app ${s.written ? 'disabled' : 'removed'} the Route and committed ${s.cleanupCommit.slice(0, 7)}, but did not deploy. Deploy ${s.group} in Stream to apply it, if you haven't already.`
-                        : `The app ${s.written ? 'disabled the Route' : `removed the Route${s.routerId ? ', the Output Router' : ''}${s.removedOutputs?.length ? ` and the Cribl Lake ${s.removedOutputs.length === 1 ? 'Destination' : 'Destinations'} ${s.removedOutputs.join(', ')}` : ''}`} in Stream's working copy, but doesn't commit or deploy.`}</Text>
+                        : `The app ${s.written ? 'disabled the Route' : `removed the Route${s.routerId ? ', the Output Router' : ''}${s.removedOutputs?.length ? ` and the Cribl Lake ${s.removedOutputs.length === 1 ? 'Destination' : 'Destinations'} ${s.removedOutputs.join(', ')}` : ''}`} in Stream's working copy. It is live once committed and deployed.`}</Text>
+                      {!s.cleanupCommit && (
+                        <div className="row-tight">
+                          <Button size="sm" variant="primary" onClick={() => setReview({ key: s.key, stage: 'cleanup' })}>Review, commit and deploy…</Button>
+                          <Text variant="body-xs-normal" color="subtle">Shows the exact files and diff first; nothing changes until you confirm.</Text>
+                        </div>
+                      )}
                       <StreamSteps group={s.group} variant="cleanup" runName={run.config.name} files={s.cleanupCommit ? [] : s.commitFiles ?? configFiles(s.group, { router: !!s.routerId })} />
                       {s.cleanupWatchUntil === undefined && <Text variant="body-sm-normal" color="subtle">The app isn't checking Stream for this now (it stops after a day, and runs from before 1.3.9 never started). Choose Check again once you have committed and deployed.</Text>}
                     </div>
@@ -135,6 +168,7 @@ export default function StreamRoutingCard({ run, busy, onCleanup, onCheckCleanup
               </div>
             );
           })}
+          {reviewing && <StreamCommitDialog run={run} setup={reviewing} stage={review!.stage} onClose={() => setReview(undefined)} />}
           {manual.map((t) => (
             <div key={t.key} className="panel stack-sm">
               <Text variant="body-md-semibold">{`${t.send.group === CUSTOM_URL_GROUP ? `URL ${t.send.url ?? ''}` : `Worker Group ${t.send.group}`}${t.key === 'send' ? '' : ` · destination ${t.key}`}: set up in Stream by you`}</Text>

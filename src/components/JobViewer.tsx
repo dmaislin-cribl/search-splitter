@@ -24,6 +24,7 @@ import { api, store } from '../lib/clients';
 import { searchHistoryUrl, searchJobUrl } from '../lib/criblLinks';
 import { fmtDuration, fmtNum, fmtStamp } from '../lib/format';
 import { ResultsTable, cellText, resultKeys } from './QueryPanel';
+import { confirmWarning, confirmDanger } from '../lib/confirm';
 
 const PAGE_SIZE = 50;
 const DEFAULT_COLUMNS = 12;
@@ -195,7 +196,7 @@ function JobViewer({ jobId, canGoBack, onBack, onOpen, onClose, onDeleted }: { j
   const rerunExact = () => {
     if (!info) return;
     if (!writes) return void startJob(info.query, 'Rerun');
-    Modal.danger({
+    confirmDanger({
       title: 'Rerun and write the events again?',
       content: `This query ends with ${readOnlyQuery(info.query).removed.join(' | ')}. Rerunning it writes the same events to that destination a second time, so they are duplicated there. To only look at the events, choose Rerun read-only instead.`,
       confirmButtonText: 'Rerun and write again',
@@ -213,7 +214,7 @@ function JobViewer({ jobId, canGoBack, onBack, onOpen, onClose, onDeleted }: { j
   };
 
   const cancel = () =>
-    Modal.warning({
+    confirmWarning({
       title: `Cancel search job ${jobId}?`,
       content: writes
         ? 'The search stops. Events it already wrote to the destination stay there.'
@@ -228,7 +229,7 @@ function JobViewer({ jobId, canGoBack, onBack, onOpen, onClose, onDeleted }: { j
     });
 
   const remove = () =>
-    Modal.danger({
+    confirmDanger({
       title: `Delete search job ${jobId}?`,
       content: `The job${running ? ' is canceled and' : ''} and its stored results are removed from Cribl Search history, so $vt_results can no longer read them.${writes ? ' Events it wrote to a dataset or Stream are not touched.' : ''} This can't be undone.`,
       confirmButtonText: 'Delete job',

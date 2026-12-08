@@ -1,8 +1,9 @@
-import { Modal, Toast } from '@capra/core';
+import { Toast } from '@capra/core';
 import { undoCheck, undoGroup, usageGroupChange, type AuditEntry } from '../../shared/audit';
 import { resultsLimitOf } from '../../shared/usageGroups';
 import { api, store } from './clients';
 import { currentUser } from './env';
+import { confirmDanger } from './confirm';
 
 /**
  * Undo a Usage Group change after confirming. Reads the group again first and refuses if its limit
@@ -24,7 +25,7 @@ export function undoUsageGroupChange(entry: AuditEntry, onDone: () => void): voi
     }
     const target = undoGroup(entry, current);
     const back = resultsLimitOf(target);
-    Modal.danger({
+    confirmDanger({
       title: `Undo the change to Usage Group "${entry.target}"?`,
       content: `Its Results limit goes back from ${resultsLimitOf(current)?.toLocaleString()} to ${back !== undefined ? back.toLocaleString() : 'not set (Cribl default)'}. This applies to every search by its members. Other settings and members of the group stay as they are now.`,
       confirmButtonText: 'Undo change',

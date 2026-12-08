@@ -1,10 +1,11 @@
-import { Button, Checkbox, IconButton, NumberField, SelectField, Text, TextField, type Key } from '@capra/core';
+import { Alert, Button, Checkbox, IconButton, NumberField, SelectField, Text, TextField, type Key } from '@capra/core';
 import { Plus, Trash } from '@capra/icons';
 import { useEffect, useState } from 'react';
 
 import { DATASET_ID, lakeOutputId, MAX_ROUTED_OUTPUTS } from '../../../shared/query';
 import { CACHE_DATASET_PREFIX, type LakeFormat, type LakeOutputPlan, type StreamRouting } from '../../../shared/types';
 import LakeLayoutFields from './LakeLayoutFields';
+import { usePendingEntry } from './pending';
 import { api } from '../../lib/clients';
 
 let lakeList: Promise<string[] | string> | undefined;
@@ -31,8 +32,7 @@ export default function LakeRouteTargets({ group, routing, onChange, inStream }:
   const [isNew, setIsNew] = useState(false);
   const [name, setName] = useState('');
   const [days, setDays] = useState(30);
-  const [format, setFormat] = useState<LakeFormat>('json');
-  const [partitions, setPartitions] = useState<string[]>([]);
+  const [format, setFormat] = useState<LakeFormat>('parquet');
   const [adding, setAdding] = useState(false);
 
   useEffect(() => {
@@ -50,10 +50,12 @@ export default function LakeRouteTargets({ group, routing, onChange, inStream }:
   const badName = isNew && !!name.trim() && !DATASET_ID.test(name.trim());
   const exists = isNew && Array.isArray(lake) && lake.includes(name.trim());
   const canAdd = !!id && !taken && !badName && !full && (!isNew || (days >= 1 && days <= 3650));
+  const unadded = (!plans.length || adding) && canAdd ? `Stream delivery (${group || 'default'}): Lake dataset ${id} is filled in but not added. Choose Add Lake dataset, or clear it.` : undefined;
+  usePendingEntry(`lake-route:${group}`, unadded);
   const showForm = !plans.length || adding;
 
   const add = () => {
-    const plan: LakeOutputPlan = isNew && !exists ? { datasetId: id, create: { retentionDays: days, format, ...(partitions.length ? { partitions } : {}) } } : { datasetId: id };
+    const plan: LakeOutputPlan = isNew && !exists ? { datasetId: id, create: { retentionDays: days, format } } : { datasetId: id };
     onChange({ ...routing, lakeOutputs: [...plans, plan], outputs: [...routing.outputs, lakeOutputId(id)] });
     setPick(null);
     setName('');
@@ -75,7 +77,7 @@ export default function LakeRouteTargets({ group, routing, onChange, inStream }:
     <div className="panel stack-sm">
       <Text variant="body-md-semibold">Cribl Lake datasets (optional)</Text>
       <Text variant="body-sm-normal" color="subtle">
-        {`Write the events into a Lake dataset through ${group || 'default'}. Pick an existing dataset or name a new one, then choose Add dataset. That is all: there is nothing to create in Stream, the app adds what it needs. For a Lakehouse dataset, pick the group's Cribl Lakehouse Destination above instead (type cribl_search_engine).`}
+        {`Write the events into a Lake dataset through ${group || 'default'}. Pick an existing dataset or name a new one, then choose Add Lake dataset. That is all: there is nothing to create in Stream, the app adds what it needs. For a Lakehouse dataset, pick the group's Cribl Lakehouse Destination above instead (type cribl_search_engine).`}
       </Text>
       {plans.length > 0 && (
         <div className="stack-sm" aria-label="Lake datasets this run writes to">
@@ -84,7 +86,7 @@ export default function LakeRouteTargets({ group, routing, onChange, inStream }:
             <div key={p.datasetId} className="lake-plan">
               <div className="stack-xs">
                 <Text variant="body-sm-semibold">{p.datasetId}</Text>
-                <Text variant="body-sm-normal">{p.create ? `New dataset, ${p.create.format === 'parquet' ? 'Parquet' : 'JSON'}, ${p.create.retentionDays} days retention${p.create.partitions?.length ? `, Lake Partitions ${p.create.partitions.join(', ')}` : ''} (created when the run starts)` : 'Existing dataset: it keeps its own format'}</Text>
+                <Text variant="body-sm-normal">{p.create ? `New dataset, ${p.create.format === 'parquet' ? 'Parquet' : 'JSON'}, ${p.create.retentionDays} days retention (created when the run starts)` : 'Existing dataset: it keeps its own format'}</Text>
                 <Text variant="body-xs-normal" color="subtle">{streamNote(p.datasetId)}</Text>
               </div>
               <IconButton icon={Trash} aria-label={`Stop writing to ${p.datasetId}`} size="sm" variant="tertiary" onClick={() => remove(p)} />
@@ -103,7 +105,7 @@ export default function LakeRouteTargets({ group, routing, onChange, inStream }:
                   value={name}
                   placeholder="firewall_replay"
                   appearance={badName || taken ? 'danger' : exists ? 'warning' : 'default'}
-                  helperText={badName ? 'Use letters, digits, _ and -, starting with a letter or digit.' : taken ? 'Already on the list.' : exists ? 'That dataset already exists; the run writes into it.' : canAdd ? 'Not added yet: choose Add dataset.' : 'Created in Lake default when the run starts.'}
+                  helperText={badName ? 'Use letters, digits, _ and -, starting with a letter or digit.' : taken ? 'Already on the list.' : exists ? 'That dataset already exists; the run writes into it.' : canAdd ? 'Not added yet: choose Add Lake dataset.' : 'Created in Lake default when the run starts.'}
                   onChange={(v) => setName(v)}
                 />
                 <NumberField label="Retention (days)" min={1} max={3650} value={days} onChange={(n) => setDays(Number.isFinite(n) ? Math.round(n) : 30)} />
@@ -116,21 +118,22 @@ export default function LakeRouteTargets({ group, routing, onChange, inStream }:
                 value={pick}
                 placeholder={lake === undefined ? 'Loading datasets…' : typeof lake === 'string' ? 'Could not list datasets' : items.length ? 'Choose a dataset' : 'No datasets found'}
                 appearance={typeof lake === 'string' ? 'warning' : taken ? 'danger' : 'default'}
-                helperText={typeof lake === 'string' ? `Could not list Lake datasets (${lake}). Use Create a new Lake dataset to type a name.` : taken ? 'Already on the list.' : canAdd ? 'Not added yet: choose Add dataset.' : undefined}
+                helperText={typeof lake === 'string' ? `Could not list Lake datasets (${lake}). Use Create a new Lake dataset to type a name.` : taken ? 'Already on the list.' : canAdd ? 'Not added yet: choose Add Lake dataset.' : undefined}
                 onChange={(k: Key | null) => setPick(k ? String(k) : null)}
               />
             )}
           </div>
-          {isNew && !exists && <LakeLayoutFields format={format} setFormat={setFormat} partitions={partitions} setPartitions={setPartitions} pathFields={[]} name={`lake-route-format-${group}`} />}
+          {unadded && <Alert appearance="warning" layout="inline">{`${id} is not added yet. Choose Add Lake dataset to send the events there.`}</Alert>}
+          {isNew && !exists && <LakeLayoutFields format={format} setFormat={setFormat} name={`lake-route-format-${group}`} />}
           <div className="row-tight">
-            <Button size="sm" variant="secondary" leadingIcon={Plus} disabled={!canAdd} onClick={add}>Add dataset</Button>
-            {adding && <Button size="sm" variant="tertiary" onClick={() => setAdding(false)}>Cancel</Button>}
+            <Button size="sm" variant="primary" leadingIcon={Plus} disabled={!canAdd} onClick={add}>Add Lake dataset</Button>
+            {(adding || unadded) && <Button size="sm" variant="tertiary" onClick={() => { setAdding(false); setPick(null); setName(''); }}>{adding ? 'Cancel' : 'Clear'}</Button>}
             {full && <Text variant="body-sm-normal" color="subtle">{`At most ${MAX_ROUTED_OUTPUTS} Destinations in all.`}</Text>}
           </div>
         </>
       ) : (
         <div className="row-tight">
-          <Button size="sm" variant="tertiary" leadingIcon={Plus} disabled={full} onClick={() => setAdding(true)}>Add another Lake dataset</Button>
+          <Button size="sm" variant="secondary" leadingIcon={Plus} disabled={full} onClick={() => setAdding(true)}>Add another Lake dataset</Button>
           {full && <Text variant="body-sm-normal" color="subtle">{`At most ${MAX_ROUTED_OUTPUTS} Destinations in all.`}</Text>}
         </div>
       )}

@@ -3,6 +3,39 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.17
+
+- **Still needed says which step.** New run's Summary groups what blocks Start by the step it is fixed on, each with the
+  step's number and name and a **Go to step** link. The current step's problems come first; when there are none, it says
+  "Nothing more on this step. Later steps still need:", so a reminder such as choosing a Stream Destination is clearly for
+  step 4, not the one on screen.
+- **Commit and deploy from the app, after you review.** A run on hold for Stream now has **Review, commit and deploy**: it shows
+  each file the app changed with its diff, what it added, the other uncommitted files it leaves alone and any undeployed
+  changes the deploy would also make live (tick to confirm), then commits only the app's files with a message naming the run
+  and deploys that commit. It refuses when a file also holds someone else's uncommitted edits. The engine still never commits
+  or deploys on its own. New grants: `version/diff`, `version/commit` and the group deploy.
+- **Reusable Route: see it, and choose what happens after.** New run previews the Route (position, id, filter, Pipeline,
+  output) and says whether it is already in Stream. When the run ends, keep it (recommended), disable it or remove it; the app
+  does so only when no other active run uses it.
+- **Query errors stop the run at once.** A query Cribl can't parse fails the first chunk without retries, marks the rest
+  *Not started* and ends the run *Failed* with Cribl's message. Fixed the cause seen in Partition time: Cribl KQL rejects
+  exponent numbers such as `1e3`.
+- **Partition time.** Re-partition by hour now starts from `_time`, or a time field from the event: **Load an example event**
+  lists the event's fields, and **How the folders change** shows its folder by day and by hour.
+- **Parquet by default, no Lake Partitions.** New Lake datasets are Parquet unless you choose JSON. Lake Partitions are no
+  longer offered: they belong with the Stream Workers that write the data.
+- **Safer default time range.** New runs start with a whole hour that ended at least an hour ago. Quick ranges end 5 minutes
+  ago (with **End now instead**), and an end near now offers **End 5 minutes ago**.
+- **Next waits for the step.** Next is blocked until the step is complete, and a Lake dataset or destination you picked but
+  didn't add counts as missing. Destinations have one Add button per kind.
+- **Alert preview.** Notify shows the message each target gets, and for email the subject and body.
+- **Validation explains its wait.** Verify counts says up front that it adds a count after the chunks, and how long Lake
+  staging takes.
+- **Confirmations can be closed.** Every confirmation (Stop run, Delete, and so on) has an X and Cancel and closes with Escape.
+- **Latest activity stays readable.** Repeated messages show once with "(N times)", and long lines are cut to two lines.
+- **Even tiles.** The goal tiles on New run, the delivery methods on Welcome, the chunk-size presets and the Delivery list
+  are laid out as an even grid: every tile in a row has the same width and height, and titles no longer break word by word.
+
 ## 1.3.16
 
 - **Alerts say what happened.** Each notification now carries a short summary of the run, written in full, with no

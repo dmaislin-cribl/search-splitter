@@ -7,7 +7,7 @@ import { cacheAlertDue, raiseAlert, raiseCacheAlert } from './alerts.js';
 import { postStageMessage } from './stages.js';
 import { createCache, finalize, verifyCache } from './cache.js';
 import { TERMINAL, adaptChunks, launchChunks, pollChunks, retryCancels } from './chunks.js';
-import { type EngineDeps, clone, errMessage, isChunkTerminal, log } from './core.js';
+import { type EngineDeps, QUERY_ERROR, clone, errMessage, isChunkTerminal, log } from './core.js';
 import { checkCounts } from './counts.js';
 import { deliverAll, requestDestinationEngines, sendAndCleanup } from './delivery.js';
 import { createExportDataset, verifyExport } from './exports.js';
@@ -67,6 +67,10 @@ export async function stepRun(input: Run, deps: EngineDeps): Promise<StepResult>
         const anyFailed = leaves.some((c) => c.status !== 'completed');
         if (run.countCheck && (run.countCheck.state === 'pending' || run.countCheck.state === 'running')) {
           await checkCounts(run, deps);
+        } else if (anyFailed && leaves.some((c) => c.error && QUERY_ERROR.test(c.error))) {
+          // The query itself is wrong: nothing ran, so the run failed (not "completed with errors").
+          setFinal(run, 'failed', now);
+          log(run, now, 'error', 'The query has an error, so no chunk ran. Fix it on New run (Test query shows the error) and start again.');
         } else if (anyFailed) {
           setFinal(run, 'completed_with_errors', now);
           log(run, now, 'warn', 'Some chunks did not complete. Use Retry to run them again.');

@@ -145,6 +145,10 @@ export class FakeCribl {
   deletingDatasets = new Set<string>();
   /** Answer 403 to Search v2 Lake datasets, like an org without Search v2. */
   refuseV2 = false;
+  /** A person pressed Commit and deploy on the run page (after review): commits and deploys are allowed. */
+  userApproved = false;
+  /** Refuse job creation for queries matching this, as Cribl does for a KQL syntax error (HTTP 400). */
+  refuseQuery?: RegExp;
   /** Answer 400 to Lake datasets created with a format or Lake Partitions (acceleratedFields). */
   refuseLakeLayout = false;
   calls: string[] = [];
@@ -248,6 +252,9 @@ export class FakeCribl {
         return json({ message: 'Too many searches' }, 429);
       }
       const req = JSON.parse(body ?? '{}');
+      if (this.refuseQuery?.test(req.query ?? '')) {
+        return json({ message: "mismatched input '(' expecting ')'; token: (; line: 1 column: 137", name: 'KustoError', line: 1, column: 137 }, 400);
+      }
       const id = `job${++this.seq}`;
       const base = { id, query: req.query, earliest: req.earliest, latest: req.latest };
       let plan: JobPlan = this.isMeta(base as FakeJob) ? { polls: 0, final: 'completed' as const } : this.planner(base, this.seq);
@@ -478,10 +485,14 @@ export class FakeCribl {
         const names = at ? (c?.files ?? []) : [...g.pending];
         return json({ count: 1, items: [{ count: names.length, items: pathTree(names), ...(at ? { commitMessage: `commit ${at}` } : {}) }] });
       }
+      if (rest.startsWith('/version/diff') && method === 'GET') {
+        const file = url.searchParams.get('filename') ?? '';
+        return json({ count: 1, items: [{ diffJson: g.pending.has(file) ? [{ oldName: file, newName: file, blocks: [{ header: '@@ -1,2 +1,3 @@', lines: [{ type: 'context', content: ' routes:' }, { type: 'insert', content: '+  - id: search_splitter_route' }] }] }] : [] }] });
+      }
       if (rest === '/version' && method === 'GET') return json({ count: 0, items: this.groupLog(g) });
       if (rest === '/version/status' && method === 'GET') return json({ count: 1, items: [{ modified: [...g.pending], created: [], deleted: [], not_added: [], conflicted: [], renamed: [], staged: [], files: [] }] });
       if (rest === '/version/commit' && method === 'POST') {
-        GUARD_VIOLATIONS.push(`${method} ${path}: the app must never commit (the user commits in Stream)`);
+        if (!this.userApproved) GUARD_VIOLATIONS.push(`${method} ${path}: the engine must never commit (only a person, after review)`);
         const b = JSON.parse(body ?? '{}');
         // Like Cribl: effective commits need the group named in the body.
         if (b.effective && !b.group) return json({ status: 'error', message: '"effective" param must be used with "group"' }, 400);
@@ -494,7 +505,7 @@ export class FakeCribl {
       return json({ count: 0, items: [...all, ...initial].sort((a, b) => b.at - a.at).map((x) => ({ ...x.e, refs: '' })) });
     }
     if (path === '/version/commit' && method === 'POST') {
-      GUARD_VIOLATIONS.push(`${method} ${path}: the app must never commit (the user commits in Stream)`);
+      if (!this.userApproved) GUARD_VIOLATIONS.push(`${method} ${path}: the engine must never commit (only a person, after review)`);
       const b = JSON.parse(body ?? '{}');
       if (b.effective && !b.group) return json({ status: 'error', message: '"effective" param must be used with "group"' }, 400);
       const g = this.stream.get(String(b.group));
@@ -506,7 +517,7 @@ export class FakeCribl {
       const g = this.stream.get(decodeURIComponent(dg[1]));
       if (!g) return json({ message: 'no such group' }, 404);
       if (dg[2] === 'deploy' && (method === 'POST' || method === 'PATCH')) {
-        GUARD_VIOLATIONS.push(`${method} ${path}: the app must never deploy (the user deploys in Stream)`);
+        if (!this.userApproved) GUARD_VIOLATIONS.push(`${method} ${path}: the engine must never deploy (only a person, after review)`);
         const v = JSON.parse(body ?? '{}').version;
         g.deploys.push({ version: v, method });
         g.deployed = v;

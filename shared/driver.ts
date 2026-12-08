@@ -39,6 +39,7 @@ export async function driveRun(runId: string, opts: DriveOptions): Promise<Run |
     canSpend: opts.canSpend,
     checkpoint: (r) => opts.store.kv.put(`runs/doc/${r.id}`, r),
     markAlertSearches: (ids, at) => markAlertSearches(opts.store.kv, ids, at),
+    routeInUse: (routeId, except) => opts.store.runsUsingRoute(routeId, except),
     lock: async (name, ttlMs) => {
       const holder = `${opts.engine}:${runId}:${now()}`;
       if (!(await opts.store.acquireLease(name, holder, ttlMs, now()))) return undefined;

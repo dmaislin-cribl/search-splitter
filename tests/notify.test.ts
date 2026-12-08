@@ -377,3 +377,15 @@ describe('alert tests and alert search cleanup', () => {
     expect(keys.some((k) => k.startsWith(`${ALERT_MARK_PREFIX}${id}/`))).toBe(true);
   });
 });
+
+describe('alert previews (New run)', () => {
+  it('shows what each ticked alert says, from the same text the engine sends', async () => {
+    const { alertPreviews } = await import('../shared/notify.ts');
+    const p = alertPreviews({ runId: 'r9', name: 'Nightly', config: { delivery: 'direct' }, chunks: 24 }, ['success', 'failure', 'cache_ready'], false);
+    expect(p.map((x) => x.event)).toEqual(['failure', 'success']);
+    expect(p[0].text.message).toMatch(/"Nightly" failed: 22 of 24 chunks done, 2 failed/);
+    expect(p[1].text.subject).toMatch(/"Nightly"/);
+    expect(p[1].text.body).toMatch(/Run id: r9/);
+    expect(alertPreviews({ runId: 'r9', name: 'N', config: { delivery: 'lake' }, chunks: 3 }, ['cache_ready'], true)[0].text.message).toMatch(/cache ready/);
+  });
+});

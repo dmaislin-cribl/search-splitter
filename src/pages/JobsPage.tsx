@@ -6,7 +6,6 @@ import {
   EmptyState,
   IconButton,
   Link,
-  Modal,
   PageHeader,
   Pagination,
   Pill,
@@ -29,6 +28,7 @@ import { fmtDuration, fmtStamp } from '../lib/format';
 import HelpTip from '../components/HelpTip';
 import TableFilterBar from '../components/TableFilterBar';
 import { useTableView } from '../lib/tableView';
+import { confirmWarning, confirmDanger } from '../lib/confirm';
 
 const PAGE = 50;
 type Scope = 'app' | 'all';
@@ -154,7 +154,7 @@ export default function JobsPage() {
   }, [anyRunning, load]);
 
   const cancel = (r: Row) =>
-    Modal.warning({
+    confirmWarning({
       title: `Cancel search job ${r.id}?`,
       content: r.writes ? 'The search stops. Events it already wrote stay where they are.' : 'The search stops. Results found so far stay available.',
       confirmButtonText: 'Cancel job',
@@ -167,7 +167,7 @@ export default function JobsPage() {
     });
 
   const remove = (r: Row) =>
-    Modal.danger({
+    confirmDanger({
       title: `Delete search job ${r.id}?`,
       content: `${r.running ? 'The job is canceled, then it' : 'The job'} and its stored results are removed from Cribl Search history.${r.writes ? ' Events it wrote to a dataset or Stream are not touched.' : ''} If a run started it, the run keeps its counts but can no longer open the job. This can't be undone.`,
       confirmButtonText: 'Delete job',

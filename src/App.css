@@ -82,6 +82,8 @@ body { background: token('color.background.application'); }
 .row-tight { display: flex; flex-wrap: wrap; align-items: center; gap: token('spacing.sm'); }
 .row-tight.nowrap { flex-wrap: nowrap; }
 .tight-list { margin: 0; padding-inline-start: token('spacing.lg'); }
+.still-needed { display: flex; flex-direction: column; gap: token('spacing.sm'); }
+.still-needed-group { display: flex; flex-direction: column; gap: token('spacing.xs'); }
 .progress-cell { min-width: 160px; }
 
 /* Sidebar that stays in view while the form scrolls. */
@@ -435,3 +437,43 @@ button.flow-steps-btn:focus-visible { outline: 2px solid token('color.border.foc
 
 /* Health: one failed API call in the errors drawer. */
 .health-error { display: flex; flex-direction: column; gap: token('spacing.xs'); padding: token('spacing.sm'); border: token('border.default'); border-radius: token('radius.md'); }
+
+/* Run overview tiles: each line at most two lines tall, so a long error can't stretch the row. */
+.tile-line {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+/* Partition time: the source day folder vs the Lake hour folder. */
+.partition-example table { border-collapse: collapse; }
+.partition-example th { text-align: left; padding-right: token('spacing.md'); font-weight: 600; }
+.partition-example td { padding: token('spacing.xs') token('spacing.md') token('spacing.xs') 0; vertical-align: top; }
+
+/* Commit and deploy review: each file's diff. */
+.diff-view {
+  font: token('typography.code');
+  margin: 0;
+  max-height: 260px;
+  overflow: auto;
+  padding: token('spacing.sm') token('spacing.md');
+  border: token('border.default');
+  border-radius: token('radius.md');
+  background: token('color.background.neutral.subtle');
+  white-space: pre;
+}
+.diff-view .diff-add { display: block; background: token('color.background.success.subtle'); }
+.diff-view .diff-del { display: block; background: token('color.background.danger.subtle'); }
+.diff-view .diff-ctx { display: block; }
+.diff-view .diff-hunk { display: block; background: token('color.background.info.subtle'); }
+
+/* Tile groups (RadioGroup of RadioTile): Capra has no grid layout prop, so FORCE__className lays the
+   fieldset out as an even grid; every tile in a row gets the same width and height. */
+.tile-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr)); align-items: stretch; min-inline-size: 0; border: 0; padding: 0; margin: 0; }
+.tile-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 1200px) { .tile-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.tile-grid-3 { grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr)); }
+.tile-stack { align-items: stretch; min-inline-size: 0; border: 0; padding: 0; margin: 0; }
+.tile-even { block-size: 100%; box-sizing: border-box; min-inline-size: 0; }

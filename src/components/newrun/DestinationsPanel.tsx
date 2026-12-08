@@ -199,9 +199,6 @@ export default function DestinationsPanel({ value, onChange, groupItems, runId, 
                   name={`dest-format-${d.id}`}
                   format={d.export.create.format}
                   setFormat={(f) => set(i, { ...d, export: { ...d.export!, create: { ...d.export!.create!, format: f } } })}
-                  partitions={d.export.create.partitions ?? []}
-                  setPartitions={(p) => set(i, { ...d, export: { ...d.export!, create: { ...d.export!.create!, partitions: p.length ? p : undefined } } })}
-                  pathFields={[]}
                 />
               )}
             </>
@@ -215,9 +212,11 @@ export default function DestinationsPanel({ value, onChange, groupItems, runId, 
       ))}
       {value.length < MAX_DESTINATIONS && (
         <div className="row-tight">
-          <Button size="sm" variant="secondary" leadingIcon={Plus} onClick={() => onChange([...value, newDestination('lake', value, lakeId)])}>
-            Add destination
-          </Button>
+          {KIND_ITEMS.map((k, i) => (
+            <Button key={k.id} size="sm" variant={i === 0 ? 'primary' : 'secondary'} leadingIcon={Plus} onClick={() => onChange([...value, newDestination(k.id, value, lakeId)])}>
+              {`Add ${k.id === 'stream' ? 'Stream destination' : k.label}`}
+            </Button>
+          ))}
           <Text variant="body-sm-normal" color="subtle">{`Up to ${MAX_DESTINATIONS}: Stream groups or URLs, Lake datasets and Lakehouse datasets, in any mix.`}</Text>
         </div>
       )}
