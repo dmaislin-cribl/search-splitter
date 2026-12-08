@@ -20,7 +20,7 @@ import {
   Toast,
   defineColumns,
 } from '@capra/core';
-import { Copy, Ellipsis, Pause, Play, Reload, Stream } from '@capra/icons';
+import { Copy, Download, Ellipsis, Pause, Play, Reload, Stream } from '@capra/icons';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { leafChunks } from '../../shared/chunking';
@@ -38,6 +38,8 @@ import { routedTargets as routedTargetsOf } from '../../shared/streamRouting';
 import { runAgainState } from '../lib/templates';
 import { JobLink } from '../components/JobViewer';
 import RunResultsTab from '../components/RunResultsTab';
+import ExportResultsModal from '../components/ExportResultsModal';
+import { runExportCandidates, type ExportCandidate } from '../../shared/resultsExport';
 import ValidationTab from '../components/ValidationTab';
 import { ChunkStatusPill, EnginePill, RunStatusPill, StepPill } from '../components/common';
 import { deleteRun, moveRun, sendCommand } from '../lib/actions';
@@ -142,6 +144,9 @@ export default function RunDetailPage() {
   const [queriesOpen, setQueriesOpen] = useState(false);
   const [diagOpen, setDiagOpen] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
+  // Captured when the dialog opens, so the run's refreshes don't reset the picked searches.
+  const [exportCandidates, setExportCandidates] = useState<ExportCandidate[]>();
+  const openExport = () => run && setExportCandidates(runExportCandidates(run));
   const [diagnosis, setDiagnosis] = useState<Diagnosis>();
   useEffect(() => {
     let live = true;
@@ -391,10 +396,12 @@ export default function RunDetailPage() {
             {paused && <Button variant="primary" leadingIcon={Play} onClick={() => command('resume', 'Resume', 'Resuming. The next chunks start within a minute.')} pending={busy === 'Resume'}>Resume</Button>}
             {(run.status === 'running' || paused) && <Button appearance="danger" onClick={confirmStop} pending={busy === 'Stop'}>Stop run</Button>}
             {canRetry && <Button leadingIcon={Reload} onClick={confirmRetry} pending={busy === 'Retry'}>Retry unfinished</Button>}
+            {run.config.delivery === 'search' && run.chunks.some((c) => c.jobId) && <Button variant="secondary" leadingIcon={Download} onClick={openExport}>Export results</Button>}
             {!active && !paused && <Button variant={canRetry || canSend ? 'secondary' : 'primary'} leadingIcon={Copy} onClick={() => navigate('/runs/new', { state: runAgainState(run) })}>Run again</Button>}
             <Menu trigger={<IconButton icon={Ellipsis} aria-label="More actions" variant="tertiary" />}>
               <Menu.Item label="Download report (Markdown)" onPress={downloadReport} />
               <Menu.Item label="Show the query each chunk runs" onPress={() => setQueriesOpen(true)} />
+              {run.config.delivery !== 'search' && run.chunks.some((c) => c.jobId) && <Menu.Item label="Export results from Search history" onPress={openExport} />}
               {slowestChunk(run) && <Menu.Item label="Diagnose slowness" onPress={() => setDiagOpen(true)} />}
               {run.status === 'running' && <Menu.Item label="Change parallel searches at a time" onPress={() => setResizeOpen(true)} />}
               {active && <Menu.Item label="Copy settings to a new run" onPress={() => navigate('/runs/new', { state: runAgainState(run) })} />}
@@ -411,6 +418,7 @@ export default function RunDetailPage() {
         navigation={<TabNav aria-label="Run sections" activeKey={tab} items={tabs} />}
       />
       <SaveTemplateModal isOpen={templateOpen} config={run.config} onClose={() => setTemplateOpen(false)} />
+      {exportCandidates && <ExportResultsModal title={`Export results: ${run.config.name}`} fileBase={`${run.config.name}_${run.id}`} candidates={exportCandidates} timeZone={run.config.timeZone} onClose={() => setExportCandidates(undefined)} />}
       <ResizeModal
         run={run}
         isOpen={resizeOpen}

@@ -216,8 +216,23 @@ export default function DocsPage() {
         <p>On Datasets, Search jobs and the Cleanup tabs, type in the filter box to show matching rows, use the pills to show one kind or status, and select a column header to sort by it (again to reverse).</p>
         <h3 id="page-search-jobs">Search jobs</h3>
         <p>
-          Searches started in the app (outside runs), or every Search job you can see. Each row shows the status, query, where it was
-          started, the owner, start time and duration. Open, cancel or delete a job, each after a confirmation.
+          <em>Started in this app</em> lists every search the app started: run chunks (the server-side engine&apos;s and your own),
+          New run&apos;s estimates and searches from a Results tab, a dataset&apos;s Search tab or the job viewer. Cribl tags each with the
+          app&apos;s id; the list reads the newest 600 jobs in your Search history plus the searches the app recorded. <em>All Search jobs I can
+          see</em> lists every Search job you can see. Each row shows the status, query, where it was
+          started, the owner, start time, duration and event count (<em>N of M (limit)</em> when the results limit cut it off). Open,
+          cancel or delete a job, each after a confirmation.
+        </p>
+        <h3 id="export-results">Exporting results from Search history</h3>
+        <p>
+          A Search only run leaves one Search job per chunk. <em>Export results</em> on the run page lists every chunk&apos;s search
+          (the server-side engine&apos;s jobs are owned by the app, so they show under All History in Cribl Search), with whether Cribl
+          still has it and its count. On Search jobs, tick any searches you can see and choose <em>Export results of N</em>, or use a
+          row&apos;s download icon; the job viewer has <em>Export results</em> beside <em>Open in Cribl Search</em>. Download one CSV with
+          every search or one CSV per search, as .csv, .zip or .tgz, optionally with <code>job_id</code>, <code>chunk_start</code>,
+          <code>chunk_end</code> and <code>time_utc</code> columns. Each job keeps at most its Results limit (50,000 by default) and
+          history deletes jobs after its TTL (7 days by default): the export says when a search kept fewer events than it matched,
+          and lists expired ones. The file is built in your browser, up to 1,000,000 rows.
         </p>
         <h3 id="page-cleanup">Cleanup</h3>
         <p>

@@ -15,7 +15,7 @@ import {
   ToggleButtonGroup,
   type Key,
 } from '@capra/core';
-import { ArrowLeft, Copy, Play, Reload, Search, Trash } from '@capra/icons';
+import { ArrowLeft, Copy, Download, Play, Reload, Search, Trash } from '@capra/icons';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { isTerminalJobStatus, type SearchJobInfo } from '../../shared/api';
 import { readOnlyQuery, vtResultsQuery, writesData } from '../../shared/jobs';
@@ -25,6 +25,8 @@ import { searchHistoryUrl, searchJobUrl } from '../lib/criblLinks';
 import { fmtDuration, fmtNum, fmtStamp } from '../lib/format';
 import { ResultsTable, cellText, resultKeys } from './QueryPanel';
 import { confirmWarning, confirmDanger } from '../lib/confirm';
+import ExportResultsModal from './ExportResultsModal';
+import { epochSeconds, type ExportCandidate } from '../../shared/resultsExport';
 
 const PAGE_SIZE = 50;
 const DEFAULT_COLUMNS = 12;
@@ -100,6 +102,7 @@ function JobViewer({ jobId, canGoBack, onBack, onOpen, onClose, onDeleted }: { j
   const [page, setPage] = useState(1);
   const [rows, setRows] = useState<Record<string, unknown>[]>();
   const [total, setTotal] = useState<number>();
+  const [exporting, setExporting] = useState<ExportCandidate[]>();
   const [rowsError, setRowsError] = useState<string>();
   const [loadingRows, setLoadingRows] = useState(false);
   const [view, setView] = useState<View>('table');
@@ -265,6 +268,7 @@ function JobViewer({ jobId, canGoBack, onBack, onOpen, onClose, onDeleted }: { j
   );
 
   return (
+    <>
     <Modal
       isOpen
       size="xl"
@@ -299,6 +303,10 @@ function JobViewer({ jobId, canGoBack, onBack, onOpen, onClose, onDeleted }: { j
                 <Button size="sm" variant="tertiary" appearance="danger" leadingIcon={Trash} onClick={remove}>Delete job</Button>
               </div>
               <div className="row-tight">
+                <Button size="sm" variant="secondary" leadingIcon={Download} disabled={!completed}
+                  onClick={() => setExporting([{ jobId, earliest: epochSeconds(info.earliest), latest: epochSeconds(info.latest), events: total }])}>
+                  Export results
+                </Button>
                 <IconButton icon={Reload} aria-label="Refresh" variant="tertiary" size="sm" onClick={() => { void loadInfo(); void loadRows(page); }} />
                 <IconButton icon={Copy} aria-label="Copy job ID" variant="tertiary" size="sm" onClick={() => void copy(jobId, 'Job ID')} />
                 <Link href={searchJobUrl(jobId)} isExternal>Open in Cribl Search</Link>
@@ -435,5 +443,7 @@ function JobViewer({ jobId, canGoBack, onBack, onOpen, onClose, onDeleted }: { j
         )}
       </div>
     </Modal>
+    {exporting && <ExportResultsModal title={`Export results: ${jobId}`} fileBase={`search-job_${jobId}`} candidates={exporting} onClose={() => setExporting(undefined)} />}
+    </>
   );
 }

@@ -19,10 +19,10 @@ There are three ways to install. All three give you the same app, and upgrading 
 Choose **Import from URL** and paste:
 
 ```
-https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.17/search-splitter-1.3.17.tgz
+https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.18/search-splitter-1.3.18.tgz
 ```
 
-That link installs version 1.3.17. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
+That link installs version 1.3.18. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
 
 ### Option 2: Import from Git
 
@@ -37,10 +37,10 @@ Leave the branch or tag empty. [search-splitter-app](https://github.com/dmaislin
 ### Option 3: Download the release and import from file
 
 1. Open the [latest release](https://github.com/dmaislin-cribl/search-splitter/releases/latest).
-2. Under **Assets**, download `search-splitter-1.3.17.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
+2. Under **Assets**, download `search-splitter-1.3.18.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
 3. In Cribl, choose **Import from file** and select the downloaded `.tgz`.
 
-To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.17.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
+To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.18.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
 
 ### After installing
 
@@ -133,7 +133,7 @@ Search Splitter is a Cribl app for pulling back more data than a single search m
   * Live run page: a timeline strip of every chunk across the time range (select a segment to filter the chunk table), percent done, events per minute, time left, and failures grouped by cause with a one-click retry, even while the run is still going (only the failed chunks are retried). The browser tab title shows progress, and a notice appears when the run finishes.
   * Filters everywhere. Filter runs by name and status (Running, Needs attention, Ready to send), and chunks by status, retries or row limit. Datasets, Search jobs and the Cleanup tabs have a filter box, kind or status pills, and sortable column headers.
   * Fields panel. Open **Fields** to choose exactly what the destination receives. Each row is one field: type the name to send it as and pick which field of each dataset fills it, so `src_ip` from one dataset and `source_ip` from another can both arrive as `source_ip` (the panel suggests such pairs). The first field you add brings `_time` with it, listed first, so events keep their original time; remove it if you really don't want it. The footer shows how the query will end (`| extend … case(dataset==…) | project _time, …`) before you apply it. You can also add a `summarize count() by` a field in one click.
-  * Background searches and a Search jobs page. Every search you start in the app (a run's Results tab, a dataset's Search tab, the job viewer, the first-chunk test) runs as a Cribl Search background job: leaving the page or closing the app never cancels it. Choose **Run in background** to stop waiting; a search still running after 2 minutes moves to the background on its own. **Search jobs** lists those searches, or your whole Cribl Search history, with **Open**, **Cancel** and **Delete** for each job, each after a confirmation.
+  * Background searches and a Search jobs page. Every search you start in the app (a run's Results tab, a dataset's Search tab, the job viewer, the first-chunk test) runs as a Cribl Search background job: leaving the page or closing the app never cancels it. Choose **Run in background** to stop waiting; a search still running after 2 minutes moves to the background on its own. **Search jobs** lists every search the app started (**Started in this app**: run chunks, New run estimates and the searches above, found by the app id Cribl tags them with among the newest 600 jobs in history, plus the ones the app recorded), or your whole Cribl Search history, with **Open**, **Cancel**, **Delete** and a download icon for each job, an **Event count** column, and check boxes to export several jobs' results at once (see Exporting results from Search history).
   * Search job viewer. Select a chunk's search job to open it inside the app (Cribl Search can't be shown in the app's frame). See the job's query, time range, status and results as a table (choose the columns), as events, or as a field summary, page through them, and filter a page. **Rerun read-only** runs the query again without its `export` or `send` stage, so nothing is written twice. **Search these results** queries the job's stored results with `dataset="$vt_results" jobId="…"` without rerunning it.
   * Results tab. Every run that wrote to a dataset has a **Results** tab with a search box and example searches made for that run: its dataset, its `sc_run` tag, the fields it kept with `| project`, and its chunk size. Examples cover the latest events, events over time, a check that every kept field arrived, top values and measures over time, events per chunk attempt, and excluding retried attempts.
   * Delete datasets. Lakehouse datasets and Cribl Lake datasets you created can be deleted from **Datasets**, after you type the dataset name. `main`, the engine metrics datasets, built-in Lake datasets, federated datasets and datasets a run is writing to can't be deleted.
@@ -269,6 +269,23 @@ Some sources are partitioned only by day. Amazon Security Lake stores objects as
 3. Chunks are suggested as whole days, because a shorter chunk lists the whole day again: 24 one-hour chunks would read the same day's objects 24 times. The Recommended approach card says so if you pick shorter chunks, and offers **Use 1-day chunks**.
 
 Event time works with every delivery that writes (Export, Lake cache, Direct to Stream), so a Stream Lake Destination also files events by their own hour. If Cribl refuses the format when the dataset is created, the run creates it with Cribl's defaults (still partitioned by hour) and says so in its log. No new permissions are needed.
+
+### Exporting results from Search history
+
+A Search only run (Summarize or Search a long range) leaves one Cribl Search job per chunk, so its results are spread over many jobs in History. Each job also holds the events it wrote when a writing run keeps its results (tee). To download them:
+
+1. **From a run:** on a Search only run, choose **Export results** at the top of the run page (other runs: the … menu, **Export results from Search history**). The dialog lists every chunk's search, in time order, with its owner (the server-side engine's jobs are owned by the app and show under All History in Cribl Search, so they are listed for everyone who can open the run), whether Cribl still has it, its event count and any note. Completed chunks are ticked; earlier failed attempts, expired jobs and split chunks are not.
+2. **From Search jobs:** tick the searches you want (any owner you can see, under **All Search jobs I can see**) and choose **Export results of N**, or use a row's download icon under **Actions** for just that search. The **Event count** column shows what each job kept, and **N of M (limit)** when the results limit cut it off.
+3. **From the job viewer:** **Export results**, beside **Open in Cribl Search**.
+
+Choose **One CSV with every picked search** or **One CSV per search**, and download as **.csv** (one file, not compressed), **.zip** or **.tgz** (both compressed). Options add `job_id`, `chunk_start` and `chunk_end` columns, and `time_utc`, a readable copy of `_time`. Columns are every field seen, `_time` first. Text that a spreadsheet would run as a formula (starting with `=`, `+`, `@` or `-` and a letter) gets a leading `'`.
+
+What history can give you:
+
+* **Each job keeps at most its Results limit** (`max_results_per_search`: 50,000 by default, up to 10,000,000 per Usage Group, or in the query with `set max_results_per_search=N;`). Cribl reports both counts, so the export says when a search kept fewer events than it matched ("kept 500,000 of 680,590") and lists it under **needs a look**. Rerun that window in smaller chunks, or export to a Lake dataset, to get every event.
+* **Cribl Search history deletes jobs after its TTL** (7 days by default, Settings > Search > Limits > Search history TTL) or when the history is full. Expired searches are listed but can't be exported: run the chunk again.
+* The file is built in your browser and stops at 1,000,000 rows; for more, export to a Lake or Lakehouse dataset instead.
+* Exporting only reads job results. It needs no new permissions.
 
 ### Exploring a dataset
 
@@ -454,7 +471,8 @@ None. The app makes no calls outside Cribl.
 * A scheduled run starts within about a minute of its time, as the platform runs app schedules on a best-effort basis. Schedules need backend functions.
 * Ask Billy uses Cribl's AI endpoints (`/ai/q/kql` and the `cribl_copilot` agent at `/ai/q/agents/cribl_copilot`, falling back to `search_agent`). These are the routes Cribl's own UI calls; they aren't a published public API, so a Cribl upgrade could change them. The conversation isn't saved, and Billy's answers can be wrong.
 * Query tips that move filters into the first line or swap `contains` for `has` can change which events match (letter case, partial words). Their buttons say so.
-* On Search jobs, the "All Search jobs" view is paged by Cribl, so filtering and sorting apply to the loaded page.
+* On Search jobs, the "All Search jobs" view is paged by Cribl, so filtering and sorting apply to the loaded page. "Started in this app" reads the newest 600 jobs in history (plus the searches the app recorded), so older run chunks show only under All Search jobs.
+* Exported results are built in the browser and downloaded through a temporary link. Whether Cribl's app frame lets the download through hasn't been checked on a live workspace yet; if nothing downloads, choose **Download again**, or open the app in its own tab. The Event count column reads one result row per finished job (cached until the page reloads).
 * Several datasets in one run share one query, so filters apply to all of them. Fields can be kept per dataset, except after a `summarize` or `project` earlier in the query, where the picked fields apply to every dataset.
 * Server-side runs advance at least once a minute. The platform runs app schedules on a best-effort basis, so a busy Leader can delay a tick.
 * Without backend functions, new runs can't start. Runs that older builds started on the browser engine still advance only while a tab has the app open; move them with **Run on Cribl**.
@@ -630,7 +648,7 @@ npm run package    # build and pack build/search-splitter-<version>.tgz (bumps t
 |---|---|
 | App Name | Search Splitter |
 | App ID | search-splitter |
-| Version | 1.3.17 |
+| Version | 1.3.18 |
 | Author | David Maislin & Kevin Morris |
 | Support Model | community-built |
 | Support Label | Community Built |

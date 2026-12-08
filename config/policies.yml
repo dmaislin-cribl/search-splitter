@@ -18,7 +18,7 @@ policies:
     actions: ['GET']
   - object: '/m/default_search/search/jobs/*/status'
     actions: ['GET']
-  # Result header (event count) and Lake verify counts
+  # Result header (event count), Lake verify counts, the Search jobs Event count column, and Export results (reads stored results page by page; read-only)
   - object: '/m/default_search/search/jobs/:id/results'
     actions: ['GET']
   - object: '/m/default_search/search/jobs/*/results'

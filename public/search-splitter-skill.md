@@ -164,6 +164,10 @@ To change speed without pausing, use `resize_run` with `concurrency`.
 
 **Same job again:** `list_templates`, then `start_from_template` with `templateId` (and `earliest`/`latest` for another range). It runs the same checks as `start_run`. Templates are saved in the app (Save as template).
 
+**Search jobs, Started in this app:** lists every job Cribl tags with the app's id (run chunks, estimates, app searches) among the newest 600 in history, plus recorded ones; older ones are under All Search jobs.
+
+**Download a Search only run's results:** the agent tools can't download files. Tell the user to open the run and choose **Export results** (or tick jobs on **Search jobs**, or **Export results** in the job viewer): one CSV or one per chunk, as .csv, .zip or .tgz. Each job keeps at most its Results limit (default 50,000) and history deletes jobs after 7 days by default, so export soon, and chunks the export flags as cut off need smaller chunks or a Lake export.
+
 **Why did it fail?** Use `get_run`, look at `failures` and `log`, then `retry_failed_chunks` (confirm). A query Cribl can't parse (a KQL syntax error) fails the first chunk at once, without retries, marks the other chunks "Not started" and ends the run `failed` with Cribl's error: fix the query (New run's **Test query** checks it) and start a new run instead of retrying. Cribl KQL has no exponent numbers: write `1000`, not `1e3`.
 
 ## With the Cribl MCP server

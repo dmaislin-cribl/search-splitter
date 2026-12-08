@@ -161,6 +161,37 @@ export function parseResults(text: string): { rows: Record<string, unknown>[]; t
   return { rows, total };
 }
 
+/** One page of a job's stored results, with what the header line says about the whole job. */
+export interface ResultsPage {
+  rows: Record<string, unknown>[];
+  /** totalEventCount, else persistedEventCount (kept for older callers). */
+  total?: number;
+  finished?: boolean;
+  /** persistedEventCount: the events the job kept, which is what can be read back. */
+  stored?: number;
+  /** totalEventCount: the events the search matched. More than `stored` when the results limit cut it off. */
+  matched?: number;
+  /** Cribl warned MAX_RESULTS_PER_SEARCH (seen live: "You have reached the Usage Group limit"). */
+  limited?: boolean;
+}
+
+/** Reads the header line of a results response (`{"isFinished":…,"job":…}`). */
+export function resultsHeader(text: string): Pick<ResultsPage, 'finished' | 'stored' | 'matched' | 'limited'> {
+  const head = text.split('\n').find((l) => l.includes('"isFinished"'));
+  if (!head) return {};
+  try {
+    const h = JSON.parse(head) as { isFinished?: unknown; persistedEventCount?: unknown; totalEventCount?: unknown; warnings?: Array<{ type?: unknown }> };
+    return {
+      finished: Boolean(h.isFinished),
+      stored: typeof h.persistedEventCount === 'number' ? h.persistedEventCount : undefined,
+      matched: typeof h.totalEventCount === 'number' ? h.totalEventCount : undefined,
+      limited: Array.isArray(h.warnings) && h.warnings.some((w) => w?.type === 'MAX_RESULTS_PER_SEARCH'),
+    };
+  } catch {
+    return {};
+  }
+}
+
 export interface SearchJobInfo {
   id: string;
   query: string;
@@ -379,21 +410,17 @@ export class CriblApi {
   }
 
   /** One page of a job's results, with the total and whether the job is still producing them. */
-  async resultsPage(id: string, offset: number, limit: number): Promise<{ rows: Record<string, unknown>[]; total?: number; finished?: boolean }> {
+  async resultsPage(id: string, offset: number, limit: number): Promise<ResultsPage> {
     const res = await this.call(this.job(id, `/results?offset=${offset}&limit=${limit}`));
     if (!res.ok) return toError(res);
     const text = await res.text();
-    const parsed = parseResults(text);
-    let finished: boolean | undefined;
-    const head = text.split('\n').find((l) => l.includes('"isFinished"'));
-    if (head) {
-      try {
-        finished = Boolean(JSON.parse(head).isFinished);
-      } catch {
-        /* ignore */
-      }
-    }
-    return { ...parsed, finished };
+    return { ...parseResults(text), ...resultsHeader(text) };
+  }
+
+  /** A finished job's counts from its results header (one row read): stored, matched, cut off. */
+  async resultCounts(id: string): Promise<Pick<ResultsPage, 'stored' | 'matched' | 'limited'>> {
+    const r = await this.resultsPage(id, 0, 1);
+    return { stored: r.stored ?? r.total, matched: r.matched, limited: r.limited };
   }
 
   /** Search job history visible to the caller, newest first. */

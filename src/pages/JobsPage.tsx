@@ -16,10 +16,15 @@ import {
   ToggleButtonGroup,
   defineColumns,
 } from '@capra/core';
-import { Reload, Trash } from '@capra/icons';
+import { Download, Reload, Trash } from '@capra/icons';
+import type { Key } from '@capra/core';
+import ExportResultsModal from '../components/ExportResultsModal';
+import { epochSeconds, type ExportCandidate } from '../../shared/resultsExport';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { isTerminalJobStatus, type SearchJobInfo } from '../../shared/api';
-import { writesData } from '../../shared/jobs';
+import { APP_JOBS_SCAN, APP_JOBS_SCAN_PAGE, appIdsOf, appJobs, jobSource, writesData } from '../../shared/jobs';
+
+const APP_ID = appIdsOf(window.CRIBL_APP_ID);
 import type { TrackedJob } from '../../shared/store';
 import { JobLink, useOpenJob } from '../components/JobViewer';
 import { api, store } from '../lib/clients';
@@ -41,8 +46,14 @@ type Row = {
   owner: string;
   started: string;
   duration: string;
+  /** Events the job kept, from its results header ("—" until read). */
+  events: string;
+  eventsN?: number;
   running: boolean;
   writes: boolean;
+  /** The job's own window in epoch seconds, when Cribl gave numbers. */
+  earliest?: number;
+  latest?: number;
   /** Raw values for sorting. */
   startedAt?: number;
   durationMs?: number;
@@ -66,21 +77,38 @@ const columns = defineColumns<Row>([
   { id: 'owner', label: 'Owner', allowsSorting: true },
   { id: 'started', label: 'Started', allowsSorting: true },
   { id: 'duration', label: 'Duration', allowsSorting: true },
+  { id: 'events', label: 'Event count', allowsSorting: true },
 ]);
 
+/** Counts of finished jobs, read once per job (a finished job's results don't change). */
+type Counts = { stored?: number; matched?: number; limited?: boolean; error?: boolean };
+const countCache = new Map<string, Counts>();
+
+function eventsText(c: Counts | undefined, running: boolean): string {
+  if (running) return 'Running…';
+  if (!c) return '…';
+  if (c.error || c.stored === undefined) return '—';
+  const cut = c.limited || (c.matched !== undefined && c.matched > c.stored);
+  return cut && c.matched !== undefined ? `${c.stored.toLocaleString()} of ${c.matched.toLocaleString()} (limit)` : c.stored.toLocaleString();
+}
+
 function toRow(j: SearchJobInfo, tracked?: TrackedJob): Row {
-  const running = !isTerminalJobStatus(j.status);
+  const running = !isTerminalJobStatus(j.status) && j.status !== 'expired';
   const start = j.started ?? j.created ?? tracked?.at;
   return {
     id: j.id,
     status: j.status,
     query: j.query || tracked?.query || '—',
-    source: tracked?.source ?? (/\bsc_run\b|sc_try/.test(j.query) ? 'A run' : '—'),
+    source: jobSource(j, APP_ID, tracked?.source),
     owner: j.status === 'expired' ? '—' : j.appOwned ? 'This app (server-side)' : j.displayUser ?? j.user ?? '—',
     started: fmtStamp(start),
     duration: running ? 'Running…' : fmtDuration(j.completed && start ? j.completed - start : undefined),
+    events: j.status === 'expired' ? '—' : eventsText(countCache.get(j.id), running),
+    eventsN: countCache.get(j.id)?.stored,
     running,
     writes: writesData(j.query || tracked?.query || ''),
+    earliest: epochSeconds(j.earliest),
+    latest: epochSeconds(j.latest),
     startedAt: start,
     durationMs: running ? undefined : j.completed && start ? j.completed - start : undefined,
   };
@@ -99,6 +127,8 @@ export default function JobsPage() {
   const [total, setTotal] = useState<number>();
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(false);
+  const [selected, setSelected] = useState<'all' | Set<Key>>(new Set());
+  const [exporting, setExporting] = useState<ExportCandidate[]>();
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -107,12 +137,21 @@ export default function JobsPage() {
       const tracked = await store.trackedJobs().catch(() => [] as TrackedJob[]);
       const byId = new Map(tracked.map((t) => [t.id, t]));
       if (scope === 'app') {
-        const slice = tracked.slice((page - 1) * PAGE, page * PAGE);
-        const found = slice.length ? (await api.listJobs({ ids: slice.map((t) => t.id), limit: PAGE })).items : [];
-        const info = new Map(found.map((j) => [j.id, j]));
-        // Jobs Cribl no longer has (expired from history) are shown as such and can be removed.
-        setRows(slice.map((t) => toRow(info.get(t.id) ?? { id: t.id, query: t.query, status: 'expired', appOwned: false, raw: {} }, t)));
-        setTotal(tracked.length);
+        // Every job Cribl tags with this app's id (run chunks and the searches the app runs as you),
+        // from the newest APP_JOBS_SCAN jobs in history, plus the searches the app recorded itself.
+        const scanned: SearchJobInfo[] = [];
+        for (let offset = 0; offset < APP_JOBS_SCAN; offset += APP_JOBS_SCAN_PAGE) {
+          const res = await api.listJobs({ limit: APP_JOBS_SCAN_PAGE, offset });
+          scanned.push(...res.items);
+          if (res.items.length < APP_JOBS_SCAN_PAGE) break;
+        }
+        const seen = new Set(scanned.map((j) => j.id));
+        const older = tracked.filter((t) => !seen.has(t.id)).map((t) => t.id);
+        const trackedFound: SearchJobInfo[] = [];
+        for (let i = 0; i < older.length; i += 50) trackedFound.push(...(await api.listJobs({ ids: older.slice(i, i + 50), limit: 50 })).items);
+        const all = appJobs(scanned, tracked, trackedFound, APP_ID);
+        setRows(all.slice((page - 1) * PAGE, page * PAGE).map((j) => toRow(j, byId.get(j.id))));
+        setTotal(all.length);
       } else {
         const res = await api.listJobs({ limit: PAGE, offset: (page - 1) * PAGE });
         setRows(res.items.map((j) => toRow(j, byId.get(j.id))));
@@ -128,12 +167,32 @@ export default function JobsPage() {
   useEffect(() => {
     void load();
   }, [load]);
+  useEffect(() => setSelected(new Set()), [scope, page]);
+
+  // Event count: read each finished job's results header, a few at a time, then refresh the rows.
+  const [countsTick, setCountsTick] = useState(0);
+  useEffect(() => {
+    const todo = (rows ?? []).filter((r) => !r.running && r.status !== 'expired' && !countCache.has(r.id)).map((r) => r.id);
+    if (!todo.length) return;
+    let live = true;
+    (async () => {
+      for (let i = 0; i < todo.length && live; i += 6) {
+        await Promise.all(todo.slice(i, i + 6).map(async (id) => {
+          const c = await api.resultCounts(id).catch(() => ({ error: true }) as Counts);
+          countCache.set(id, c);
+        }));
+        if (live) setCountsTick((t) => t + 1);
+      }
+    })();
+    return () => { live = false; };
+  }, [rows]);
+  const shownRows = useMemo(() => (rows ?? []).map((r) => (countCache.has(r.id) && r.events === '…' ? { ...r, events: eventsText(countCache.get(r.id), r.running), eventsN: countCache.get(r.id)?.stored } : r)), [rows, countsTick]); // eslint-disable-line react-hooks/exhaustive-deps -- counts live in a module cache; the tick says it changed
 
   const [statusPill, setStatusPill] = useState('all');
-  const statusRows = useMemo(() => (statusPill === 'all' ? rows ?? [] : (rows ?? []).filter((r) => (statusPill === 'running' ? r.running : r.status === statusPill))), [rows, statusPill]);
+  const statusRows = useMemo(() => (statusPill === 'all' ? shownRows : shownRows.filter((r) => (statusPill === 'running' ? r.running : r.status === statusPill))), [shownRows, statusPill]);
   const view = useTableView(statusRows, {
-    text: (r) => `${r.id} ${r.status} ${r.query} ${r.source} ${r.owner} ${r.started}`,
-    sortValue: (r, c) => (c === 'started' ? r.startedAt : c === 'duration' ? r.durationMs : r[c as keyof Row]),
+    text: (r) => `${r.id} ${r.status} ${r.query} ${r.source} ${r.owner} ${r.started} ${r.events}`,
+    sortValue: (r, c) => (c === 'started' ? r.startedAt : c === 'duration' ? r.durationMs : c === 'events' ? r.eventsN : r[c as keyof Row]),
   });
   const count = (f: (r: Row) => boolean) => (rows ?? []).filter(f).length;
   const pills = [
@@ -152,6 +211,11 @@ export default function JobsPage() {
     const t = setInterval(() => void load(), 5000);
     return () => clearInterval(t);
   }, [anyRunning, load]);
+
+  const pickedRows = shownRows.filter((r) => selected === 'all' ? view.items.includes(r) : selected.has(r.id));
+  const exportPicked = () =>
+    setExporting(pickedRows.map(toCandidate));
+  const toCandidate = (r: Row): ExportCandidate => ({ jobId: r.id, earliest: r.earliest, latest: r.latest, events: r.eventsN, maybeCutOff: r.events.endsWith('(limit)') });
 
   const cancel = (r: Row) =>
     confirmWarning({
@@ -217,11 +281,18 @@ export default function JobsPage() {
             <Spinner title="Loading search jobs" />
           ) : rows && rows.length === 0 ? (
             <EmptyState illustration="EmptyFolder" title="No search jobs"
-              description={scope === 'app' ? 'Searches from a run\'s Results tab, a dataset\'s Search tab or the job viewer appear here.' : 'Cribl Search has no jobs you can see.'} />
+              description={scope === 'app' ? `No search this app started is among the newest ${APP_JOBS_SCAN} jobs in Cribl Search history: run chunks, estimates and searches from a run's Results tab, a dataset's Search tab or the job viewer appear here.` : 'Cribl Search has no jobs you can see.'} />
           ) : rows ? (
             <>
             <TableFilterBar label="Filter search jobs" value={view.filter} onChange={view.setFilter} shown={view.items.length} total={rows.length} pills={pills} pill={statusPill} onPill={setStatusPill} />
             {(total ?? 0) > PAGE && <Text variant="body-sm-normal" color="subtle">Filtering and sorting apply to the jobs on this page.</Text>}
+            <div className="row-tight">
+              <Button size="sm" variant={pickedRows.length ? 'primary' : 'secondary'} leadingIcon={Download} disabled={!pickedRows.length} onClick={exportPicked}>
+                {pickedRows.length ? `Export results of ${pickedRows.length}` : 'Export results'}
+              </Button>
+              {pickedRows.length > 0 && <Button size="sm" variant="tertiary" onClick={() => setSelected(new Set())}>Clear selection</Button>}
+              <Text variant="body-sm-normal" color="subtle">Tick searches to download their stored results as CSV: one file or one per search, plain or as a .zip or .tgz. Each row&apos;s download icon exports just that search, and a run&apos;s page exports all its chunks at once.</Text>
+            </div>
             {view.items.length === 0 ? (
               <EmptyState illustration="EmptyFolder" title="No jobs match" description="Change the filter or choose All." />
             ) : (
@@ -231,11 +302,15 @@ export default function JobsPage() {
               items={view.items}
               sortDescriptor={view.sortDescriptor}
               onSortChange={view.onSortChange}
-              visibleColumns={['id', 'status', 'query', 'source', 'owner', 'started', 'duration']}
+              visibleColumns={['id', 'status', 'query', 'source', 'owner', 'started', 'duration', 'events']}
               density="compact"
+              selectionMode="multiple"
+              selectedKeys={selected}
+              onSelectionChange={(k) => setSelected(k as 'all' | Set<Key>)}
               renderActionColumn={(r) => (
-                <div className="row-tight">
+                <div className="row-nowrap">
                   {r.status !== 'expired' && <Button size="sm" variant="tertiary" onClick={() => openJob(r.id, { onDeleted: () => void load() })}>Open</Button>}
+                  {r.status !== 'expired' && !r.running && <IconButton icon={Download} size="sm" variant="tertiary" aria-label={`Export results of ${r.id}`} onClick={() => setExporting([toCandidate(r)])} />}
                   {r.running && <Button size="sm" variant="tertiary" appearance="danger" onClick={() => cancel(r)}>Cancel</Button>}
                   <IconButton icon={Trash} size="sm" variant="tertiary" aria-label={`Delete search job ${r.id}`} onClick={() => remove(r)} />
                 </div>
@@ -254,6 +329,7 @@ export default function JobsPage() {
           )}
         </div>
       </div>
+      {exporting && <ExportResultsModal title="Export search results" fileBase={exporting.length === 1 ? `search-job_${exporting[0]!.jobId}` : `search-results_${new Date().toISOString().slice(0, 16).replace(/[-:]/g, '')}`} candidates={exporting} onClose={() => setExporting(undefined)} />}
     </>
   );
 }

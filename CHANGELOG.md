@@ -3,6 +3,23 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.18
+
+- **Export results from Search history.** A Search only run's page has **Export results**: it lists every chunk's search
+  (including the server-side engine's jobs, which Cribl shows under All History), whether Cribl still has it and its count,
+  and downloads the picked ones as one CSV or one CSV per search, as .csv, .zip or .tgz. Optional `job_id`, `chunk_start`,
+  `chunk_end` and `time_utc` columns. Other runs have it in the … menu.
+- **Search jobs: Event count, check boxes and export.** A new **Event count** column shows what each job kept (**N of M
+  (limit)** when the results limit cut it off). Tick any jobs and choose **Export results of N**, or use a row's download icon.
+  The job viewer has **Export results** beside Open in Cribl Search.
+- **Cut-off searches are named.** The export reads Cribl's stored and matched counts and says when a search kept fewer
+  events than it matched, and lists expired searches, so a partial file is never mistaken for a complete one.
+- **Started in this app shows every app search.** It listed only searches recorded from a Results tab, a dataset's Search tab or
+  the job viewer, so run chunks and New run estimates never showed and the view was often empty. It now lists every job Cribl
+  tags with the app's id among the newest 600 in Search history, plus the recorded ones, and **Started from** says
+  **A run (server-side engine)**, **A run**, **New run estimate** or **This app**.
+- Actions on Search jobs stay on one line, and expired jobs no longer show Running… or a Cancel button.
+
 ## 1.3.17
 
 - **Still needed says which step.** New run's Summary groups what blocks Start by the step it is fixed on, each with the

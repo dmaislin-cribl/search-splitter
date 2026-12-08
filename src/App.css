@@ -477,3 +477,4 @@ button.flow-steps-btn:focus-visible { outline: 2px solid token('color.border.foc
 .tile-grid-3 { grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr)); }
 .tile-stack { align-items: stretch; min-inline-size: 0; border: 0; padding: 0; margin: 0; }
 .tile-even { block-size: 100%; box-sizing: border-box; min-inline-size: 0; }
+.row-nowrap { display: flex; flex-wrap: nowrap; align-items: center; gap: token('spacing.xs'); white-space: nowrap; }
