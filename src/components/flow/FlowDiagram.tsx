@@ -1,5 +1,5 @@
 import { Button, Progress, Text, ToggleButtonGroup } from '@capra/core';
-import { PANEL_SIZES, type PanelSize } from '../../lib/collapse';
+import { PANEL_SIZES, PANEL_WIDTH, isPreset, sizeToWidth, widthToSize, type PanelSize } from '../../lib/collapse';
 import { ChevronDown, ChevronUp } from '@capra/icons';
 import type { KeyboardEvent, ReactNode } from 'react';
 import { FLOW_STEPS, METHOD_LABEL, STEP_TITLE, type FlowCell, type FlowModel, type FlowStepId, type FlowStepState } from '../../../shared/flowModel';
@@ -26,7 +26,7 @@ interface Props {
   /** With onToggleCollapsed: a Minimize / Show diagram button in the caption; collapsed shows only the caption. */
   collapsed?: boolean;
   onToggleCollapsed?: () => void;
-  /** With onSizeChange: an S / M / L / Full width picker in the caption. */
+  /** With onSizeChange: S / M / L / Full width presets and a width slider in the caption. */
   size?: PanelSize;
   onSizeChange?: (s: PanelSize) => void;
 }
@@ -123,15 +123,23 @@ export default function FlowDiagram({ model, selected, onSelect, showSteps, badg
   const ratio = ck.source ? Math.min(1, (ck.delivered ?? 0) / ck.source) : ck.delivered !== undefined ? 1 : 0;
 
   return (
-    <figure className={`flow flow-size-${size}${collapsed ? ' is-collapsed' : ''}`}>
+    <figure className={`flow flow-size-${isPreset(size) ? size : 'custom'}${collapsed ? ' is-collapsed' : ''}`}>
       {(badge || title || onToggleCollapsed || onSizeChange) && (
         <div className="row-between flow-caption">
           <Text variant="body-sm-semibold" color="subtle">{title ?? METHOD_LABEL[m.method]}</Text>
           <div className="row-tight">
             {!collapsed && badge}
             {!collapsed && onSizeChange && (
-              <ToggleButtonGroup size="sm" aria-label="Diagram size" disallowEmptySelection selectedKeys={new Set([size])}
-                onSelectionChange={(k) => onSizeChange(([...k][0] as PanelSize) ?? size)} items={PANEL_SIZES} />
+              <>
+                <ToggleButtonGroup size="sm" aria-label="Diagram size" selectedKeys={new Set(isPreset(size) ? [size] : [])}
+                  onSelectionChange={(k) => { const v = [...k][0]; if (isPreset(v)) onSizeChange(v); }} items={PANEL_SIZES} />
+                <label className="flow-width">
+                  <input type="range" className="flow-width-range" aria-label="Diagram width" min={PANEL_WIDTH.min} max={PANEL_WIDTH.max} step={PANEL_WIDTH.step}
+                    value={sizeToWidth(size)} aria-valuetext={size === 'full' ? 'Full width' : `${sizeToWidth(size)} pixels`}
+                    onChange={(e) => onSizeChange(widthToSize(Number(e.target.value)))} />
+                  <Text variant="body-sm-normal" color="subtle" FORCE__className="flow-width-text">{size === 'full' ? 'Full' : `${sizeToWidth(size).toLocaleString('en-US')} px`}</Text>
+                </label>
+              </>
             )}
             {onToggleCollapsed && (
               <Button size="sm" variant="tertiary" leadingIcon={collapsed ? ChevronDown : ChevronUp} aria-expanded={!collapsed} onClick={onToggleCollapsed}>
@@ -143,7 +151,7 @@ export default function FlowDiagram({ model, selected, onSelect, showSteps, badg
       )}
       {!collapsed && (<>
       <div className="flow-scroll">
-          <svg viewBox="0 44 1140 380" className="flow-svg" role="group" aria-label={`${METHOD_LABEL[m.method]}: how this run moves data`}>
+          <svg viewBox="0 44 1140 380" className="flow-svg" style={typeof size === 'number' ? { maxInlineSize: `${size}px` } : undefined} role="group" aria-label={`${METHOD_LABEL[m.method]}: how this run moves data`}>
             <defs>
               <marker id="flow-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
                 <path d="M0,0 L10,5 L0,10 z" className="flow-arrowhead" />

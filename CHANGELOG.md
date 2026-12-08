@@ -3,6 +3,12 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.22
+
+- **Width slider on the flow diagrams.** Beside S, M, L and Full width, a slider sets any width from 480 px up to Full
+  width in 20 px steps (How this run moves data on the run page, New run and Welcome). The app remembers it per user,
+  like the presets; a preset picked earlier still loads.
+
 ## 1.3.21
 
 - **Parallel searches at a time works on the server-side engine.** A run set to 3 at a time could run only 1 when its

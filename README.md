@@ -19,10 +19,10 @@ There are three ways to install. All three give you the same app, and upgrading 
 Choose **Import from URL** and paste:
 
 ```
-https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.21/search-splitter-1.3.21.tgz
+https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.22/search-splitter-1.3.22.tgz
 ```
 
-That link installs version 1.3.21. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
+That link installs version 1.3.22. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
 
 ### Option 2: Import from Git
 
@@ -37,10 +37,10 @@ Leave the branch or tag empty. [search-splitter-app](https://github.com/dmaislin
 ### Option 3: Download the release and import from file
 
 1. Open the [latest release](https://github.com/dmaislin-cribl/search-splitter/releases/latest).
-2. Under **Assets**, download `search-splitter-1.3.21.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
+2. Under **Assets**, download `search-splitter-1.3.22.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
 3. In Cribl, choose **Import from file** and select the downloaded `.tgz`.
 
-To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.21.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
+To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.22.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
 
 ### After installing
 
@@ -199,7 +199,7 @@ Open **Settings** in the app. Every setting is optional and has a safe default.
 10. To catch events that arrive late, set **Recount late data after (minutes)** under **Delivery and checks**. The run page's **Late data** card shows what it found.
 11. If a run seems stuck, open **Health** to see whether the engine is working and what each waiting run is waiting for.
 12. To see every search a run started, its errors and its alert notification, open **Logs** (or a run's … menu, **Logs: searches, errors and alerts**).
-13. The flow diagrams on Welcome, New run and the run page have a size picker (S, M, L, Full width) and **Minimize**. The app remembers both for you.
+13. The flow diagrams on Welcome, New run and the run page have a size picker (S, M, L, Full width), a width slider for any size between (480 px up to Full width, in 20 px steps) and **Minimize**. The app remembers them for you.
 
 ### Exporting to a Lake or Search dataset
 
@@ -660,7 +660,7 @@ npm run package    # build and pack build/search-splitter-<version>.tgz (bumps t
 |---|---|
 | App Name | Search Splitter |
 | App ID | search-splitter |
-| Version | 1.3.21 |
+| Version | 1.3.22 |
 | Author | David Maislin & Kevin Morris |
 | Support Model | community-built |
 | Support Label | Community Built |

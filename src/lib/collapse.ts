@@ -1,16 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { currentUserKey } from './env';
 import { store } from './clients';
 import type { UserPrefs } from '../../shared/store';
 
-export type PanelSize = 'small' | 'medium' | 'large' | 'full';
-export const PANEL_SIZES: { key: PanelSize; text: string }[] = [
-  { key: 'small', text: 'S' },
-  { key: 'medium', text: 'M' },
-  { key: 'large', text: 'L' },
-  { key: 'full', text: 'Full width' },
-];
-const isSize = (v: unknown): v is PanelSize => PANEL_SIZES.some((s) => s.key === v);
+import { parseSize, type PanelSize } from './panelSize';
+export * from './panelSize';
 
 async function savePref(change: (p: UserPrefs) => UserPrefs): Promise<void> {
   const u = await currentUserKey();
@@ -20,7 +14,7 @@ async function savePref(change: (p: UserPrefs) => UserPrefs): Promise<void> {
 
 /**
  * A panel the user can minimize, restore and resize (the flow diagram), remembered per user and
- * place in the app's KV store (prefs/<user>.collapsed / .sizes); never in browser storage.
+ * place in the app's KV store (prefs/<user>.collapsed / .sizes: a preset name or a slider width in pixels); never in browser storage.
  */
 export function usePanelView(key: string, defaultSize: PanelSize = 'medium') {
   const [collapsed, setCollapsed] = useState(false);
@@ -33,8 +27,8 @@ export function usePanelView(key: string, defaultSize: PanelSize = 'medium') {
         if (!live) return;
         const c = p.collapsed?.[key];
         if (typeof c === 'boolean') setCollapsed(c);
-        const s = p.sizes?.[key];
-        if (isSize(s)) setSizeState(s);
+        const s = parseSize(p.sizes?.[key]);
+        if (s !== undefined) setSizeState(s);
       })
       .catch(() => undefined);
     return () => {
@@ -48,9 +42,15 @@ export function usePanelView(key: string, defaultSize: PanelSize = 'medium') {
       return next;
     });
   }, [key]);
+  // The slider calls this on every step it moves, so the KV save waits until it stops.
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(saveTimer.current), []);
   const setSize = useCallback((s: PanelSize) => {
     setSizeState(s);
-    void savePref((p) => ({ ...p, sizes: { ...p.sizes, [key]: s } })).catch(() => undefined);
+    clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(() => {
+      void savePref((p) => ({ ...p, sizes: { ...p.sizes, [key]: String(s) } })).catch(() => undefined);
+    }, 500);
   }, [key]);
   return { collapsed, toggle, size, setSize };
 }

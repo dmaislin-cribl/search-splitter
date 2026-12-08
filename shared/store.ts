@@ -229,7 +229,7 @@ export interface UserPrefs {
   dismissedAlerts?: string[];
   /** Panels this user minimized, by place (for example the flow diagram on New run: "flow:newrun"). */
   collapsed?: Record<string, boolean>;
-  /** Diagram sizes this user picked, by place ("small", "medium", "large" or "full"). */
+  /** Diagram sizes this user picked, by place: "small", "medium", "large", "full", or a slider width in pixels ("1080"). */
   sizes?: Record<string, string>;
 }
 

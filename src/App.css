@@ -236,6 +236,10 @@ body { background: token('color.background.application'); }
 .flow-size-medium .flow-svg { max-inline-size: 900px; }
 .flow-size-large .flow-svg { max-inline-size: 1240px; }
 .flow-size-full .flow-svg { max-inline-size: none; }
+/* The width slider beside the presets (1.3.22); a slider width is set inline on .flow-svg. */
+.flow-width { display: inline-flex; align-items: center; gap: token('spacing.xs'); }
+.flow-width-range { inline-size: 140px; accent-color: token('color.background.accent.solid.default'); cursor: pointer; }
+.flow-width-text { min-inline-size: 5ch; font-variant-numeric: tabular-nums; }
 .flow-box { fill: token('color.background.panel.solid'); stroke-width: 1.5; transition: stroke-width 200ms, opacity 200ms; }
 .flow-head { stroke: none; }
 .flow-head-text { fill: token('color.foreground.default'); font-size: 14px; font-weight: 600; }
