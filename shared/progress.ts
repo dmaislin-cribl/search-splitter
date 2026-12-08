@@ -6,6 +6,7 @@ import { leafChunks } from './chunking.js';
 import { chunksToCount } from './countCheck.js';
 import { alertFireAt, ALERT_LEAD_MS } from './notify.js';
 import { lakeDestinationsOf, LAKE_STAGING_SECONDS, routedTargets } from './streamRouting.js';
+import { lastSentAt, targetDone, waitText } from './arrival.js';
 import type { Run } from './types.js';
 
 /** Cache verify gives up after this (shared/engine/core.ts VERIFY_DEADLINE_MS). */
@@ -17,7 +18,7 @@ const EMAIL_EXTRA_MS = 5 * 60_000;
 
 export interface WaitProgress {
   /** Which wait. */
-  kind: 'count-check' | 'late-check' | 'cache-verify' | 'lake-staging' | 'alert';
+  kind: 'count-check' | 'late-check' | 'cache-verify' | 'lake-staging' | 'lake-arrival' | 'alert';
   /** 0..100, when there is something to measure; otherwise only the text. */
   percent?: number;
   /** One short line: "12 of 40 chunks counted · about 3 min left". */
@@ -52,13 +53,29 @@ export function stagedLakeDestinations(run: Pick<Run, 'config'>): string[] {
   return routedTargets(run.config).flatMap((t) => (t.send.routing ? lakeDestinationsOf(t.send.routing) : []));
 }
 
-/** When the last events went to Stream (direct: the last chunk; Lake cache: the send). */
-function lastSentAt(run: Run): number | undefined {
-  if (run.config.delivery === 'direct') {
-    const at = leafChunks(run.chunks).map((c) => c.completedAt ?? 0);
-    return at.length ? Math.max(...at) || undefined : undefined;
+/** The Lake arrival check: a countdown to when Stream has closed its files, then the counting. */
+export function lakeArrival(run: Run, now: number): WaitProgress | undefined {
+  const ac = run.arrivalCheck;
+  if (!ac || (ac.state !== 'pending' && ac.state !== 'running')) return undefined;
+  const ids = [...new Set(ac.targets.map((t) => t.outputId))].join(', ');
+  if (ac.state === 'pending') {
+    const total = ac.dueAt - ac.sentAt;
+    const leftMs = Math.max(0, ac.dueAt - now);
+    return {
+      kind: 'lake-arrival',
+      percent: total > 0 ? Math.min(100, Math.round(((total - leftMs) / total) * 100)) : undefined,
+      text: `Stream is staging events for ${ids}: the app counts them in Lake in about ${clock(leftMs)} (it waits ${waitText(ac.waitSeconds)} after the last send, then counts once a minute)`,
+      leftMs,
+    };
   }
-  return run.cache?.send === 'completed' ? run.finishedAt : undefined;
+  const done = ac.targets.filter(targetDone).length;
+  const left = ac.giveUpAt ? Math.max(0, ac.giveUpAt - now) : undefined;
+  return {
+    kind: 'lake-arrival',
+    percent: ac.targets.length ? Math.round((done / ac.targets.length) * 100) : undefined,
+    text: `Counting the run's events in Lake: ${done} of ${ac.targets.length} ${ac.targets.length === 1 ? 'dataset' : 'datasets'} complete${ac.nextAt && ac.nextAt > now ? ` · next count in ${clock(ac.nextAt - now)}` : ''}${left !== undefined ? ` · stops waiting in ${clock(left)}` : ''}`,
+    leftMs: left,
+  };
 }
 
 /** Stream's Lake staging: files close LAKE_STAGING_SECONDS after the last events, then are searchable. */
@@ -119,5 +136,5 @@ export function waitProgress(run: Run, now: number): WaitProgress | undefined {
       text: `Waiting for Lake to make every event searchable: ${clock(elapsed)} so far (usually under ${VERIFY_TYPICAL_MS / 60_000} min, at most ${VERIFY_LIMIT_MS / 60_000})${c.verifyCount !== undefined ? `, ${c.verifyCount.toLocaleString('en-US')} counted` : ''}${next}`,
     };
   }
-  return lakeStaging(run, now) ?? alertWait(run, now);
+  return lakeArrival(run, now) ?? lakeStaging(run, now) ?? alertWait(run, now);
 }

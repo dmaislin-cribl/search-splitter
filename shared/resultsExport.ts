@@ -8,8 +8,8 @@ import type { Run } from './types.js';
 
 /** Rows read per results call. */
 export const EXPORT_PAGE_ROWS = 5000;
-/** The browser builds the file in memory, so an export stops at this many rows in total. */
-export const MAX_EXPORT_ROWS = 1_000_000;
+/** A plain .zip (no ZIP64) can't hold a file, or an archive, over this many bytes. */
+export const ZIP_MAX_BYTES = 0xffffffff;
 
 /** One search the user can pick: a chunk's job (from a run) or any job in history. */
 export interface ExportCandidate {
@@ -69,14 +69,6 @@ export function csvCell(v: unknown): string {
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
-/** The columns of several row sets: _time first, then every field in the order first seen. */
-export function csvColumns(rowSets: Array<Record<string, unknown>[]>): string[] {
-  const seen = new Set<string>();
-  for (const rows of rowSets) for (const r of rows) for (const k of Object.keys(r)) seen.add(k);
-  const cols = [...seen];
-  return cols.includes('_time') ? ['_time', ...cols.filter((c) => c !== '_time')] : cols;
-}
-
 /** Epoch seconds or ms as ISO 8601 UTC, '' when it isn't a time. */
 export function isoTime(v: unknown): string {
   const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN;
@@ -93,26 +85,65 @@ export interface CsvOptions {
   readableTime?: boolean;
 }
 
-export interface CsvPart {
-  candidate: ExportCandidate;
-  rows: Record<string, unknown>[];
-}
+/**
+ * One CSV file written as its rows arrive, so an export has no row limit: each page of rows becomes
+ * encoded text in a Blob straight away (Chrome and Edge keep large Blobs on disk) and the row
+ * objects are dropped. Columns are the ones seen so far, `_time` first; a field first seen in a later
+ * page is added at the end, so earlier rows simply have fewer fields (read as empty). The header,
+ * written last, lists every column.
+ */
+export class CsvStream {
+  private fields: string[] = [];
+  private seen = new Set<string>();
+  private parts: Blob[] = [];
+  private enc = new TextEncoder();
+  rows = 0;
+  bytes = 0;
 
-/** CSV text for one or more searches' rows, as string pieces (a Blob takes them without joining). */
-export function toCsv(parts: CsvPart[], opts: CsvOptions = {}): string[] {
-  const fields = csvColumns(parts.map((p) => p.rows));
-  const extra = opts.sourceColumns ? ['job_id', 'chunk_start', 'chunk_end'] : [];
-  const withTime = opts.readableTime && fields.includes('_time') ? ['_time', 'time_utc', ...fields.slice(1)] : fields;
-  const header = [...extra, ...withTime];
-  const out: string[] = [header.map(csvCell).join(',') + '\r\n'];
-  for (const p of parts) {
-    const src = opts.sourceColumns ? [p.candidate.jobId, isoTime(p.candidate.earliest), isoTime(p.candidate.latest)] : [];
-    for (const r of p.rows) {
-      const vals = withTime.map((c) => (c === 'time_utc' ? isoTime(r._time) : r[c]));
-      out.push([...src, ...vals].map(csvCell).join(',') + '\r\n');
-    }
+  private opts: CsvOptions;
+
+  constructor(opts: CsvOptions = {}) {
+    this.opts = opts;
   }
-  return out;
+
+  /** Adds one page of a search's rows. */
+  add(candidate: ExportCandidate, rows: Record<string, unknown>[]): void {
+    if (!rows.length) return;
+    const fresh: string[] = [];
+    for (const r of rows) for (const k of Object.keys(r)) if (!this.seen.has(k)) { this.seen.add(k); fresh.push(k); }
+    if (!this.fields.length && fresh.includes('_time')) {
+      fresh.splice(fresh.indexOf('_time'), 1);
+      fresh.unshift('_time');
+    }
+    this.fields.push(...fresh);
+    const src = this.opts.sourceColumns ? [candidate.jobId, isoTime(candidate.earliest), isoTime(candidate.latest)] : [];
+    const readable = this.opts.readableTime;
+    let text = '';
+    for (const r of rows) {
+      const vals: unknown[] = [...src];
+      for (const f of this.fields) {
+        vals.push(r[f]);
+        if (readable && f === '_time') vals.push(isoTime(r._time));
+      }
+      text += vals.map(csvCell).join(',') + '\r\n';
+    }
+    const data = this.enc.encode(text);
+    this.bytes += data.length;
+    this.rows += rows.length;
+    this.parts.push(new Blob([data]));
+  }
+
+  /** The header line for every column seen. */
+  header(): string {
+    const extra = this.opts.sourceColumns ? ['job_id', 'chunk_start', 'chunk_end'] : [];
+    const cols = this.fields.flatMap((f) => (this.opts.readableTime && f === '_time' ? ['_time', 'time_utc'] : [f]));
+    return [...extra, ...cols].map(csvCell).join(',') + '\r\n';
+  }
+
+  /** The finished file. */
+  blob(): Blob {
+    return new Blob([this.enc.encode(this.header()), ...this.parts], { type: 'text/csv;charset=utf-8' });
+  }
 }
 
 /** A file name safe on every OS. */
@@ -133,10 +164,11 @@ export function partFileName(c: ExportCandidate, index: number): string {
   return `${n}${when}_${safeFileName(c.jobId)}.csv`;
 }
 
-// --- ZIP (stored, no compression): enough for CSVs, no dependency ---------------------------------
+// --- Archives, built from Blobs so they never sit in memory as one array ---------------------------
 
 let crcTable: Uint32Array | undefined;
-export function crc32(data: Uint8Array): number {
+/** Continues a CRC-32 (start with 0) over more bytes. */
+export function crc32Update(crc: number, data: Uint8Array): number {
   if (!crcTable) {
     crcTable = new Uint32Array(256);
     for (let i = 0; i < 256; i++) {
@@ -145,9 +177,24 @@ export function crc32(data: Uint8Array): number {
       crcTable[i] = c >>> 0;
     }
   }
-  let crc = 0xffffffff;
-  for (let i = 0; i < data.length; i++) crc = crcTable[(crc ^ data[i]!) & 0xff]! ^ (crc >>> 8);
-  return (crc ^ 0xffffffff) >>> 0;
+  let c = (crc ^ 0xffffffff) >>> 0;
+  for (let i = 0; i < data.length; i++) c = crcTable[(c ^ data[i]!) & 0xff]! ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+export function crc32(data: Uint8Array): number {
+  return crc32Update(0, data);
+}
+
+/** CRC-32 of a Blob, read as a stream. */
+export async function crc32Blob(blob: Blob): Promise<number> {
+  const reader = blob.stream().getReader();
+  let crc = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return crc;
+    crc = crc32Update(crc, value);
+  }
 }
 
 function dosTime(d: Date): { time: number; date: number } {
@@ -159,24 +206,37 @@ function dosTime(d: Date): { time: number; date: number } {
 
 export interface ZipEntry {
   name: string;
-  /** The file's bytes. */
-  data: Uint8Array<ArrayBuffer>;
+  /** The file. */
+  blob: Blob;
+  /** CRC-32 of the file (crc32Blob). */
+  crc: number;
   /** The same bytes deflated (raw DEFLATE, no zlib header), when the caller compressed them. */
-  deflated?: Uint8Array<ArrayBuffer>;
+  deflated?: Blob;
 }
 
-/** A .zip of the files: deflated when `deflated` is given (and smaller), else stored. Returns the pieces for a Blob. */
-export function zipFiles(files: ZipEntry[], now = new Date()): Uint8Array<ArrayBuffer>[] {
+/** Why a .zip can't be made: it needs ZIP64 (over 4 GB, or over 65,535 files). */
+export function zipTooLarge(entries: Array<{ blob: Blob; deflated?: Blob }>): string | undefined {
+  const body = (e: { blob: Blob; deflated?: Blob }) => (e.deflated && e.deflated.size < e.blob.size ? e.deflated.size : e.blob.size);
+  const total = entries.reduce((n, e) => n + body(e) + 200, 0);
+  if (entries.length > 0xffff || entries.some((e) => e.blob.size >= ZIP_MAX_BYTES) || total >= ZIP_MAX_BYTES) {
+    return 'This export is over 4 GB, more than a .zip can hold. Choose .csv or .tgz instead.';
+  }
+  return undefined;
+}
+
+/** A .zip of the files: deflated where that is smaller, else stored. Throws when it needs ZIP64. */
+export function zipBlob(files: ZipEntry[], now = new Date()): Blob {
+  const tooLarge = zipTooLarge(files);
+  if (tooLarge) throw new Error(tooLarge);
   const enc = new TextEncoder();
   const { time, date } = dosTime(now);
-  const out: Uint8Array<ArrayBuffer>[] = [];
+  const out: BlobPart[] = [];
   const central: Uint8Array<ArrayBuffer>[] = [];
   let offset = 0;
   for (const f of files) {
     const name = enc.encode(f.name);
-    const crc = crc32(f.data);
-    const useDeflate = !!f.deflated && f.deflated.length < f.data.length;
-    const body = useDeflate ? f.deflated! : f.data;
+    const useDeflate = !!f.deflated && f.deflated.size < f.blob.size;
+    const body = useDeflate ? f.deflated! : f.blob;
     const method = useDeflate ? 8 : 0;
     const local = new DataView(new ArrayBuffer(30));
     local.setUint32(0, 0x04034b50, true);
@@ -185,9 +245,9 @@ export function zipFiles(files: ZipEntry[], now = new Date()): Uint8Array<ArrayB
     local.setUint16(8, method, true);
     local.setUint16(10, time, true);
     local.setUint16(12, date, true);
-    local.setUint32(14, crc, true);
-    local.setUint32(18, body.length, true);
-    local.setUint32(22, f.data.length, true);
+    local.setUint32(14, f.crc, true);
+    local.setUint32(18, body.size, true);
+    local.setUint32(22, f.blob.size, true);
     local.setUint16(26, name.length, true);
     local.setUint16(28, 0, true);
     out.push(new Uint8Array(local.buffer), name, body);
@@ -199,13 +259,13 @@ export function zipFiles(files: ZipEntry[], now = new Date()): Uint8Array<ArrayB
     cd.setUint16(10, method, true);
     cd.setUint16(12, time, true);
     cd.setUint16(14, date, true);
-    cd.setUint32(16, crc, true);
-    cd.setUint32(20, body.length, true);
-    cd.setUint32(24, f.data.length, true);
+    cd.setUint32(16, f.crc, true);
+    cd.setUint32(20, body.size, true);
+    cd.setUint32(24, f.blob.size, true);
     cd.setUint16(28, name.length, true);
     cd.setUint32(42, offset, true);
     central.push(new Uint8Array(cd.buffer), name);
-    offset += 30 + name.length + body.length;
+    offset += 30 + name.length + body.size;
   }
   const cdSize = central.reduce((n, b) => n + b.length, 0);
   const end = new DataView(new ArrayBuffer(22));
@@ -214,42 +274,51 @@ export function zipFiles(files: ZipEntry[], now = new Date()): Uint8Array<ArrayB
   end.setUint16(10, files.length, true);
   end.setUint32(12, cdSize, true);
   end.setUint32(16, offset, true);
-  return [...out, ...central, new Uint8Array(end.buffer)];
+  return new Blob([...out, ...central, new Uint8Array(end.buffer)], { type: 'application/zip' });
 }
 
-/** Stored (uncompressed) zip. */
-export function zipStore(files: Array<{ name: string; data: Uint8Array<ArrayBuffer> }>, now = new Date()): Uint8Array<ArrayBuffer>[] {
-  return zipFiles(files, now);
+/** Largest size ustar's 11 octal digits hold; bigger files use the GNU base-256 size field. */
+const TAR_OCTAL_MAX = 8 ** 11 - 1;
+
+/** One ustar header block; a size over 8 GB uses GNU base-256. */
+export function tarHeader(name: string, size: number, mtime: number): Uint8Array<ArrayBuffer> {
+  const enc = new TextEncoder();
+  const field = (h: Uint8Array, at: number, len: number, text: string) => h.set(enc.encode(text).subarray(0, len), at);
+  const octal = (n: number, len: number) => n.toString(8).padStart(len - 1, '0') + '\0';
+  const h = new Uint8Array(512);
+  field(h, 0, 100, name);
+  field(h, 100, 8, octal(0o644, 8));
+  field(h, 108, 8, octal(0, 8));
+  field(h, 116, 8, octal(0, 8));
+  if (size <= TAR_OCTAL_MAX) field(h, 124, 12, octal(size, 12));
+  else {
+    // GNU base-256: high bit set, the size big-endian in the field's remaining bytes.
+    h[124] = 0x80;
+    let n = size;
+    for (let i = 135; i > 124; i--) { h[i] = n % 256; n = Math.floor(n / 256); }
+  }
+  field(h, 136, 12, octal(mtime, 12));
+  h.fill(0x20, 148, 156); // checksum counts as spaces
+  h[156] = 0x30; // regular file
+  field(h, 257, 6, 'ustar\0');
+  field(h, 263, 2, '00');
+  let sum = 0;
+  for (const b of h) sum += b;
+  field(h, 148, 8, sum.toString(8).padStart(6, '0') + '\0 ');
+  return h;
 }
 
 /** A POSIX ustar archive of the files (gzip it for a .tgz). Names over 100 bytes are cut. */
-export function tarFiles(files: Array<{ name: string; data: Uint8Array<ArrayBuffer> }>, now = new Date()): Uint8Array<ArrayBuffer>[] {
-  const enc = new TextEncoder();
-  const out: Uint8Array<ArrayBuffer>[] = [];
+export function tarBlob(files: Array<{ name: string; blob: Blob }>, now = new Date()): Blob {
+  const out: BlobPart[] = [];
   const mtime = Math.floor(now.getTime() / 1000);
-  const field = (h: Uint8Array, at: number, len: number, text: string) => h.set(enc.encode(text).subarray(0, len), at);
-  const octal = (n: number, len: number) => n.toString(8).padStart(len - 1, '0') + '\0';
   for (const f of files) {
-    const h = new Uint8Array(512);
-    field(h, 0, 100, f.name);
-    field(h, 100, 8, octal(0o644, 8));
-    field(h, 108, 8, octal(0, 8));
-    field(h, 116, 8, octal(0, 8));
-    field(h, 124, 12, octal(f.data.length, 12));
-    field(h, 136, 12, octal(mtime, 12));
-    h.fill(0x20, 148, 156); // checksum counts as spaces
-    h[156] = 0x30; // regular file
-    field(h, 257, 6, 'ustar\0');
-    field(h, 263, 2, '00');
-    let sum = 0;
-    for (const b of h) sum += b;
-    field(h, 148, 8, sum.toString(8).padStart(6, '0') + '\0 ');
-    out.push(h, f.data);
-    const pad = (512 - (f.data.length % 512)) % 512;
+    out.push(tarHeader(f.name, f.blob.size, mtime), f.blob);
+    const pad = (512 - (f.blob.size % 512)) % 512;
     if (pad) out.push(new Uint8Array(pad));
   }
   out.push(new Uint8Array(1024));
-  return out;
+  return new Blob(out, { type: 'application/x-tar' });
 }
 
 /** Download formats: a plain CSV (one file only), a .zip or a gzipped tar. */
@@ -263,49 +332,59 @@ export function archiveName(base: string, kind: ArchiveKind): string {
 // --- Reading a job's stored results ---------------------------------------------------------------
 
 export interface FetchResult {
+  /** Rows read (all of them unless `onPage` took them page by page). */
   rows: Record<string, unknown>[];
+  /** How many rows were read. */
+  read: number;
   /** Events the job kept (persistedEventCount): all that can be read back. */
   stored?: number;
   /** Events the search matched (totalEventCount). */
   matched?: number;
   /** The job hit its results limit: Cribl kept only part of what matched. */
   cutOff: boolean;
-  /** Stopped at `maxRows` (the export's row cap), not at the end of the job's results. */
+  /** Stopped at `maxRows`, not at the end of the job's results. */
   capped: boolean;
 }
 
-/** Pages one job's stored results until the end, `maxRows` or `isCurrent()` turning false. */
+/**
+ * Reads every row a job kept, a page at a time. With `onPage` each page goes to the caller and
+ * isn't kept, so memory stays at one page whatever the job holds; `maxRows` is optional (no limit).
+ */
 export async function fetchJobRows(
   api: Pick<CriblApi, 'resultsPage'>,
   jobId: string,
-  opts: { maxRows: number; pageRows?: number; onRows?: (n: number) => void; isCurrent?: () => boolean },
+  opts: { maxRows?: number; pageRows?: number; onRows?: (n: number) => void; onPage?: (rows: Record<string, unknown>[]) => void; isCurrent?: () => boolean } = {},
 ): Promise<FetchResult> {
   const page = opts.pageRows ?? EXPORT_PAGE_ROWS;
+  const max = opts.maxRows ?? Infinity;
   const rows: Record<string, unknown>[] = [];
+  let read = 0;
   let stored: number | undefined;
   let matched: number | undefined;
   let limited = false;
   let capped = false;
   for (;;) {
     if (opts.isCurrent && !opts.isCurrent()) break;
-    const want = Math.min(page, opts.maxRows - rows.length);
-    if (want <= 0) { capped = stored === undefined || rows.length < stored; break; }
-    const res = await api.resultsPage(jobId, rows.length, want);
+    const want = Math.min(page, max - read);
+    if (want <= 0) { capped = stored === undefined || read < stored; break; }
+    const res = await api.resultsPage(jobId, read, want);
     stored = res.stored ?? stored ?? res.total;
     matched = res.matched ?? matched;
     limited ||= !!res.limited;
-    rows.push(...res.rows);
-    opts.onRows?.(rows.length);
-    if (res.rows.length < want || (stored !== undefined && rows.length >= stored)) break;
+    read += res.rows.length;
+    if (opts.onPage) opts.onPage(res.rows);
+    else rows.push(...res.rows);
+    opts.onRows?.(read);
+    if (res.rows.length < want || (stored !== undefined && read >= stored)) break;
   }
   const cutOff = limited || (stored !== undefined && matched !== undefined && matched > stored);
-  return { rows, stored, matched, cutOff, capped };
+  return { rows, read, stored, matched, cutOff, capped };
 }
 
 /** What to tell the user about one search after the export. */
 export function partNote(c: ExportCandidate, r: Pick<FetchResult, 'capped' | 'cutOff' | 'stored' | 'matched'> & { error?: string }): string | undefined {
   if (r.error) return r.error;
-  if (r.capped) return `Stopped at the export's ${MAX_EXPORT_ROWS.toLocaleString()}-row limit.`;
+  if (r.capped) return 'The export stopped before the end of this search\'s results.';
   if (r.cutOff) {
     const counts = r.stored !== undefined && r.matched !== undefined && r.matched > r.stored ? ` Cribl kept ${r.stored.toLocaleString()} of ${r.matched.toLocaleString()} matching events.` : '';
     return `This search hit its results limit (max_results_per_search), so its results are incomplete.${counts} Rerun the window in smaller chunks, or export to a Lake dataset, to get every event.`;

@@ -191,6 +191,8 @@ export function needsEngine(run: Run): boolean {
   if (run.streamSetup?.some((s) => s.cleanup === 'pending' || s.cleanup === 'running') && FINISHED.has(run.status)) return true;
   // ...and checks, for up to a day, for the commit and deploy that make that cleanup live.
   if (run.streamSetup?.some((s) => s.cleanupUncommitted && s.cleanup === 'completed' && s.cleanupWatchUntil !== undefined) && FINISHED.has(run.status)) return true;
+  // The Lake arrival check: minutes, not days, so the run stays active until it is done.
+  if ((run.arrivalCheck?.state === 'pending' || run.arrivalCheck?.state === 'running') && FINISHED.has(run.status)) return true;
   // A late recount in progress. A pending one waits idle: the backend wakes it from its marker
   // (lateWakeKey), so a long wait costs nothing per tick; the browser engine has no markers.
   if (run.lateCheck?.state === 'running' && FINISHED.has(run.status)) return true;

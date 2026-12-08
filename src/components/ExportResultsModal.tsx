@@ -2,12 +2,12 @@ import { Alert, Button, Checkbox, Modal, Pill, Progress, Radio, RadioGroup, Spin
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, type SearchJobInfo } from '../../shared/api';
 import {
-  EXPIRED_TEXT, MAX_EXPORT_ROWS, archiveName, fetchJobRows, partFileName, partNote, pickedByDefault, safeFileName, tarFiles, toCsv, zipFiles,
-  type ArchiveKind, type CsvPart, type ExportCandidate,
+  CsvStream, EXPIRED_TEXT, archiveName, crc32Blob, fetchJobRows, partFileName, partNote, pickedByDefault, safeFileName, tarBlob, zipBlob, zipTooLarge,
+  type ArchiveKind, type ExportCandidate,
 } from '../../shared/resultsExport';
 import type { TimeZoneMode } from '../../shared/types';
 import { api } from '../lib/clients';
-import { deflateRaw, gzip } from '../lib/compress';
+import { deflateRawBlob, gzipBlob } from '../lib/compress';
 import { fmtTime } from '../lib/format';
 import { JobLink } from './JobViewer';
 import { jobOwner, type JobRunInfo } from '../../shared/jobs';
@@ -134,7 +134,10 @@ export default function ExportResultsModal({ title, fileBase, candidates, timeZo
     setError(undefined);
     setOutcomes(undefined);
     if (file) { URL.revokeObjectURL(file.url); setFile(undefined); }
-    const parts: CsvPart[] = [];
+    const opts = { sourceColumns, readableTime };
+    // One CSV for everything, or one per search: rows go into it page by page, so there is no row limit.
+    const single = layout === 'single' ? new CsvStream(opts) : undefined;
+    const files: Array<{ name: string; csv: CsvStream }> = [];
     const out: Outcome[] = [];
     let total = 0;
     try {
@@ -143,44 +146,43 @@ export default function ExportResultsModal({ title, fileBase, candidates, timeZo
         setProgress({ done: i, rows: total, current: c.jobId });
         if (!history?.get(c.jobId)) { out.push({ jobId: c.jobId, rows: 0, note: EXPIRED_TEXT }); continue; }
         try {
+          const csv = single ?? new CsvStream(opts);
           const r = await fetchJobRows(api, c.jobId, {
-            maxRows: MAX_EXPORT_ROWS - total,
             isCurrent: () => live.current,
+            onPage: (rows) => csv.add(c, rows),
             onRows: (n) => setProgress({ done: i, rows: total + n, current: c.jobId }),
           });
-          total += r.rows.length;
-          parts.push({ candidate: c, rows: r.rows });
-          out.push({ jobId: c.jobId, rows: r.rows.length, note: partNote(c, r) });
-          if (r.capped) break;
+          total += r.read;
+          if (!single && r.read) files.push({ name: partFileName(c, i), csv });
+          out.push({ jobId: c.jobId, rows: r.read, note: partNote(c, r) });
         } catch (e) {
           const gone = e instanceof ApiError && e.status === 404;
           out.push({ jobId: c.jobId, rows: 0, note: gone ? EXPIRED_TEXT : `Could not read: ${e instanceof Error ? e.message : String(e)}` });
         }
       }
       setProgress({ done: picked.length, rows: total });
-      if (!parts.length) { setOutcomes(out); setError('Nothing to export: none of the picked searches had results Cribl still keeps.'); return; }
-      const opts = { sourceColumns, readableTime };
-      const enc = new TextEncoder();
-      const base = safeFileName(fileBase);
-      const files = layout === 'single'
-        ? [{ name: `${base}.csv`, data: enc.encode(toCsv(parts, opts).join('')) }]
-        : parts.map((p, i) => ({ name: partFileName(p.candidate, i), data: enc.encode(toCsv([p], opts).join('')) }));
+      if (single?.rows) files.push({ name: `${safeFileName(fileBase)}.csv`, csv: single });
+      if (!files.length) { setOutcomes(out); setError('Nothing to export: none of the picked searches had results Cribl still keeps.'); return; }
+      const blobs = files.map((f) => ({ name: f.name, blob: f.csv.blob() }));
       const name = archiveName(fileBase, fileKind);
       let note: string | undefined;
       if (fileKind === 'csv') {
-        setFile({ url: download([files[0]!.data], name, 'text/csv;charset=utf-8'), name, rows: total });
+        setFile({ url: download([blobs[0]!.blob], name, 'text/csv;charset=utf-8'), name, rows: total });
       } else if (fileKind === 'zip') {
+        const tooLarge = zipTooLarge(blobs);
+        if (tooLarge) { setOutcomes(out); setError(tooLarge); return; }
         setProgress({ done: picked.length, rows: total, current: 'compressing' });
-        const entries = await Promise.all(files.map(async (f) => ({ ...f, deflated: await deflateRaw(f.data) })));
+        const entries = [];
+        for (const b of blobs) entries.push({ ...b, crc: await crc32Blob(b.blob), deflated: await deflateRawBlob(b.blob) });
         if (entries.some((e) => !e.deflated)) note = 'This browser can\'t compress, so the .zip is stored without compression.';
-        setFile({ url: download(zipFiles(entries), name, 'application/zip'), name, rows: total, note });
+        setFile({ url: download([zipBlob(entries)], name, 'application/zip'), name, rows: total, note });
       } else {
         setProgress({ done: picked.length, rows: total, current: 'compressing' });
-        const tar = tarFiles(files);
-        const gz = await gzip(tar);
+        const tar = tarBlob(blobs);
+        const gz = await gzipBlob(tar);
         if (!gz) {
           const tarName = archiveName(fileBase, 'csv').replace(/\.csv$/, '.tar');
-          setFile({ url: download(tar, tarName, 'application/x-tar'), name: tarName, rows: total, note: 'This browser can\'t gzip, so you got an uncompressed .tar.' });
+          setFile({ url: download([tar], tarName, 'application/x-tar'), name: tarName, rows: total, note: 'This browser can\'t gzip, so you got an uncompressed .tar.' });
         } else {
           setFile({ url: download([gz], name, 'application/gzip'), name, rows: total });
         }
@@ -217,7 +219,7 @@ export default function ExportResultsModal({ title, fileBase, candidates, timeZo
           the server-side engine ran are owned by the app and show under All History in Cribl Search; they are listed here too.
         </Text>
         <Alert appearance="info" layout="inline" title="What history keeps">
-          {`Each search keeps at most its Results limit (max_results_per_search; Cribl's default is 50,000), and Cribl Search history deletes jobs after its TTL (7 days by default). Expired searches can't be exported: run the chunk again. The file is built in your browser and stops at ${MAX_EXPORT_ROWS.toLocaleString()} rows.`}
+          {`Each search keeps at most its Results limit (max_results_per_search; Cribl's default is 50,000), and Cribl Search history deletes jobs after its TTL (7 days by default). Expired searches can't be exported: run the chunk again. There is no row limit: rows go into the file page by page as they are read, and Chrome and Edge keep a large file on disk while it is built, so the limit is the free disk space the browser can use. A .zip holds up to 4 GB; choose .csv or .tgz for more.`}
         </Alert>
         {historyError && <Alert appearance="danger" layout="inline" title="Could not read Search history">{historyError}</Alert>}
         {!history && !historyError ? (

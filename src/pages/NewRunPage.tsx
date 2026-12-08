@@ -34,6 +34,7 @@ import { measureWindow } from '../lib/measure';
 import StreamChangesList from '../components/newrun/StreamChangesList';
 import StreamSteps from '../components/StreamSteps';
 import { LATE_RECOUNT_MAX_MINUTES } from '../../shared/countCheck';
+import { LAKE_ARRIVAL_MAX_SECONDS, LAKE_ARRIVAL_MIN_SECONDS, arrivalDelayText, arrivalWaitSeconds, stagedLakeOutputs, waitText } from '../../shared/arrival';
 import { rowLimitApplies } from '../../shared/limits';
 import { lakeNameConflict } from '../../shared/datasets';
 import { cacheDatasetId, newRunId, validateSetup, withDatasetSuffix, type SetupIssue } from '../../shared/runs';
@@ -204,6 +205,9 @@ export default function NewRunPage() {
   const [timeoutMin, setTimeoutMin] = useState(from?.jobTimeoutMinutes ?? settings.jobTimeoutMinutes);
   const [verifyCounts, setVerifyCounts] = useState(!!from?.verifyCounts);
   const [lateRecount, setLateRecount] = useState(from?.lateRecountMinutes ?? 0);
+  // Lake arrival check (routed Lake Destinations only): on unless Run again turned it off.
+  const [lakeArrival, setLakeArrival] = useState(from?.lakeArrivalCheck !== false);
+  const [lakeWait, setLakeWait] = useState(arrivalWaitSeconds({ lakeArrivalWaitSeconds: from?.lakeArrivalWaitSeconds }));
   const [fields, setFields] = useState<ExtraField[]>(from?.extraFields ?? []);
   // Event tags (off unless Run again had them) and the run's own results limit.
   const [tagsOn, setTagsOn] = useState(!!from?.tags?.templates.length);
@@ -419,6 +423,12 @@ export default function NewRunPage() {
     verifyCounts: verifyCounts || undefined,
     lateRecountMinutes: lateRecount > 0 ? lateRecount : undefined,
   };
+  // Only runs routed to a Cribl Lake Destination carry the Lake arrival settings.
+  const stagedLake = stagedLakeOutputs(config);
+  if (stagedLake.length) {
+    if (!lakeArrival) config.lakeArrivalCheck = false;
+    else if (lakeWait !== LAKE_ARRIVAL_MIN_SECONDS) config.lakeArrivalWaitSeconds = lakeWait;
+  }
 
   const issues = checkQuery(query, delivery);
   // Each problem with the step it is fixed on, so Still needed can say where (no step: not yours to fix).
@@ -861,6 +871,7 @@ export default function NewRunPage() {
     }
     const toLake = routedTargets(config).flatMap((t) => (t.send.routing ? lakeDestinationsOf(t.send.routing) : []));
     if (toLake.length) lines.push(lakeStagingText(toLake));
+    if (toLake.length) lines.push(lakeArrival ? arrivalDelayText(config) : `The Lake arrival check is off, so nothing confirms the events reached Lake; search the dataset ${waitText(LAKE_ARRIVAL_MIN_SECONDS)} or more after the run ends. The Stream cleanup still waits ${waitText(LAKE_ARRIVAL_MIN_SECONDS)} after the last send.`);
     if (verifyCounts) lines.push(`Afterwards it counts the source for each chunk (${fmtNum(n)} count searches) and compares with what was delivered. That takes a while; the run page shows a dialog while it checks.`);
     if (lateRecount > 0) lines.push(`${lateRecount} minutes after it finishes, it counts each chunk again (${fmtNum(n)} more count searches) and reports any data that arrived late. Nothing is resent.`);
     if (delivery === 'export') {
@@ -1346,8 +1357,8 @@ export default function NewRunPage() {
                       {`Each count is a search over that chunk's whole window, so it takes about as long as the chunk's own search: ${fmtNum(n)} ${n === 1 ? 'count' : 'counts'}, ${concurrency} at a time, is about ${fmtNum(Math.ceil(n / Math.max(1, concurrency)))} ${Math.ceil(n / Math.max(1, concurrency)) === 1 ? 'round' : 'rounds'} of searches.${
                         delivery === 'lake' || (delivery === 'export' && exportKind === 'lake')
                           ? ' Before counting what was written, the run waits for Lake to make the events searchable: it counts every 30 seconds until two totals match, usually under 5 minutes, at most 15.'
-                          : delivery === 'direct'
-                            ? ' Sends to a Cribl Lake Destination through Stream are staged first: Stream closes those files about 5 minutes after the last events, so Lake shows them later than the count.'
+                          : stagedLake.length
+                            ? ` This compares the source with what Stream accepted. Whether the events reached Lake is the separate Lake arrival check below, which waits ${waitText(lakeWait)} or more after the last send.`
                             : ''
                       } The run page shows a progress bar and the time left while this runs, so a long wait is not a stall.`}
                     </Alert>
@@ -1364,6 +1375,36 @@ export default function NewRunPage() {
                         : '0 = off. Data indexed after a chunk ran is missed; a recount later says which windows gained events.'}
                     />
                   </div>
+                  {stagedLake.length > 0 && (
+                    <div className="stack-xs">
+                      <Checkbox checked={lakeArrival} onChange={(e) => setLakeArrival(e.target.checked)}>Check that the events arrived in Lake</Checkbox>
+                      <Text variant="body-sm-normal" color="subtle">
+                        {`After the last send, the app waits for Stream to close its staged files, then counts the run's events (by sc_route) in each Lake dataset and compares them with what was sent. Adds one count search per Lake dataset (${fmtNum(stagedLake.length)}), repeated once a minute until the events are all there.`}
+                      </Text>
+                      {lakeArrival ? (
+                        <>
+                          <div className="field-pair">
+                            <NumberField
+                              label="Wait after the last send (seconds)"
+                              min={LAKE_ARRIVAL_MIN_SECONDS}
+                              max={LAKE_ARRIVAL_MAX_SECONDS}
+                              step={30}
+                              value={lakeWait}
+                              onChange={(v) => setLakeWait(arrivalWaitSeconds({ lakeArrivalWaitSeconds: Number.isFinite(v) ? v : LAKE_ARRIVAL_MIN_SECONDS }))}
+                              helperText={`At least ${LAKE_ARRIVAL_MIN_SECONDS} (Stream's default Max file open time for a Lake Destination). Raise it if your Destination keeps files open longer; the app also waits longer by itself when it reads a longer Max file open time.`}
+                            />
+                          </div>
+                          <Alert appearance="info" layout="inline" title={`Validation waits at least ${waitText(lakeWait)} after the last send`}>
+                            {arrivalDelayText({ ...config, lakeArrivalWaitSeconds: lakeWait, lakeArrivalCheck: true })}
+                          </Alert>
+                        </>
+                      ) : (
+                        <Alert appearance="warning" layout="inline" title="Nothing checks that the events reached Lake">
+                          {`The run's counts stop at what Stream accepted. Search the Lake dataset yourself ${waitText(LAKE_ARRIVAL_MIN_SECONDS)} or more after the run ends. The Stream cleanup still waits ${waitText(LAKE_ARRIVAL_MIN_SECONDS)} after the last send, so the Lake Destination isn't removed while it holds staged files.`}
+                        </Alert>
+                      )}
+                    </div>
+                  )}
                 </div>
   );
   const limitsPanel = (
@@ -1493,7 +1534,7 @@ export default function NewRunPage() {
     { step: 0, label: 'Data', value: `${queryDatasets.length ? queryDatasets.join(', ') : 'Your query'}: ${query.trim().slice(0, 140)}${query.trim().length > 140 ? '…' : ''}` },
     { step: 1, label: 'Time and chunks', value: timeOk ? `${fmtNum(n)} chunks of ${config.chunkLabel}, ${tzLabel(tz)}${costLine ? `; ${costLine}` : ''}` : 'Not set yet' },
     { step: 2, label: 'How it runs', value: `${concurrency} at a time${tune ? ', throughput tuning on' : ''}, ${retries} ${retries === 1 ? 'retry' : 'retries'} per chunk, timeout ${timeoutMin} minutes${stallMin > 0 ? `, restart after ${stallMin} minutes without progress` : ''}` },
-    { step: 3, label: 'Delivery and checks', value: `${destinationText(config)}${verifyCounts ? '; counts verified against the source' : ''}${lateRecount > 0 ? `; late data recounted after ${lateRecount} minutes` : ''}${tagsOn ? `; tags in ${tagField}` : ''}` },
+    { step: 3, label: 'Delivery and checks', value: `${destinationText(config)}${verifyCounts ? '; counts verified against the source' : ''}${lateRecount > 0 ? `; late data recounted after ${lateRecount} minutes` : ''}${stagedLake.length ? (lakeArrival ? `; Lake arrival checked ${waitText(lakeWait)}+ after the last send` : '; Lake arrival not checked') : ''}${tagsOn ? `; tags in ${tagField}` : ''}` },
     { step: 1, label: 'Estimate', value: costLine ? `${costLine.charAt(0).toUpperCase()}${costLine.slice(1)}` : estimateMs !== undefined ? `At least ${fmtDuration(estimateMs)}, from the test search` : 'Run Test query for an estimate' },
     { step: 4, label: 'Notify', value: config.alert ? `${alertWhenText(config.alert, !!config.lake)}, ${config.alert.notify?.length ? `in the app and to ${config.alert.notify.map(describeTarget).join(', ')}` : 'in the app'}` : 'In the app only' },
   ];

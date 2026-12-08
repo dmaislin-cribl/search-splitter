@@ -12,6 +12,7 @@ import { checkCounts } from './counts.js';
 import { deliverAll, requestDestinationEngines, sendAndCleanup } from './delivery.js';
 import { createExportDataset, verifyExport } from './exports.js';
 import { lateRecountDue, runLateRecount, scheduleLateRecount } from './late.js';
+import { arrivalDue, runArrival, scheduleArrival } from './arrival.js';
 import { checkCleanupLive, cleanupStreamRouting, routingCleanupDue, routingPending, setupStreamRouting } from './stream.js';
 
 export interface StepResult {
@@ -29,7 +30,8 @@ export async function stepRun(input: Run, deps: EngineDeps): Promise<StepResult>
   const alertDue = TERMINAL.has(input.status) && !!input.config.alert && !input.alerted;
   const cleanupDue = TERMINAL.has(input.status) && routingCleanupDue(input, deps.now());
   const lateDue = TERMINAL.has(input.status) && lateRecountDue(input, deps.now());
-  if (input.status !== 'running' && !paused && !sendPending && !cancels && !alertDue && !cleanupDue && !lateDue) return { run: input, changed: false };
+  const arrival = TERMINAL.has(input.status) && arrivalDue(input, deps.now());
+  if (input.status !== 'running' && !paused && !sendPending && !cancels && !alertDue && !cleanupDue && !lateDue && !arrival) return { run: input, changed: false };
 
   const run = clone(input);
   const before = JSON.stringify(run);
@@ -89,6 +91,9 @@ export async function stepRun(input: Run, deps: EngineDeps): Promise<StepResult>
       if (run.config.lake?.destinations?.length) await deliverAll(run, deps);
       else await sendAndCleanup(run, deps);
     }
+    // Routed to a Lake Destination: count the events in Lake once Stream has closed its files.
+    if (TERMINAL.has(run.status)) scheduleArrival(run, deps.now());
+    if (TERMINAL.has(run.status) && arrivalDue(run, deps.now())) await runArrival(run, deps);
     if (TERMINAL.has(run.status) && routingCleanupDue(run, deps.now())) {
       await cleanupStreamRouting(run, deps);
       await checkCleanupLive(run, deps);
@@ -106,6 +111,7 @@ export async function stepRun(input: Run, deps: EngineDeps): Promise<StepResult>
 }
 
 async function finishAfterAlert(run: Run, before: string, now: number, deps: EngineDeps): Promise<StepResult> {
+  if (TERMINAL.has(run.status)) scheduleArrival(run, deps.now());
   if (TERMINAL.has(run.status) && routingCleanupDue(run, deps.now())) {
     await cleanupStreamRouting(run, deps).catch(() => undefined);
     await checkCleanupLive(run, deps).catch(() => undefined);

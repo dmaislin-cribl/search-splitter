@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { resultsHeader } from '../shared/api';
 import {
-  archiveName, crc32, csvCell, csvColumns, epochSeconds, fetchJobRows, isoTime, partFileName, partNote, tarFiles, zipFiles, pickedByDefault, runExportCandidates, toCsv, zipStore,
+  CsvStream, archiveName, crc32, crc32Blob, crc32Update, csvCell, epochSeconds, fetchJobRows, isoTime, partFileName, partNote, tarBlob, tarHeader, zipBlob, zipTooLarge, pickedByDefault, runExportCandidates,
 } from '../shared/resultsExport';
 import type { Chunk } from '../shared/types';
 
@@ -39,21 +39,21 @@ describe('CSV', () => {
     expect(csvCell(null)).toBe('');
   });
 
-  it('unions columns with _time first', () => {
-    expect(csvColumns([[{ host: 'a', _time: 1 }], [{ user: 'u', host: 'b' }]])).toEqual(['_time', 'host', 'user']);
+  it('puts _time first and adds a field first seen in a later page at the end', async () => {
+    const csv = new CsvStream();
+    csv.add({ jobId: 'j' }, [{ host: 'a', _time: 1 }]);
+    csv.add({ jobId: 'j' }, [{ user: 'u', host: 'b', _time: 2 }]);
+    expect((await csv.blob().text()).split('\r\n')).toEqual(['_time,host,user', '1,a', '2,b,u', '']);
+    expect(csv.rows).toBe(2);
   });
 
-  it('writes one file with source columns and a readable time', () => {
-    const text = toCsv(
-      [
-        { candidate: { jobId: 'j1', earliest: 1_700_000_000, latest: 1_700_003_600 }, rows: [{ _time: 1_700_000_001, host: 'a' }] },
-        { candidate: { jobId: 'j2', earliest: 1_700_003_600, latest: 1_700_007_200 }, rows: [{ _time: 1_700_003_601, user: 'u' }] },
-      ],
-      { sourceColumns: true, readableTime: true },
-    ).join('');
-    expect(text.split('\r\n')).toEqual([
+  it('writes one file with source columns and a readable time', async () => {
+    const csv = new CsvStream({ sourceColumns: true, readableTime: true });
+    csv.add({ jobId: 'j1', earliest: 1_700_000_000, latest: 1_700_003_600 }, [{ _time: 1_700_000_001, host: 'a' }]);
+    csv.add({ jobId: 'j2', earliest: 1_700_003_600, latest: 1_700_007_200 }, [{ _time: 1_700_003_601, user: 'u' }]);
+    expect((await csv.blob().text()).split('\r\n')).toEqual([
       'job_id,chunk_start,chunk_end,_time,time_utc,host,user',
-      'j1,2023-11-14T22:13:20.000Z,2023-11-14T23:13:20.000Z,1700000001,2023-11-14T22:13:21.000Z,a,',
+      'j1,2023-11-14T22:13:20.000Z,2023-11-14T23:13:20.000Z,1700000001,2023-11-14T22:13:21.000Z,a',
       'j2,2023-11-14T23:13:20.000Z,2023-11-15T00:13:20.000Z,1700003601,2023-11-14T23:13:21.000Z,,u',
       '',
     ]);
@@ -70,17 +70,19 @@ describe('CSV', () => {
   });
 });
 
-describe('zipStore', () => {
-  it('computes the standard CRC-32', () => {
-    expect(crc32(new TextEncoder().encode('hello'))).toBe(0x3610a686);
+describe('zip', () => {
+  it('computes the standard CRC-32, in one go or in pieces, and over a Blob stream', async () => {
+    const hello = new TextEncoder().encode('hello');
+    expect(crc32(hello)).toBe(0x3610a686);
+    expect(crc32Update(crc32Update(0, hello.subarray(0, 2)), hello.subarray(2))).toBe(0x3610a686);
+    expect(await crc32Blob(new Blob([hello.subarray(0, 1), hello.subarray(1)]))).toBe(0x3610a686);
   });
 
-  it('writes local headers, a central directory and the end record', () => {
+  it('writes local headers, a central directory and the end record', async () => {
     const data = new TextEncoder().encode('a,b\r\n1,2\r\n');
-    const parts = zipStore([{ name: 'x.csv', data }, { name: 'y.csv', data }], new Date('2026-12-08T14:00:00Z'));
-    const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-    let o = 0;
-    for (const p of parts) { all.set(p, o); o += p.length; }
+    const blob = new Blob([data]);
+    const zip = zipBlob([{ name: 'x.csv', blob, crc: crc32(data) }, { name: 'y.csv', blob, crc: crc32(data) }], new Date('2026-12-08T14:00:00Z'));
+    const all = new Uint8Array(await zip.arrayBuffer());
     const v = new DataView(all.buffer);
     expect(v.getUint32(0, true)).toBe(0x04034b50);
     const end = all.length - 22;
@@ -111,6 +113,15 @@ describe('fetchJobRows', () => {
     expect(r.rows).toHaveLength(12);
     expect(r.capped).toBe(false);
     expect(api.calls).toEqual([[0, 5], [5, 5], [10, 5]]);
+  });
+
+  it('has no row limit by default and hands each page over without keeping it', async () => {
+    const api = fake(2_500_000);
+    let seen = 0;
+    const r = await fetchJobRows(api, 'j', { pageRows: 100_000, onPage: (rows) => { seen += rows.length; } });
+    expect(seen).toBe(2_500_000);
+    expect(r).toMatchObject({ read: 2_500_000, capped: false });
+    expect(r.rows).toHaveLength(0);
   });
 
   it('stops at the row cap and says so', async () => {
@@ -148,12 +159,13 @@ describe('resultsHeader', () => {
 });
 
 describe('archives', () => {
-  const bytes = (parts: Uint8Array[]) => { const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let o = 0; for (const p of parts) { all.set(p, o); o += p.length; } return all; };
-
-  it('marks deflated zip entries (method 8) and keeps stored ones when deflating does not help', () => {
+  it('marks deflated zip entries (method 8) and keeps stored ones when deflating does not help', async () => {
     const data = new TextEncoder().encode('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
-    const small = new Uint8Array([1, 2, 3]) as Uint8Array<ArrayBuffer>;
-    const all = bytes(zipFiles([{ name: 'a.csv', data, deflated: new Uint8Array([9, 9]) }, { name: 'b.csv', data: small, deflated: new Uint8Array([1, 2, 3, 4]) }]));
+    const small = new Uint8Array([1, 2, 3]);
+    const all = new Uint8Array(await zipBlob([
+      { name: 'a.csv', blob: new Blob([data]), crc: crc32(data), deflated: new Blob([new Uint8Array([9, 9])]) },
+      { name: 'b.csv', blob: new Blob([small]), crc: crc32(small), deflated: new Blob([new Uint8Array([1, 2, 3, 4])]) },
+    ]).arrayBuffer());
     const v = new DataView(all.buffer);
     expect(v.getUint16(8, true)).toBe(8);
     expect(v.getUint32(18, true)).toBe(2);
@@ -162,9 +174,26 @@ describe('archives', () => {
     expect(v.getUint16(second + 8, true)).toBe(0);
   });
 
-  it('writes ustar headers with a valid checksum, padding and the end blocks', () => {
+  it('refuses a .zip over 4 GB (no ZIP64) and says to use .csv or .tgz', () => {
+    const big = { size: 5 * 1024 ** 3 } as Blob;
+    expect(zipTooLarge([{ blob: big }])).toMatch(/over 4 GB[^]*\.csv or \.tgz/);
+    expect(zipTooLarge([{ blob: new Blob(['x']) }])).toBeUndefined();
+    expect(() => zipBlob([{ name: 'a', blob: big, crc: 0 }])).toThrow(/over 4 GB/);
+  });
+
+  it('writes a tar size over 8 GB in GNU base-256', () => {
+    const size = 10 * 1024 ** 3;
+    const h = tarHeader('big.csv', size, 0);
+    expect(h[124]).toBe(0x80);
+    let n = 0;
+    for (let i = 125; i < 136; i++) n = n * 256 + h[i]!;
+    expect(n).toBe(size);
+    expect(new TextDecoder().decode(tarHeader('small.csv', 1234, 0).subarray(124, 135))).toBe((1234).toString(8).padStart(11, '0'));
+  });
+
+  it('writes ustar headers with a valid checksum, padding and the end blocks', async () => {
     const data = new TextEncoder().encode('x\r\n1\r\n');
-    const all = bytes(tarFiles([{ name: 'a.csv', data }], new Date('2026-12-08T14:00:00Z')));
+    const all = new Uint8Array(await tarBlob([{ name: 'a.csv', blob: new Blob([data]) }], new Date('2026-12-08T14:00:00Z')).arrayBuffer());
     expect(all.length).toBe(512 + 512 + 1024);
     const text = (a: number, n: number) => new TextDecoder().decode(all.subarray(a, a + n)).replace(/\0.*$/s, '');
     expect(text(0, 100)).toBe('a.csv');

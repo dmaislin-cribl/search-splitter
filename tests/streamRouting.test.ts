@@ -556,7 +556,13 @@ describe('stream routing: Cribl Lake Destinations', () => {
     expect(t.g.outputs.get('search_splitter_lake_fw_replay')).toMatchObject({ type: 'cribl_lake', destPath: 'fw_replay', storageLocationId: 'cribl_lake' });
     const router = t.g.outputs.get('search_splitter_r1_send')!;
     expect((router.rules as Array<{ output: string }>).map((x) => x.output)).toEqual(['splunk_hec', 'search_splitter_lake_fw_replay']);
-    const done = await t.until((x) => x.status !== 'running');
+    const ended = await t.until((x) => x.status !== 'running');
+    // Stream still holds staged files for the Lake Destination: cleanup waits for the Lake arrival check.
+    expect(ended.arrivalCheck?.state).toBe('pending');
+    expect(ended.streamSetup![0].cleanup).toBe('pending');
+    expect(t.g.outputs.has('search_splitter_lake_fw_replay')).toBe(true);
+    const done = await t.until((x) => x.streamSetup![0].cleanup === 'completed', 30_000);
+    expect(done.arrivalCheck?.state).toBe('completed');
     expect(done.streamSetup![0]).toMatchObject({ cleanup: 'completed', removedOutputs: ['search_splitter_lake_fw_replay'], cleanupUncommitted: true });
     expect(t.g.outputs.has('search_splitter_r1_send')).toBe(false);
     expect(t.g.outputs.has('search_splitter_lake_fw_replay')).toBe(false);
@@ -570,7 +576,7 @@ describe('stream routing: Cribl Lake Destinations', () => {
     await t.store.saveRun(t.run);
     await t.until((x) => x.streamSetup![0].state === 'ready');
     t.g.routes = { ...t.g.routes, routes: [...t.g.routes.routes, { id: 'human_lake', filter: 'true', output: 'search_splitter_lake_web' }] };
-    const done = await t.until((x) => x.status !== 'running');
+    const done = await t.until((x) => x.status !== 'running' && x.streamSetup![0].cleanup !== 'pending', 30_000);
     expect(done.streamSetup![0].removedOutputs).toBeUndefined();
     expect(t.g.outputs.has('search_splitter_lake_web')).toBe(true);
     expect(done.log.some((l) => /Kept search_splitter_lake_web: another Route or Output Router still sends to it/.test(l.message))).toBe(true);

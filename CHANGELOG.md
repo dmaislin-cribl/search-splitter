@@ -3,6 +3,25 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.20
+
+- **Lake arrival check for data sent through Stream to Lake.** A run that routes to a Cribl Lake Destination (one the app
+  creates or an existing one) now checks that its events reached Lake. Stream stages those events in files and writes each
+  file to Lake only when it closes (Max file open time, 300 seconds by default), so the check always waits at least 300
+  seconds after the last send, longer when you set **Wait after the last send** higher or the Destination keeps its files
+  open longer. Then it counts the run's events (by `sc_route`) in each Lake dataset once a minute, for up to 10 minutes, and
+  compares with what was sent. On by default; turn it off under **Delivery and checks**.
+- **The delay is spelled out.** New run, the Start confirmation, the run page's dialog and countdown, the Validation tab and
+  the AI tools all say how long the check adds. The run finishes as before, but its verdict stays **Not fully verified**
+  until the count is in, and **Events arrived in Lake** needs review when events are still missing.
+- **Stream cleanup waits for the staged files.** Cleanup can remove the Lake Destination the run created, so it now waits
+  for the arrival check (or 300 seconds after the last send when the check is off) instead of starting as the run ends.
+
+- **Export results has no row limit.** It used to stop at 1,000,000 rows. Now each page of results is written to the file
+  as it arrives instead of being held in memory (Chrome and Edge keep large files on disk), so exports of millions of rows
+  work; .zip and .tgz are compressed by streaming too. A .zip holds up to 4 GB: for a bigger export the app asks you to
+  choose .csv or .tgz.
+
 ## 1.3.19
 
 - **Owner shows who ran the run.** The server-side engine searches as the app, so Cribl records the user `search-splitter`

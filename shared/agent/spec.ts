@@ -3,6 +3,7 @@
 // agent behaves like one started from the form with the same choices.
 
 import { LATE_RECOUNT_MAX_MINUTES } from '../countCheck.js';
+import { LAKE_ARRIVAL_MAX_SECONDS, LAKE_ARRIVAL_MIN_SECONDS, stagedLakeOutputs } from '../arrival.js';
 import { DEFAULT_LAUNCH_GAP_SECONDS, DEFAULT_STALL_MINUTES } from '../flow.js';
 import { chunkLabel, type ChunkUnit } from '../chunking.js';
 import { CUSTOM_URL_GROUP, lakeOutputId } from '../query.js';
@@ -184,6 +185,10 @@ export interface RunSpec {
   verifyCounts?: boolean;
   /** Minutes after the run to count each chunk again and report data that arrived late (0 = off). */
   lateRecountMinutes?: number;
+  /** Routed to a Cribl Lake Destination: count the run's events in Lake after Stream's staging (default true). */
+  checkLakeArrival?: boolean;
+  /** Seconds to wait after the last send before counting in Lake (at least 300, the default). */
+  lakeArrivalWaitSeconds?: number;
 }
 
 const REL = /^-(\d+(?:\.\d+)?)\s*(s|m|h|d|w)$/i;
@@ -231,6 +236,9 @@ export function configFromSpec(spec: RunSpec, settings: Settings, opts: { runId:
   if (latest === undefined) errors.push(`Can't read the end time "${spec.latest}".`);
   if (spec.lateRecountMinutes !== undefined && !(spec.lateRecountMinutes >= 0 && spec.lateRecountMinutes <= LATE_RECOUNT_MAX_MINUTES)) {
     errors.push(`lateRecountMinutes must be between 0 and ${LATE_RECOUNT_MAX_MINUTES} (7 days).`);
+  }
+  if (spec.lakeArrivalWaitSeconds !== undefined && !(spec.lakeArrivalWaitSeconds >= LAKE_ARRIVAL_MIN_SECONDS && spec.lakeArrivalWaitSeconds <= LAKE_ARRIVAL_MAX_SECONDS)) {
+    errors.push(`lakeArrivalWaitSeconds must be between ${LAKE_ARRIVAL_MIN_SECONDS} and ${LAKE_ARRIVAL_MAX_SECONDS}: Stream writes a staged file to Lake only when it closes, ${LAKE_ARRIVAL_MIN_SECONDS} seconds after it opened by default.`);
   }
   const delivery: SpecDelivery = spec.delivery ?? 'search';
   if (!SPEC_DELIVERIES.includes(delivery)) errors.push(`Delivery must be one of ${SPEC_DELIVERIES.join(', ')}.`);
@@ -317,5 +325,9 @@ export function configFromSpec(spec: RunSpec, settings: Settings, opts: { runId:
     verifyCounts: spec.verifyCounts || undefined,
     lateRecountMinutes: spec.lateRecountMinutes || undefined,
   };
+  if (stagedLakeOutputs(config).length) {
+    if (spec.checkLakeArrival === false) config.lakeArrivalCheck = false;
+    else if (spec.lakeArrivalWaitSeconds !== undefined && spec.lakeArrivalWaitSeconds !== LAKE_ARRIVAL_MIN_SECONDS) config.lakeArrivalWaitSeconds = Math.round(spec.lakeArrivalWaitSeconds);
+  }
   return { config, errors: [] };
 }

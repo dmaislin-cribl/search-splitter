@@ -239,7 +239,7 @@ export default function DocsPage() {
           every search or one CSV per search, as .csv, .zip or .tgz, optionally with <code>job_id</code>, <code>chunk_start</code>,
           <code>chunk_end</code> and <code>time_utc</code> columns. Each job keeps at most its Results limit (50,000 by default) and
           history deletes jobs after its TTL (7 days by default): the export says when a search kept fewer events than it matched,
-          and lists expired ones. The file is built in your browser, up to 1,000,000 rows.
+          and lists expired ones. There is no row limit: the file is built in your browser a page at a time; a .zip holds up to 4 GB, so choose .csv or .tgz for more.
         </p>
         <h3 id="page-cleanup">Cleanup</h3>
         <p>
@@ -699,8 +699,13 @@ export default function DocsPage() {
           </li>
           <li>
             <strong>Lake data arrives about 5 minutes later.</strong> A Cribl Lake Destination stages events in files on the Worker
-            Nodes and writes each file when it closes, after 300 seconds by default (<em>Max file open time</em>). Search the Lake
-            dataset about 5 minutes after a chunk sends; the run&apos;s own counts don&apos;t wait for it.
+            Nodes and writes each file when it closes, after 300 seconds by default (<em>Max file open time</em>). The
+            <em> Lake arrival check</em> (on by default, under Delivery and checks) waits for it: at least 300 seconds after the last send,
+            longer if you set <em>Wait after the last send</em> higher or the Destination keeps files open longer. Then it counts the
+            run&apos;s events in each Lake dataset (by <code>sc_route</code>) once a minute, for up to 10 minutes, and compares them with
+            what was sent. The run finishes as before, but its verdict stays <em>Not fully verified</em> until the count is in, and the
+            Stream cleanup waits too, so the Lake Destination isn&apos;t removed while it still holds staged files. Turning the check off
+            leaves nothing confirming the events reached Lake; cleanup still waits 300 seconds.
           </li>
           <li>
             <strong>Check before you start.</strong> When you pick a Worker Group, New run checks it (read-only): which of the files you
@@ -932,6 +937,12 @@ export default function DocsPage() {
           <strong>Refresh counts from Cribl</strong> appears when some completed chunks have no recorded figures (runs from older builds, or
           metrics Cribl hadn&apos;t published yet). It reads them from each chunk&apos;s search job again, without rerunning anything, and says
           how many it updated and how many Cribl no longer has. The figures come from Cribl Search, so they don&apos;t show what the destination received.
+        </p>
+        <p>
+          <strong>Events arrived in Lake</strong>, for runs routed to a Cribl Lake Destination through Stream, waits at least 300
+          seconds after the last send (Stream writes a staged file only when it closes), then counts the run&apos;s events in each Lake
+          dataset once a minute for up to 10 minutes. It shows <em>Waiting</em> with a countdown until then, needs review when fewer
+          events arrived than were sent, and shows <em>Off</em> when the check was turned off.
         </p>
         <p>
           <strong>Details</strong> on a row shows everything recorded about the chunk: its window, status, attempts and re-runs, counts,

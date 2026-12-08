@@ -57,7 +57,7 @@ export function lakeDestinationsOf(r: Pick<StreamRouting, 'outputs' | 'lakeOutpu
 /** Why events sent through Stream show up in Lake minutes later. */
 export function lakeStagingText(ids: string[]): string {
   const which = ids.length === 1 ? `the Cribl Lake Destination ${ids[0]}` : `the Cribl Lake Destinations ${ids.join(', ')}`;
-  return `Events sent to ${which} are staged first: Stream collects them in files on its Worker Nodes and writes each file to Lake when it closes, after ${LAKE_STAGING_SECONDS} seconds by default (Max file open time on the Destination). So events can take about ${LAKE_STAGING_SECONDS / 60} minutes to show in the Lake dataset after a chunk sends them, and a little longer to be searchable. The run's own counts don't wait for this; search the dataset after that delay.`;
+  return `Events sent to ${which} are staged first: Stream collects them in files on its Worker Nodes and writes each file to Lake when it closes, after ${LAKE_STAGING_SECONDS} seconds by default (Max file open time on the Destination). So events can take about ${LAKE_STAGING_SECONDS / 60} minutes to show in the Lake dataset after a chunk sends them, and a little longer to be searchable. The Lake arrival check (on by default) waits at least that long after the last send before it counts the run's events in Lake, so the run's Validation verdict comes a few minutes after the run finishes.`;
 }
 export { MAX_ROUTED_OUTPUTS };
 /** After deploying, wait this long for the group to report the new version before starting anyway. */

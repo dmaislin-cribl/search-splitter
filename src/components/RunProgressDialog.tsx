@@ -2,6 +2,7 @@ import { Button, Modal, Progress, Spinner, Text } from '@capra/core';
 import { useEffect, useState } from 'react';
 import { configFiles, lakeStagingText, routedTargets, lakeDestinationsOf, shortFiles, touchesOutputs } from '../../shared/streamRouting';
 import { waitProgress } from '../../shared/progress';
+import { ARRIVAL_SETTLE_MS, LAKE_ARRIVAL_MIN_SECONDS, waitText } from '../../shared/arrival';
 import type { Run } from '../../shared/types';
 import StreamSteps from './StreamSteps';
 
@@ -65,6 +66,16 @@ export function slowStep(run: Run, now = Date.now()): ProgressStep | undefined {
       note: lakeNote(holding.map((s) => s.key)),
       action: true,
       streamSteps: holding.map((s) => ({ group: s.group, variant: 'hold' as const, files: s.awaiting === 'deploy' ? [] : s.commitFiles ?? configFiles(s.group, { router: touchesOutputs(s), input: !!s.enabledSource }), others: s.othersUndeployed })),
+    };
+  }
+
+  const ac = run.arrivalCheck;
+  if (finished && ac && (ac.state === 'pending' || ac.state === 'running')) {
+    const ids = [...new Set(ac.targets.map((t) => t.outputId))].join(', ');
+    return {
+      key: `${run.id}:lake-arrival`,
+      title: 'Waiting for the events to land in Lake',
+      text: `The run has sent everything. Stream stages events for ${ids} in files on its Workers and writes each file to Lake only when it closes, so the app waits ${waitText(ac.waitSeconds)} after the last send (Max file open time, ${LAKE_ARRIVAL_MIN_SECONDS} seconds by default), then counts the run's events in each Lake dataset once a minute until they are all there, for up to ${ARRIVAL_SETTLE_MS / 60_000} minutes. Until then the Validation verdict is Not fully verified and the Stream cleanup waits. You can close this and the app keeps going.`,
     };
   }
 

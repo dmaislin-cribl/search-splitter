@@ -8,9 +8,11 @@ import { failBatch } from './delivery.js';
 import { reactivateRouting, routingRetryDone, watchCleanup } from './stream.js';
 import { refreshCounts } from './refresh.js';
 
-/** A retried run counts again from scratch, including its late recount. */
+/** A retried run counts again from scratch, including its late recount and its Lake arrival check
+ * (it sends again, so the wait starts from its new last send). */
 function clearLateCheck(run: Run): void {
   delete run.lateCheck;
+  delete run.arrivalCheck;
   for (const c of run.chunks) delete c.late;
 }
 

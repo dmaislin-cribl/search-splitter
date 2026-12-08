@@ -5,6 +5,8 @@ import type { RoutesTable } from '../streamRouting.js';
 import type { Run, StreamRouting, StreamSetup } from '../types.js';
 import { CREATE_RETRY_MS, type EngineDeps, backoffMs, createLakeDatasetLogged, errMessage, isTransient, layoutText, log, permissionHint } from './core.js';
 import { setFinal } from './step.js';
+import { arrivalHolding } from './arrival.js';
+import { LAKE_ARRIVAL_MIN_SECONDS, lastSentAt, stagedLakeOutputs } from '../arrival.js';
 
 function routingOf(run: Run, s: StreamSetup): StreamRouting | undefined {
   return routedTargets(run.config).find((t) => t.key === s.key)?.send.routing;
@@ -15,8 +17,21 @@ export function routingPending(run: Run): StreamSetup[] {
   return (run.streamSetup ?? []).filter((s) => s.state === 'pending');
 }
 
+/**
+ * Stream stages events for a Lake Destination and writes each file only when it closes, so cleanup
+ * (which can remove the Lake Destinations the run created) waits until the Lake arrival check is done,
+ * or, with the check off, LAKE_ARRIVAL_MIN_SECONDS after the last send.
+ */
+export function cleanupHeldForLake(run: Run, now: number): boolean {
+  if (arrivalHolding(run)) return true;
+  if (run.arrivalCheck || !stagedLakeOutputs(run.config).length) return false;
+  const sent = lastSentAt(run);
+  return !!sent && sent + LAKE_ARRIVAL_MIN_SECONDS * 1000 > now;
+}
+
 export function routingCleanupDue(run: Run, now: number): boolean {
-  return (run.streamSetup ?? []).some((s) => ((s.cleanup === 'pending' || s.cleanup === 'running') && (s.retryAt ?? 0) <= now) || cleanupWatchDue(s, now));
+  const held = cleanupHeldForLake(run, now);
+  return (run.streamSetup ?? []).some((s) => (!held && (s.cleanup === 'pending' || s.cleanup === 'running') && (s.retryAt ?? 0) <= now) || cleanupWatchDue(s, now));
 }
 
 /** How long the app checks for the commit and deploy that make a cleanup live. */
@@ -343,6 +358,12 @@ export async function changeRoutingTable(deps: Pick<EngineDeps, 'api'>, group: s
  * (command cleanupStream) tries again.
  */
 export async function cleanupStreamRouting(run: Run, deps: EngineDeps): Promise<void> {
+  if (cleanupHeldForLake(run, deps.now())) {
+    if (!run.log.some((l) => l.message.startsWith('Stream cleanup waits'))) {
+      log(run, deps.now(), 'info', 'Stream cleanup waits until the events have landed in Lake: Stream writes staged files to a Lake Destination only when they close, and the cleanup can remove that Destination.');
+    }
+    return;
+  }
   for (const s of run.streamSetup ?? []) {
     if (s.cleanup !== 'pending' && s.cleanup !== 'running') continue;
     const now = deps.now();

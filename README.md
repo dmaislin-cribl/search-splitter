@@ -19,10 +19,10 @@ There are three ways to install. All three give you the same app, and upgrading 
 Choose **Import from URL** and paste:
 
 ```
-https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.19/search-splitter-1.3.19.tgz
+https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.20/search-splitter-1.3.20.tgz
 ```
 
-That link installs version 1.3.19. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
+That link installs version 1.3.20. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
 
 ### Option 2: Import from Git
 
@@ -37,10 +37,10 @@ Leave the branch or tag empty. [search-splitter-app](https://github.com/dmaislin
 ### Option 3: Download the release and import from file
 
 1. Open the [latest release](https://github.com/dmaislin-cribl/search-splitter/releases/latest).
-2. Under **Assets**, download `search-splitter-1.3.19.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
+2. Under **Assets**, download `search-splitter-1.3.20.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
 3. In Cribl, choose **Import from file** and select the downloaded `.tgz`.
 
-To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.19.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
+To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.20.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
 
 ### After installing
 
@@ -103,6 +103,7 @@ Search Splitter is a Cribl app for pulling back more data than a single search m
   * Split a run that is too big. When the chunks are over the per-run maximum, **Start N runs** creates parts that cover exactly the range. Choose how they start: back to back, staggered N minutes apart, or all at once. Lake parts each get their own cache.
   * Staggered and cascading starts. New run recommends how to start, from the searches already running and your Usage Group's concurrent-search limit. A single run can start now, in N minutes, or after another run finishes. Schedules can spread each start by a stable 0 to N minutes, so schedules due at the same time don't launch together.
   * Verify counts against the source (option). After the chunks finish, the app counts what the query matches in each chunk's window and compares it with what the chunk delivered: exact per chunk for Lake caches and tagged exports, the send metrics for Direct to Stream. Mismatches show on the Validation tab and in the chunk table, and stop a Lake cache's automatic delivery.
+  * Lake arrival check (on by default for runs routed to a Cribl Lake Destination through Stream). Stream stages those events and writes each file to Lake only when it closes, so the app waits at least 300 seconds after the last send (more if you ask, or if the Destination's **Max file open time** is longer), then counts the run's events in each Lake dataset by `sc_route` once a minute for up to 10 minutes and compares with what was sent. This adds at least 5 minutes before the run is fully verified, and New run says how much; the run's Stream cleanup waits for it too.
   * Approval for big runs. Runs over the thresholds in Settings (1 TB read or 24 hours of searching by default) must be approved by typing the run name; the run records who approved it.
   * Stream routing. Direct to Stream (and each Stream destination of a Lake cache run) checks the Worker Group's Cribl HTTP Source (`in_cribl_http`, port 10200), where `send` delivers: it must exist, be on and send to Routes, and the run can turn it on if you ask. Then choose **Route to Destinations** and pick one or more of the group's Destinations: when the run starts, before anything sends, it adds one passthru Route at the top of the Routing table that matches only its own events (they carry `sc_route`), to that Destination or, for several, through one Output Router. The run itself never commits or deploys: it is then **on hold**, and a dialog and the run page say which files to commit and which group to deploy. Choose **Review, commit and deploy** to see the diff and commit and deploy from the app, or do it in Stream. The run starts sending by itself once the group runs that version. When the run finishes, fails or is stopped, the server-side engine removes everything the run added (the Route, the router and the Lake Destinations it created), or disables or keeps the Route, as you chose; you commit and deploy once more to finish. The run page's **Stream routing** card offers **Clean up now** when a cleanup failed or a Route was kept. **I'll set up Stream myself** changes nothing in Stream and shows the filter to copy into your own Route. QuickConnect isn't used, because it redirects a whole Source. Choose a reusable Route for repeated or scheduled runs: the first run adds it, later runs to the same Destinations reuse it with nothing to commit, and it stays until you remove it in Stream. Before Start it checks the group for uncommitted and undeployed changes and tells you what your commit and deploy would bring along. It can also route into a Cribl Lake dataset (new or existing) through a Lake Destination it creates, or to an existing Lakehouse Destination.
   * Safe Routing table changes. Only one run at a time changes a Worker Group's Routing table (a lease in the app's KV store), and every write is read back. If someone else saved Routes at the same moment, the app applies its Route again on top of their table, up to three times, and otherwise waits and tries later. Every Stream write is checked against the app's own ids (`search_splitter_*`) before it is sent.
@@ -286,7 +287,7 @@ What history can give you:
 
 * **Each job keeps at most its Results limit** (`max_results_per_search`: 50,000 by default, up to 10,000,000 per Usage Group, or in the query with `set max_results_per_search=N;`). Cribl reports both counts, so the export says when a search kept fewer events than it matched ("kept 500,000 of 680,590") and lists it under **needs a look**. Rerun that window in smaller chunks, or export to a Lake dataset, to get every event.
 * **Cribl Search history deletes jobs after its TTL** (7 days by default, Settings > Search > Limits > Search history TTL) or when the history is full. Expired searches are listed but can't be exported: run the chunk again.
-* The file is built in your browser and stops at 1,000,000 rows; for more, export to a Lake or Lakehouse dataset instead.
+* There is no row limit. The file is built in your browser a page at a time (Chrome and Edge keep large files on disk, not in memory), so an export of millions of rows works; it takes as long as reading them from Cribl. A **.zip** holds up to 4 GB: for more, choose .csv or .tgz.
 * Exporting only reads job results. It needs no new permissions.
 
 ### Exploring a dataset
@@ -319,7 +320,7 @@ Before Start, the confirmation lists exactly what the run changes in each Worker
 
 Dialogs that only say the app is working (such as **Checking the Lake cache**) close by themselves after 15 seconds and the run carries on; ones that ask you to commit and deploy stay open. Whenever you need to act in Stream, the app shows numbered steps: **1. Open Worker Group G in Stream** (a link to the group's Routes page, where Commit & Deploy is), **2. Commit** the listed files (with **Copy commit message**), **3. Deploy G**, then the app carries on by itself. They are on the Start confirmation (as a preview), in the dialog, on the run page's Stream routing card and on the Cleanup page. A banner at the top of every page, **Stream needs you: commit and deploy**, names each group and the runs waiting on it. The run page shows a dialog when you need to act in Stream (**Commit and deploy in Stream to start sending**, and **… to finish the cleanup**), and the Runs list marks the run **On hold**. Close the dialog any time; the run keeps waiting. Count checks show a **Checking the counts** dialog the same way (also **Recounting late data** and **Checking the Lake cache**), with a progress bar and the time left. One wait that follows another takes over the open dialog, and once you close a wait dialog the run's later waits only show on the page.
 
-**Lake data arrives about 5 minutes later.** A Cribl Lake Destination stages events in files on the Worker Nodes and writes each file to Lake when it closes, after 300 seconds by default (**Max file open time** on the Destination). So events sent through Stream to a Lake Destination (one the app creates, or an existing `cribl_lake` one you pick) can take about 5 minutes to appear in the Lake dataset, and a little longer to be searchable. New run, the Start confirmation, the dialog and the run's Stream routing card say so, and after the last events the run page counts down the staging time. The run's own counts use what `send` reported, so they don't wait for it.
+**Lake data arrives about 5 minutes later.** A Cribl Lake Destination stages events in files on the Worker Nodes and writes each file to Lake when it closes, after 300 seconds by default (**Max file open time** on the Destination). So events sent through Stream to a Lake Destination (one the app creates, or an existing `cribl_lake` one you pick) can take about 5 minutes to appear in the Lake dataset, and a little longer to be searchable. New run, the Start confirmation, the dialog and the run's Stream routing card say so, and after the last events the run page counts down the staging time. The run's own counts use what `send` reported; the **Lake arrival check** (on by default) is what waits for the staging. It waits at least 300 seconds after the last send (**Wait after the last send** in New run raises it, never lower; it also waits longer by itself when the Destination's Max file open time is longer), then counts the run's events in each Lake dataset (`dataset="<ds>" | where sc_route == "<marker>" | summarize n=count()`) once a minute until they match what was sent, for up to 10 minutes. The run finishes as before, but its Validation verdict stays **Not fully verified** until then, and the Stream cleanup waits too, so the Lake Destination the run created isn't removed while it still holds staged files. With a reusable Route the marker is shared by every run using it, so the count can include their events. A Pipeline that removes `sc_route` makes the count read 0.
 
 The run page's **Stream routing** card shows the Route, Output Router, Lake Destinations, what you need to commit and deploy, and its cleanup, with **Clean up now** when a cleanup failed or a Route was kept. After the cleanup it lists what was removed (and whether that is live yet) and what was kept: for each Lake dataset the run created, **Kept: Lake dataset X holds the replayed events** with a link to open it in **Datasets**, where **Delete dataset** removes it after you type its name.
 
@@ -356,6 +357,7 @@ The run page's **Validation** tab reconciles a run chunk by chunk.
 * **Chunk by chunk.** Each chunk's verdict (Verified, Needs review or Not verified) with its reason, its counts and its search job.
 * **First and last events.** On any chunk, two read-only searches over its window (the run's query without its send or export, sorted by `_time`, 5 events each way). The app says whether the events fall inside the window, start included and end excluded. Events outside it usually mean a time-zone or `_time` problem. Nothing is sent or written.
 * **Refresh counts from Cribl.** Shown when completed chunks have no recorded figures (runs from older builds, or metrics Cribl hadn't published yet). It reads them from each chunk's search job again without rerunning anything, and says how many it updated and how many Cribl no longer has.
+* **Events arrived in Lake.** For runs routed to a Cribl Lake Destination through Stream: waits at least 300 seconds after the last send for Stream to close its staged files, then counts the run's events in each Lake dataset once a minute (up to 10 minutes) and compares with what was sent. Shows **Waiting** until then; fewer events than sent needs review. **Off** when you turned the check off in New run.
 * **Details.** On any chunk: its window, status, attempts and re-runs, counts, data read, search time, its search jobs (current, earlier attempt, source count), what Validation found and the chunk's own log lines. **Download this chunk's log** saves them; **Download the run's log** at the top saves the whole run's log as tab-separated text.
 * **Re-run.** On a chunk that isn't verified and has finished, failed or stopped, and as **Re-run the chunks that need review** for all of them. A dialog first says what it does to the data. Search only: the new job replaces the old, nothing is sent. Lake cache not yet sent: the window is searched into the cache again with a new attempt tag and only the new attempt is delivered, so no duplicates. Direct to Stream and exports: the chunk's events are delivered again, so the destination gets the ones it already has twice; the button reads **Re-run and send duplicates**, and the run's log records who asked. A Lake cache that was already sent can't be re-run in place (it would send every chunk again); **Run this window again** opens New run with the run's settings for just that window. The earlier search job stays openable and exportable, and the run's counts and source checks are worked out again. Re-run isn't available through the AI tools.
 
@@ -484,7 +486,7 @@ None. The app makes no calls outside Cribl.
 ## Troubleshooting
 
 ### Events routed to a Lake Destination aren't in the dataset yet
-Stream stages them for up to 300 seconds (the Destination's **Max file open time**) before writing to Lake. Search the dataset about 5 minutes after the chunk sent them. Lower **Max file open time** on the Destination if you need them sooner, at the cost of more, smaller files.
+Stream stages them for up to 300 seconds (the Destination's **Max file open time**) before writing to Lake. Search the dataset about 5 minutes after the chunk sent them, or wait for the run's **Events arrived in Lake** check, which counts them after at least 300 seconds. Lower **Max file open time** on the Destination if you need them sooner, at the cost of more, smaller files; the app's check still waits 300 seconds, because Stream's default is what most Destinations use. If the check says events are still missing after its 10 minutes, search the dataset again later, and check the Destination's Status in Stream and any Pipeline on the Route (dropping events, or removing `sc_route`).
 
 ### Start says earlier runs delivered this time range
 The **This would deliver the same events again** warning (in **Review** step by step, or in **Summary** on one page) lists them. Tick **Deliver them anyway** to start anyway, or start after the earlier run's end.
@@ -652,7 +654,7 @@ npm run package    # build and pack build/search-splitter-<version>.tgz (bumps t
 |---|---|
 | App Name | Search Splitter |
 | App ID | search-splitter |
-| Version | 1.3.19 |
+| Version | 1.3.20 |
 | Author | David Maislin & Kevin Morris |
 | Support Model | community-built |
 | Support Label | Community Built |

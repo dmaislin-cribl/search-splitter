@@ -12,6 +12,7 @@
 //
 // The catalog is published in MCP tool shape (name, description, inputSchema, annotations).
 
+import { arrivalApplies, arrivalDelayText, arrivalWaitSeconds, stagedLakeOutputs } from '../arrival.js';
 import { partitionAdvice } from '../partitions.js';
 import { checkCriblHttp, CRIBL_HTTP_ID, describeStreamChanges, pickableOutputs, plannedSetups, planStreamChanges, readPreflight, routedTargets, routingSummary } from '../streamRouting.js';
 import { describeDestination, runDestinations } from '../deliver.js';
@@ -136,6 +137,7 @@ function configSummary(c: RunConfig) {
     alertTargets: c.alert?.notify?.map((t) => t.id),
     verifyCounts: !!c.verifyCounts,
     lateRecountMinutes: c.lateRecountMinutes ?? 0,
+    ...(stagedLakeOutputs(c).length ? { checkLakeArrival: arrivalApplies(c), lakeArrivalWaitSeconds: arrivalWaitSeconds(c), lakeArrivalNote: arrivalApplies(c) ? arrivalDelayText(c) : 'Lake arrival check off: nothing confirms the events reached Lake.' } : {}),
   };
 }
 
@@ -220,6 +222,8 @@ const SPEC_SCHEMA: Json = {
     stageMessages: { type: 'boolean', description: 'Post a short Cribl System Message (the bell) at each stage: started, on hold in Stream, ready to deliver, delivering, finished or failed. Default true.' },
     alertEvents: { type: 'array', items: { type: 'string', enum: ['failure', 'success', 'cache_ready'] }, description: 'What to alert on, any combination: failure (fails or finishes with errors), success (finishes with no errors; lake: delivered to the destinations), cache_ready (lake only: the cache is complete and checked, before delivery). Empty = no alert.' },
     verifyCounts: { type: 'boolean', description: 'After the run, count what the query matches in each chunk and compare with what was delivered (exact per chunk for Lake and tagged exports). One extra count search per chunk. Lake runs check before Send.' },
+    checkLakeArrival: { type: 'boolean', description: 'Only for runs routed to a Cribl Lake Destination through Stream. Default true: after the last send, wait for Stream to close its staged files (lakeArrivalWaitSeconds), then count the run\'s events in each Lake dataset and compare with what was sent. Adds at least 5 minutes before the run is fully verified; tell the user.' },
+    lakeArrivalWaitSeconds: { type: 'integer', minimum: 300, maximum: 3600, description: 'Seconds to wait after the last send before counting in Lake. At least 300 (Stream\'s default Max file open time for a Lake Destination, the default); the app waits longer by itself if the Destination keeps files open longer.' },
     lateRecountMinutes: { type: 'integer', minimum: 0, maximum: 10080, description: 'Minutes after the run finishes to count each chunk again and report chunks that gained events (late data). Reports only; nothing is resent. 0 = off.' },
     alertTargets: {
       type: 'array',
@@ -794,6 +798,7 @@ export const AGENT_TOOLS: AgentTool[] = [
           const refresh = refreshableChunks(run).length;
           return { result: v.verdict, title: v.title, chunksVerified: `${v.verified} of ${v.total}`, chunksNeedingReview: review.length ? review : undefined, chunksWithoutCounts: refresh || undefined };
         })(),
+        lakeArrival: run.arrivalCheck ? { state: run.arrivalCheck.state, countsAt: new Date(run.arrivalCheck.dueAt).toISOString(), waitSeconds: run.arrivalCheck.waitSeconds, datasets: run.arrivalCheck.targets.map((t) => ({ dataset: t.dataset, destination: t.outputId, sent: t.expected, found: t.found, error: t.error })) } : undefined,
         countCheck: run.countCheck ? { state: run.countCheck.state, mismatchedChunks: run.countCheck.mismatched, missing: run.countCheck.missing, extra: run.countCheck.extra } : undefined,
         startsAt: run.startAt && run.startAt > now ? new Date(run.startAt).toISOString() : undefined,
         throttled: run.throttle ? `Launching at most ${run.throttle.limit} at a time after Cribl throttled searches.` : undefined,

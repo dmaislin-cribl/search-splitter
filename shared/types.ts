@@ -135,6 +135,47 @@ export interface LateCheck {
   lateEvents?: number;
 }
 
+/** One Lake dataset a routed target writes to through a Cribl Lake Destination. */
+export interface ArrivalTarget {
+  /** The routed target (routedTargets key: 'send', or the cache destination id). */
+  key: string;
+  group: string;
+  /** The Cribl Lake Destination's id. */
+  outputId: string;
+  /** The Lake dataset it writes to; looked up from the Destination when the app didn't create it. */
+  dataset?: string;
+  /** The sc_route value the run's events carry. */
+  marker: string;
+  /** A reusable Route's marker, shared with other runs: the count can include their events. */
+  shared?: boolean;
+  /** Events the run sent to this target (send metrics). */
+  expected?: number;
+  /** Events counted in the dataset; `stable` once two counts a minute apart agree. */
+  found?: number;
+  stable?: boolean;
+  jobId?: string;
+  tries?: number;
+  error?: string;
+}
+
+export interface ArrivalCheck {
+  state: StepStatus;
+  /** Epoch ms: when counting starts (last send + the wait). */
+  dueAt: number;
+  /** The wait applied, seconds (after any longer Max file open time on a Destination). */
+  waitSeconds: number;
+  /** Epoch ms of the last send the wait counts from. */
+  sentAt: number;
+  startedAt?: number;
+  finishedAt?: number;
+  /** Next count, while waiting for the totals to settle. */
+  nextAt?: number;
+  /** Stop waiting for the totals to settle after this (epoch ms). */
+  giveUpAt?: number;
+  targets: ArrivalTarget[];
+  note?: string;
+}
+
 export interface CountCheck {
   state: StepStatus;
   /** The status the run takes once the check is done. */
@@ -457,6 +498,13 @@ export interface RunConfig {
   /** Minutes after the run finishes to count each chunk's window again and report chunks that
    * gained events (data that arrived late). 0 or missing = off. Reports only; nothing is resent. */
   lateRecountMinutes?: number;
+  /** Lake arrival check (shared/arrival.ts), for runs that route to a Cribl Lake Destination through
+   * Stream: after the last send, wait for Stream to close its staged files, then count the run's
+   * events (by sc_route) in each Lake dataset and compare with what was sent. Missing = on. */
+  lakeArrivalCheck?: boolean;
+  /** Seconds to wait after the last send before counting in Lake. At least LAKE_ARRIVAL_MIN_SECONDS
+   * (300, Stream's default Max file open time); longer when a Destination keeps files open longer. */
+  lakeArrivalWaitSeconds?: number;
   /** Post a short Cribl System Message (the notification bell) at each stage: started, on hold in
    * Stream, ready to deliver, delivering, finished or failed (shared/stageMessages.ts). */
   stageMessages?: boolean;
@@ -592,6 +640,8 @@ export interface Run {
   countCheck?: CountCheck;
   /** Late recount (RunConfig.lateRecountMinutes). */
   lateCheck?: LateCheck;
+  /** Lake arrival check (RunConfig.lakeArrivalCheck). */
+  arrivalCheck?: ArrivalCheck;
   /** Jobs the engine asked Cribl to cancel without success yet; retried on later steps. */
   pendingCancels?: string[];
   /** When the finish alert was handled, and how. */

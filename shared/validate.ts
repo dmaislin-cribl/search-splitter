@@ -1,6 +1,7 @@
 // Run reconciliation: does the set of completed chunks cover exactly the requested range, and did
 // anything get truncated or dropped on the way out?
 
+import { ARRIVAL_SETTLE_MS, LAKE_ARRIVAL_MIN_SECONDS, arrivalApplies, arrivalState, arrivalWaitSeconds, describeArrival, stagedLakeOutputs, waitText } from './arrival.js';
 import { describeCheck, describeLate } from './countCheck.js';
 import { rowLimitApplies } from './limits.js';
 import { leafChunks } from './chunking.js';
@@ -210,6 +211,29 @@ export function validateRun(run: Run): Check[] {
             : lc.state === 'failed'
               ? 'The recount searches failed, so late data could not be checked.'
               : describeLate(lc),
+    });
+  }
+  const ac = run.arrivalCheck;
+  if (arrivalApplies(run.config) || ac || (run.config.lakeArrivalCheck === false && stagedLakeOutputs(run.config).length)) {
+    const off = run.config.lakeArrivalCheck === false && !ac;
+    const finished = run.status !== 'running' && run.status !== 'paused' && run.status !== 'waiting_to_send';
+    checks.push({
+      id: 'lake-arrival',
+      label: 'Events arrived in Lake',
+      optional: off,
+      state: off ? 'unknown' : arrivalState(ac),
+      waiting: !off && (!ac ? !finished : ac.state === 'pending' || ac.state === 'running'),
+      detail: off
+        ? `Not checked. Stream stages events for ${stagedLakeOutputs(run.config).join(', ')} and writes them to Lake about ${waitText(LAKE_ARRIVAL_MIN_SECONDS)} after the last send; search the dataset after that.`
+        : !ac
+          ? finished
+            ? 'Nothing was sent to the Lake Destination, so there is nothing to count.'
+            : `Counted in Lake at least ${waitText(arrivalWaitSeconds(run.config))} after the last send, once Stream has closed its staged files.`
+          : ac.state === 'pending'
+            ? `Waiting for Stream to close its staged files: counts the run's events in Lake at ${new Date(ac.dueAt).toISOString().replace('T', ' ').slice(0, 19)} UTC (${waitText(ac.waitSeconds)} after the last send).`
+            : ac.state === 'running'
+              ? `Counting the run's events in Lake once a minute until they are all there (up to ${ARRIVAL_SETTLE_MS / 60_000} minutes)…`
+              : describeArrival(ac),
     });
   }
   return checks;
