@@ -2,7 +2,7 @@
 // RunConfig.stageMessages is on. The engine posts them straight to /system/messages, so they appear
 // at once (alerts to notification targets go through a scheduled saved search instead).
 
-import { alertEvents, alertsOnStatus, SYSTEM_MESSAGES_TARGET, type SystemMessage } from './notify.js';
+import { alertEvents, alertsOnStatus, type SystemMessage } from './notify.js';
 import { leafChunks } from './chunking.js';
 import { runStats } from './stats.js';
 import type { Run } from './types.js';
@@ -51,10 +51,11 @@ export function stageMessage(run: Run, stage: StageKey, nowMs: number): SystemMe
   return { id: `search_splitter_${run.id}_${stage}`, severity, title: `Search Splitter: ${word}`, text, time: nowMs };
 }
 
-/** Skip a stage whose run alert already goes to System Messages, so the bell doesn't say it twice. */
+/** Skip a stage the run alert already reports. Every alert reaches the bell (Cribl copies each
+ * notification to System Messages), so the bell doesn't say it twice. */
 export function alertCovers(run: Run, stage: StageKey): boolean {
   const a = run.config.alert;
-  if (!a?.notify?.some((t) => t.id === SYSTEM_MESSAGES_TARGET)) return false;
+  if (!a?.notify?.length) return false;
   if (stage === 'ready') return alertEvents(a).includes('cache_ready');
   return ['completed', 'completed_with_errors', 'failed', 'canceled'].includes(stage) && alertsOnStatus(a, stage);
 }

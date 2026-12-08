@@ -164,7 +164,7 @@ export default function DocsPage() {
           The sections:
         </p>
         <ul>
-          <li><strong>Search.</strong> Name the run and write the KQL query. The dataset picker sets <code>dataset=&quot;…&quot;</code>; pick several to read them together (see Several datasets in one run). <em>Fields</em> chooses which fields reach the destination, renaming or combining them across datasets, or adds a count by a field. <em>Test on the first chunk</em> runs the query over one window. Problems with the query (for example an <code>export</code> or <code>send</code> already in it) show under the query, followed by <em>Query tips</em>. <em>Ask Billy</em> opens a conversation with the Cribl AI Copilot.</li>
+          <li><strong>Search.</strong> Name the run and write the KQL query. The dataset picker sets <code>dataset=&quot;…&quot;</code>; pick several to read them together (see Several datasets in one run). <em>Fields</em> chooses which fields reach the destination, renaming or combining them across datasets, or adds a count by a field. <em>Test query</em> runs the query over a short window at the start of the range (the first chunk's window), with <code>| limit 20</code>; nothing is sent. Problems with the query (for example an <code>export</code> or <code>send</code> already in it) show under the query, followed by <em>Query tips</em>. <em>Ask Billy</em> opens a conversation with the Cribl AI Copilot.</li>
           <li><strong>Time range.</strong> Start and end in Local or UTC time, or a quick range: Last 5 minutes, 15 minutes, hour, 4 hours, 24 hours, 7 days or 30 days. New runs start with the last 24 whole hours. Quick ranges under a day end at the current minute; a day or longer ends on the hour; edit either end to any minute. <em>Recommended chunks</em> (on by default) sizes the chunks for you and shows a table of other sizes with what to expect from each. <em>Smaller chunks</em> and <em>Larger chunks</em> step the size, and <em>Use</em> picks a size from the table. Run order (oldest or newest first) and parallel searches at a time can be set by hand.</li>
           <li><strong>Delivery.</strong> Direct to Stream, Cribl Lake cache, Export to a Lake dataset, Export to a Search (Lakehouse) dataset, or Search only. Each has its own options, described under Delivery below.</li>
           <li><strong>Limits, retries and extra fields.</strong> The row limit to watch for, automatic retries, how long before a chunk is canceled, auto-split, and extra fields added to every event.</li>
@@ -184,8 +184,17 @@ export default function DocsPage() {
           heartbeat, then one tile per stage: the six steps (Pick the data, Plan the chunks, Run the searches, Validate, Deliver, Notify),
           then Stream for routed runs and the latest activity. A tile turns yellow when the run waits for you and red when a stage failed;
           click it for its detail. The header has Pause or Resume, Stop, Retry unfinished, Deliver (or Deliver N failed batches again; Send
-          to Stream on older Lake cache runs) and Run again. <em>How the data is moving</em> draws the same run as a live diagram, and the
-          timeline shows the whole range; select a segment to filter the chunks. Tabs:
+          to Stream on older Lake cache runs) and Run again. Under Run status come the timeline (the whole range; select a segment to
+          filter the chunks) and the tab you opened, so they are on screen without scrolling. The Stream routing card sits above them
+          only while you need to commit and deploy. <em>How the data is moving</em>, the live diagram, is at the bottom.
+        </p>
+        <p>
+          <strong>Slow steps show their progress.</strong> After the chunks, some steps take minutes: counting the source for every chunk
+          (each count is a search over the chunk&apos;s window), Lake making the cache searchable, Stream staging events for a Lake
+          Destination (files close after 5 minutes by default) and the alert (Cribl sends it at the next whole minute; email can take a
+          few minutes more). The Validate, Deliver and Notify tiles, the diagram and the dialog show a bar and the time left: chunks counted
+          and an estimate from the rate so far, the time so far against the usual few minutes (at most 15) and the next count, or a
+          countdown. Time left in Run status uses it too. Tabs:
         </p>
         <ul>
           <li><strong>Chunks.</strong> Each chunk&apos;s window, status, attempts, events, sent and dropped, duration and search job. Filter by running, failed or waiting.</li>
@@ -274,7 +283,7 @@ export default function DocsPage() {
           Below the recommendation, a table shows a few smaller and larger sizes. For each it gives the number of searches, the
           events in each, how long each search and the whole run should take, and an outcome: <em>Recommended</em>, <em>OK</em>,
           <em>Slower</em> (more, shorter searches), <em>Risky</em> (long searches, near the timeout or the row limit) or
-          <em>Blocked</em> (too many chunks). These are estimates from the samples; <em>Test on the first chunk</em> gives a
+          <em>Blocked</em> (too many chunks). These are estimates from the samples; <em>Test query</em> gives a
           measured time. Change the size yourself and the recommendation turns off; <em>Use recommended chunks</em> turns it back
           on. Run again keeps the earlier run&apos;s sizing.
         </p>
@@ -399,7 +408,7 @@ export default function DocsPage() {
         <p>
           Under the query, the app lists ways to make it faster or safer, worked out from its syntax and from the size scan. They follow
           Cribl&apos;s <em>Optimize Log Searches</em> guidance. Where a change is safe to make for you, the tip has an <em>Apply</em> button;
-          tips whose fix can change which events match say <em>Apply (check results)</em>, so run <em>Test on the first chunk</em> afterwards.
+          tips whose fix can change which events match say <em>Apply (check results)</em>, so run <em>Test query</em> afterwards.
         </p>
         <ul>
           <li><strong>From the syntax:</strong> name the datasets (no wildcards); move <code>| where field == &quot;value&quot;</code> filters into
@@ -426,11 +435,13 @@ export default function DocsPage() {
           <li><code>/explain</code> explains the query stage by stage.</li>
           <li><code>/plan</code> recommends the delivery (replay to Stream, collect then deliver once to one or more destinations, export to Lake or Lakehouse, or keep in Search),
           a chunk size and whether to keep results in Search history.</li>
+          <li>The app asks Cribl&apos;s <code>cribl_copilot</code> agent first, then <code>open_investigator</code> and <code>search_agent</code>. If
+          none answers, <em>Billy couldn&apos;t answer</em> lists each agent with its HTTP status and error.</li>
         </ul>
         <p>
           When Billy recommends settings, they appear as a card; <em>Apply these settings</em> changes only those fields in New run. Nothing
           starts until you choose Start run. Billy needs Cribl AI turned on for your organization with its terms accepted (Settings &gt;
-          Global &gt; AI Settings). Billy can be wrong, so check its query with <em>Test on the first chunk</em>. The conversation is not
+          Global &gt; AI Settings). Billy can be wrong, so check its query with <em>Test query</em>. The conversation is not
           saved when you leave New run.
         </p>
 
@@ -440,7 +451,7 @@ export default function DocsPage() {
           {' '}<code>(dataset=&quot;a&quot; or dataset=&quot;b&quot;)</code>, which Cribl Search runs as one search. Every chunk then
           covers the same time window in all of them, so their events reach the same destination (a Worker Group, a Lake cache or an
           export dataset) in one run, with one set of chunks, retries and validation. The rest of the query (filters, <code>project</code>,
-          extra fields) applies to all of them. Use <em>Test on the first chunk</em> to check that events from each dataset look
+          extra fields) applies to all of them. Use <em>Test query</em> to check that events from each dataset look
           as you expect. <em>Fields</em> chooses exactly what the destination receives. Each row of
           <em>Fields to send</em> is one field the destination gets: type the name to send it as, and pick which field of each dataset fills
           it (or <em>Not sent</em>). Picking differently named fields combines them, so <code>src_ip</code> from one dataset and
@@ -494,7 +505,11 @@ export default function DocsPage() {
           Email), the same ones Cribl Search alerts use. Email targets need recipients. Under <em>Test before the run</em>, <em>Send test email</em> sends one now and shows
           Cribl&apos;s error if it can&apos;t. <em>Send test message</em> puts a test message in System Messages now, and <em>Send test alert</em>
           sends a test through the same path as a run&apos;s alert to every picked target, within about 1 to 3 minutes. Each notification is
-          one line from the alert, such as <code>Search Splitter: &quot;fw replay&quot; finished: 24 of 24 chunks.</code>, with no result table. No target yet? Choose <em>New target…</em> to create a Slack, Webhook, PagerDuty, Amazon
+          a short summary written into the notification, with no Cribl template variables and no result table: one line, such as
+          <code>Search Splitter: &quot;fw replay&quot; finished: 24 of 24 chunks.</code>, and for email a subject naming the run and its
+          outcome plus a few lines (outcome, chunks, delivery, run id). Alerts go out only after the run ends (or when the cache is
+          ready), never at the start; an email that seems early belongs to an earlier run or a test alert, and its subject says which.
+          Email can take a few minutes more than other targets, and the run page counts down to when Cribl sends it. No target yet? Choose <em>New target…</em> to create a Slack, Webhook, PagerDuty, Amazon
           SNS or Email target without leaving the app. You review exactly what will be created before it is saved. Targets are shared
           across your Cribl org (Cribl Search alerts can use them too), creating one usually needs an admin role, and secrets such as
           webhook URLs and keys go straight to Cribl and are never saved in the app. The app never edits or deletes targets.
@@ -506,7 +521,8 @@ export default function DocsPage() {
           away). It reads only that alert&apos;s event and notifies every picked target once, with the run name, status and chunk counts.
           Cribl sends it about 1 to 3 minutes after the run finishes, whether it completed, failed or ended with errors, plus the
           target&apos;s own delivery time. The app deletes each alert search about 30 minutes later; <em>Health</em> lists them under
-          <em>Alert searches</em>, with <em>Delete</em>. Older runs that sent their alert to Stream still do. Every notification also shows in System Messages.
+          <em>Alert searches</em>, with <em>Delete</em>. Older runs that sent their alert to Stream still do. Cribl copies every notification to System Messages, so when you pick
+          System Messages with other targets the app doesn&apos;t send it separately and the bell shows each alert once.
         </p>
         <p>
           <strong>No email?</strong> First check your Spam or Junk folder: spam filters often catch these automated messages. Mark one
@@ -580,6 +596,12 @@ export default function DocsPage() {
           half that limit, and says so. A Lake export with tee on still writes every event; only the job keeps fewer, so its count
           can show as a minimum (≥). New Lake
           datasets are created as dataset type v2 unless you choose v1; v2 needs an Enterprise license with Search v2 turned on.
+          Wherever the app creates a Lake dataset (Export to Lake, a Lake destination of a Lake cache run, a Lake dataset written
+          through Stream), choose its format, Parquet (faster searches on structured events) or JSON (Cribl&apos;s default), and up to
+          three Lake Partitions. An existing dataset keeps its own format. For S3, Azure Blob or Google Cloud Storage reached through a
+          Stream Destination (federated), the format (JSON, Raw or Parquet) belongs to that Destination and the app never changes it:
+          Route to Destinations shows what each picked one writes, and <em>Format that lands in object storage</em> says which to change
+          in Stream (Data &gt; Destinations &gt; General Settings &gt; Data format) when it differs from the one you choose.
           The app won&apos;t create a Lake dataset whose name is still being deleted, or that differs from an existing one only in
           letter case.
         </p>
@@ -642,8 +664,10 @@ export default function DocsPage() {
           <li>
             <strong>Dialogs.</strong> The run page shows <em>Commit and deploy in Stream to start sending</em> while the run is on hold, and
             <em>Commit and deploy in Stream to finish the cleanup</em> for an hour after the run ends. It also shows <em>Checking the
-            counts</em> and <em>Checking the Lake cache</em> while those run. Close them any time; the run keeps going. The waiting
-            dialogs close by themselves after 15 seconds (the footer counts down); the commit-and-deploy ones stay until you close them.
+            counts</em> and <em>Checking the Lake cache</em> while those run, with a progress bar and the time left. Close them any time;
+            the run keeps going. The waiting dialogs close by themselves after 15 seconds (the footer counts down); the commit-and-deploy
+            ones stay until you close them. A wait that follows another (the counts, then the late recount) takes over the open dialog,
+            and once you have closed a wait dialog, the run&apos;s later waits show only on the page.
           </li>
           <li>
             <strong>Lake data arrives about 5 minutes later.</strong> A Cribl Lake Destination stages events in files on the Worker

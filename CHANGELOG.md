@@ -3,6 +3,33 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.16
+
+- **Alerts say what happened.** Each notification now carries a short summary of the run, written in full, with no
+  `{{resultSet[0].message}}` placeholder left in email. Email gets a subject naming the run and its outcome
+  (`Search Splitter: "fw replay" finished`) and a few lines: outcome, chunks, delivery and run id.
+- **No more duplicate bell entries.** Cribl copies every notification to System Messages, so when System Messages is picked
+  with other targets the app no longer sends it separately, and the finished message isn't posted twice.
+- **Slow steps show progress.** *Checking the counts* and *Recounting late data* show a bar of chunks counted and the time
+  left; *Checking the Lake cache* shows the time so far against the usual few minutes and the next count; Lake Destinations
+  through Stream count down the 5-minute staging; alerts count down to when Cribl sends them, and say email can take a few
+  minutes more. The stage tiles, the diagram, Time left and the dialog all show it.
+- **One progress dialog per run.** A wait that follows another takes over the open dialog, and once you close a wait dialog
+  the run's later waits stay on the page, so *Keep it running in the background* doesn't pop up twice.
+- **The run page leads with the detail.** The timeline and the Chunks, Results, Validation and Activity tabs now come right
+  after Run status, so they are visible without scrolling; the live diagram moved to the bottom. The Stream card stays
+  above the tabs while you need to commit and deploy.
+- **Ask Billy is sturdier.** Requests send the context Cribl's own clients send, replies are read correctly when the agent
+  answers line by line with tool traffic first, `open_investigator` is tried as a fallback, and a failure names each agent's
+  HTTP status and error.
+- **Choose the format of every new Lake dataset**: Parquet or JSON, plus Lake Partitions, for Lake cache destinations and
+  Lake datasets written through Stream, not only Export to Lake. For S3, Azure Blob or GCS Destinations (federated),
+  Route to Destinations shows the format each writes and, under **Format that lands in object storage**, says where to
+  change it in Stream when it isn't the one you choose (Parquet, JSON or Raw); the app still never edits Destinations.
+- **Test on the first chunk is now Test query.** The last New run step no longer repeats its list in the Summary card; the
+  Review list gains the Estimate.
+- The Alerts panel says alerts go out after the run ends, and that email can take several more minutes.
+
 ## 1.3.15
 
 - **Re-partition by hour.** Datasets now shows how each dataset is partitioned. Sources partitioned only by day, such as

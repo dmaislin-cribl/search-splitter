@@ -1,3 +1,4 @@
+import { waitProgress } from '../../shared/progress';
 import { waitingToStart } from '../../shared/stagger';
 import {
   Alert,
@@ -232,6 +233,8 @@ export default function RunDetailPage() {
   const active = needsEngine(run);
   const events = stats.events;
   const failures = failed ? failureGroups(run) : [];
+  /** The Stream card goes above the tabs while you have to commit and deploy, below them otherwise. */
+  const streamNeedsYou = !!run.streamSetup?.some((x) => (x.state === 'pending' && x.awaiting) || x.cleanupUncommitted || x.state === 'failed');
   const stale = active && Date.now() - (run.heartbeat?.at ?? run.updatedAt) > STALE_MS;
   const canSend = !!run.cache && (run.status === 'waiting_to_send' || (run.status === 'completed_with_errors' && run.cache.send === 'failed')) && !run.cache.sendRequested;
   const paused = run.status === 'paused';
@@ -314,6 +317,7 @@ export default function RunDetailPage() {
   const destText = run.cache ? runDestinations(run.config).map(describeDestination).join(', ') : '';
   const held = (run.streamSetup ?? []).filter((x) => x.awaiting && x.state === 'pending');
   const cleanupGroups = [...new Set((run.streamSetup ?? []).filter((x) => x.cleanupUncommitted).map((x) => x.group))];
+  const wait = waitProgress(run, Date.now());
   const next: NextAction = (() => {
     if (canSend && run.status === 'waiting_to_send') return {
       appearance: 'warning',
@@ -327,14 +331,14 @@ export default function RunDetailPage() {
     if (run.status === 'running') return {
       appearance: failed ? 'warning' : 'info',
       text: run.countCheck && run.countCheck.state !== 'completed' && run.countCheck.state !== 'failed'
-        ? 'Every chunk is in. Counting the source to compare with what was delivered.'
+        ? `Every chunk is in. Counting the source to compare with what was delivered${wait ? `: ${wait.text}` : ''}. This is slow but normal; nothing for you to do.`
         : run.cache && !run.config.export && run.cache.verify === 'running'
-          ? 'Every chunk is in the cache. Counting it until the totals settle.'
+          ? `Every chunk is in the cache. Counting it until the totals settle${wait ? `: ${wait.text}` : ''}. Nothing for you to do.`
           : `Running: ${fmtNum(done)} of ${fmtNum(leaves.length)} chunks done${failed ? `, ${fmtNum(failed)} failed (retried automatically)` : ''}${stats.etaMs !== undefined ? `, ≈ ${fmtDuration(stats.etaMs)} left` : ''}. Nothing for you to do.${run.config.delivery === 'lake' ? (run.config.lake?.autoSend ? ' When the cache is complete it is delivered automatically.' : ` When the cache is complete, this line asks you to choose ${sendLabel}.`) : ''}`,
     };
     if (canRetry) return { appearance: 'danger', text: `${run.status === 'failed' ? 'Failed' : 'Finished with errors'}: ${fmtNum(unfinished)} ${unfinished === 1 ? 'chunk' : 'chunks'} not done.`, action: { label: 'Retry unfinished', onClick: confirmRetry, pending: busy === 'Retry' } };
     if (cleanupGroups.length) return { appearance: 'warning', text: `Finished. To make the Stream cleanup live, commit and deploy Worker Group ${cleanupGroups.join(', ')}.`, action: { label: 'Show the steps', onClick: () => openTarget('stream') } };
-    if (run.status === 'completed') return { appearance: 'success', text: `Finished: ${fmtNum(events)} events${destText ? ` delivered to ${destText}` : ''} in ${fmtDuration(stats.elapsedMs)}.` };
+    if (run.status === 'completed') return { appearance: 'success', text: `Finished: ${fmtNum(events)} events${destText ? ` delivered to ${destText}` : ''} in ${fmtDuration(stats.elapsedMs)}.${wait ? ` ${wait.text}.` : ''}` };
     if (run.status === 'canceled') return { appearance: 'default', text: 'Stopped. Finished chunks are kept; Run again or Retry unfinished carries on.' };
     return { appearance: 'default', text: run.status.replaceAll('_', ' ') };
   })();
@@ -532,12 +536,8 @@ export default function RunDetailPage() {
         <div className="span-12">
           <RunOverview run={run} next={next} onOpen={openTarget} />
         </div>
-        <div className="span-12" id="run-flow">
-          <LiveFlow run={run} onOpen={(step) => navigate(`/runs/${run.id}${step === 'check' ? '/validation' : step === 'notify' || step === 'data' || step === 'plan' ? '/activity' : step === 'deliver' && run.config.delivery === 'search' ? '/results' : ''}`)} />
-        </div>
         <RunProgressDialog run={run} />
-        {run.lateCheck && <div className="span-12"><LateDataCard run={run} /></div>}
-        {run.streamSetup?.length || routedTargetsOf(run.config).length ? (
+        {streamNeedsYou && (run.streamSetup?.length || routedTargetsOf(run.config).length) ? (
           <div className="span-12" id="run-stream">
             <StreamRoutingCard run={run} busy={busy === 'Clean up the Stream Route'} onCleanup={(mode) => act('Clean up the Stream Route', () => sendCommand(run, 'cleanupStream', mode ? { cleanupMode: mode } : {}), 'Cleanup requested. The engine does it within a minute.')} onCheckCleanup={() => act('Check the Stream cleanup', () => sendCommand(run, 'checkCleanup'), 'The app checks Stream within a minute.')} />
           </div>
@@ -550,6 +550,17 @@ export default function RunDetailPage() {
         {tab === 'validation' && <ValidationTab run={run} />}
         {tab === 'activity' && <ActivityTab run={run} />}
         {tab === 'results' && <RunResultsTab run={run} />}
+
+        {/* Below the tabs: what doesn't need you now, then the diagram (the tiles above sum it up). */}
+        {run.lateCheck && <div className="span-12"><LateDataCard run={run} /></div>}
+        {!streamNeedsYou && (run.streamSetup?.length || routedTargetsOf(run.config).length) ? (
+          <div className="span-12" id="run-stream">
+            <StreamRoutingCard run={run} busy={busy === 'Clean up the Stream Route'} onCleanup={(mode) => act('Clean up the Stream Route', () => sendCommand(run, 'cleanupStream', mode ? { cleanupMode: mode } : {}), 'Cleanup requested. The engine does it within a minute.')} onCheckCleanup={() => act('Check the Stream cleanup', () => sendCommand(run, 'checkCleanup'), 'The app checks Stream within a minute.')} />
+          </div>
+        ) : null}
+        <div className="span-12" id="run-flow">
+          <LiveFlow run={run} onOpen={(step) => navigate(`/runs/${run.id}${step === 'check' ? '/validation' : step === 'notify' || step === 'data' || step === 'plan' ? '/activity' : step === 'deliver' && run.config.delivery === 'search' ? '/results' : ''}`)} />
+        </div>
       </div>
     </>
   );

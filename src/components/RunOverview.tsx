@@ -3,6 +3,7 @@ import { useMemo, type ReactNode } from 'react';
 import { flowLabels, FLOW_STEPS, modelFromRun, STEP_TITLE, type FlowStepId, type FlowStepState } from '../../shared/flowModel';
 import { alertEvents } from '../../shared/notify';
 import { leafChunks } from '../../shared/chunking';
+import { waitProgress } from '../../shared/progress';
 import { runStats } from '../../shared/stats';
 import type { Run } from '../../shared/types';
 import { fmtAgo, fmtDuration, fmtNum, fmtStamp } from '../lib/format';
@@ -64,7 +65,7 @@ function validationLines(run: Run): { lines: string[]; worse?: FlowStepState } {
   return {
     worse: running ? 'active' : bad ? 'warning' : undefined,
     lines: [
-      cc ? (running ? `Counting the source: ${fmtNum(cc.checked ?? 0)} chunks so far` : cc.mismatched?.length ? `${fmtNum(cc.mismatched.length)} chunks differ from the source` : cc.state === 'completed' ? 'Every chunk matches the source' : '') : '',
+      cc ? (running ? '' : cc.mismatched?.length ? `${fmtNum(cc.mismatched.length)} chunks differ from the source` : cc.state === 'completed' ? 'Every chunk matches the source' : '') : '',
       lc ? (lc.state === 'pending' ? `Late-data recount ${fmtStamp(lc.dueAt)}` : lc.grew?.length ? `${fmtNum(lc.grew.length)} chunks gained late events` : lc.state === 'completed' ? 'No late data' : 'Recounting late data') : '',
       truncated ? `${fmtNum(truncated)} chunks hit the row limit` : '',
     ].filter(Boolean),
@@ -104,6 +105,7 @@ function Kpi({ label, value, hint, children }: { label: string; value: ReactNode
 export default function RunOverview({ run, next, onOpen }: { run: Run; next: NextAction; onOpen: (t: OverviewTarget) => void }) {
   const model = useMemo(() => modelFromRun(run, flowLabels(run.config)), [run]);
   const stats = runStats(run, Date.now());
+  const wait = waitProgress(run, Date.now());
   const leaves = leafChunks(run.chunks);
   const paused = run.status === 'paused';
   const going = run.status === 'running' || paused;
@@ -144,7 +146,7 @@ export default function RunOverview({ run, next, onOpen }: { run: Run; next: Nex
               <Progress size="sm" aria-label="Run progress" value={Math.round(stats.fraction * 100)} appearance={stats.failed ? 'error' : stats.fraction >= 1 ? 'success' : 'default'} />
             </Kpi>
             <Kpi label={run.cache && !run.config.export ? 'Events in cache' : 'Events'} value={fmtNum(stats.events)} hint={stats.eventsPerMinute !== undefined && run.status === 'running' ? `${fmtNum(stats.eventsPerMinute)} a minute` : run.cache?.sendEvents !== undefined ? `${fmtNum(run.cache.sendEvents)} delivered` : undefined} />
-            <Kpi label={going ? 'Time left' : 'Duration'} value={going ? (stats.etaMs !== undefined ? `≈ ${fmtDuration(stats.etaMs)}` : 'Estimating…') : fmtDuration(stats.elapsedMs)} hint={`started ${fmtStamp(run.startedAt ?? run.createdAt)}`} />
+            <Kpi label={going ? 'Time left' : 'Duration'} value={going ? (stats.etaMs !== undefined && stats.fraction < 1 ? `≈ ${fmtDuration(stats.etaMs)}` : wait?.leftMs !== undefined ? `≈ ${fmtDuration(wait.leftMs)}` : 'Estimating…') : fmtDuration(stats.elapsedMs)} hint={wait && going && stats.fraction >= 1 ? `${wait.kind === 'cache-verify' ? 'Lake settling' : 'counting the source'}, started ${fmtStamp(run.startedAt ?? run.createdAt)}` : `started ${fmtStamp(run.startedAt ?? run.createdAt)}`} />
             <Kpi label="Engine" value={fmtAgo(run.heartbeat?.at)} hint={run.engine === 'backend' ? 'Server-side, checks every minute' : 'In this browser'} />
           </div>
           <ol className="status-board" aria-label="Run stages">

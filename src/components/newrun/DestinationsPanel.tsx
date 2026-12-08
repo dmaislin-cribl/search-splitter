@@ -7,6 +7,7 @@ import { CUSTOM_URL_GROUP } from '../../../shared/query';
 import { BATCH_MAX_CHUNKS, BATCH_MAX_EVENTS, DEST_KIND_LABEL, MAX_DESTINATIONS } from '../../../shared/deliver';
 import { CACHE_DATASET_PREFIX, type CacheDestKind, type CacheDestination, type ExportCreate, type LakeSearchVersion } from '../../../shared/types';
 import { LakeVersionField } from './parts';
+import LakeLayoutFields from './LakeLayoutFields';
 import StreamTargetPanel, { DEFAULT_ROUTING, loadedRouting } from './StreamTargetPanel';
 
 interface Props {
@@ -192,6 +193,16 @@ export default function DestinationsPanel({ value, onChange, groupItems, runId, 
                     onChange={(v: LakeSearchVersion) => set(i, { ...d, export: { ...d.export!, create: { ...d.export!.create!, searchVersion: v } } })}
                   />
                 </div>
+              )}
+              {d.export?.create && (
+                <LakeLayoutFields
+                  name={`dest-format-${d.id}`}
+                  format={d.export.create.format}
+                  setFormat={(f) => set(i, { ...d, export: { ...d.export!, create: { ...d.export!.create!, format: f } } })}
+                  partitions={d.export.create.partitions ?? []}
+                  setPartitions={(p) => set(i, { ...d, export: { ...d.export!, create: { ...d.export!.create!, partitions: p.length ? p : undefined } } })}
+                  pathFields={[]}
+                />
               )}
             </>
           )}

@@ -1,6 +1,7 @@
-import { Button, Modal, Spinner, Text } from '@capra/core';
+import { Button, Modal, Progress, Spinner, Text } from '@capra/core';
 import { useEffect, useState } from 'react';
 import { configFiles, lakeStagingText, routedTargets, lakeDestinationsOf, shortFiles, touchesOutputs } from '../../shared/streamRouting';
+import { waitProgress } from '../../shared/progress';
 import type { Run } from '../../shared/types';
 import StreamSteps from './StreamSteps';
 
@@ -93,7 +94,7 @@ export function slowStep(run: Run, now = Date.now()): ProgressStep | undefined {
     return {
       key: `${run.id}:count-check`,
       title: 'Checking the counts',
-      text: `The app is counting the source for each chunk (${plural(n, 'count search', 'count searches')}, ${run.config.concurrency} at a time) and comparing it with what was delivered. Each count is a search on Cribl, so this can take a while. The run shows its final status when the check is done; you can close this and the app keeps going.`,
+      text: `The app is counting the source for each chunk (${plural(n, 'count search', 'count searches')}, ${run.config.concurrency} at a time) and comparing it with what was delivered. Each count is a search over that chunk's whole window, so it can take about as long as the chunk did, and the counts queue behind other searches. The bar shows how many are done and the time left at the rate so far. The run shows its final status when the check is done; you can close this and the app keeps going.`,
       note: lakeNote(setups.map((s) => s.key)),
     };
   }
@@ -110,7 +111,7 @@ export function slowStep(run: Run, now = Date.now()): ProgressStep | undefined {
     return {
       key: `${run.id}:cache-verify`,
       title: 'Checking the Lake cache',
-      text: 'The app is waiting for every chunk\'s events to be searchable in the temporary Lake dataset and checking the totals. Lake makes new data searchable gradually, so this can take a few minutes; you can close this and the app keeps going.',
+      text: 'The app is waiting for every chunk\'s events to be searchable in the temporary Lake dataset and checking the totals. Lake makes new data searchable gradually, so the app counts every 30 seconds until two totals match: usually a few minutes, at most 15. You can close this and the app keeps going.',
     };
   }
   return undefined;
@@ -121,26 +122,44 @@ export const AUTO_CLOSE_S = 15;
 
 /** Each step's dialog opens once per page load (no browser storage). */
 const shown = new Set<string>();
+/** Runs whose wait dialog was already shown: later waits update the page, not a new dialog. */
+const waitsShown = new Set<string>();
 
 /**
  * Run detail: a dialog while a slow step runs (Stream setup, count checks), so the wait is
  * explained, and when the user must commit and deploy in Stream (to start sending, and to finish the
- * cleanup). It says Done when the step ends and can be closed at any time.
+ * cleanup). It says Done when the step ends and can be closed at any time. One wait follows another
+ * in the same dialog (Verify counts then the late recount), and a closed wait dialog doesn't come
+ * back for the run's next wait: the stage tiles and the diagram show its progress.
  */
 export default function RunProgressDialog({ run }: { run: Run }) {
   const step = slowStep(run);
   const [open, setOpen] = useState<ProgressStep>();
   const [done, setDone] = useState(false);
+  const [now, setNow] = useState(Date.now());
 
   useEffect(() => {
     if (step && !shown.has(step.key)) {
       shown.add(step.key);
+      if (!step.action) {
+        // A wait right after another one, while its dialog is open, takes its place.
+        if (!(open && !open.action) && waitsShown.has(run.id)) return;
+        waitsShown.add(run.id);
+      }
       setOpen(step);
       setDone(false);
     } else if (open && step?.key !== open.key) {
       setDone(true);
     }
   }, [step?.key]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A one-second clock for the countdowns while the dialog is open.
+  useEffect(() => {
+    if (!open) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [open]);
+  const wait = open && !done && !open.action ? waitProgress(run, now) : undefined;
 
   // Waits (not steps you must act on) close themselves after AUTO_CLOSE_S; the run carries on.
   const auto = !!open && (!open.action || done);
@@ -172,7 +191,13 @@ export default function RunProgressDialog({ run }: { run: Run }) {
       }
     >
       <div className="stack-md">
-        {done ? <Text variant="body-md-semibold">{open.action ? 'Done. The run page shows the outcome.' : 'Finished. The run page shows the outcome.'}</Text> : !open.action && <Spinner size="sm" title="Working on it…" />}
+        {done ? <Text variant="body-md-semibold">{open.action ? 'Done. The run page shows the outcome.' : 'Finished. The run page shows the outcome.'}</Text> : !open.action && !wait?.percent && <Spinner size="sm" title="Working on it…" />}
+        {wait && (
+          <div className="stack-xs" aria-live="off">
+            {wait.percent !== undefined && <Progress aria-label={`${open.title} progress`} value={wait.percent} aria-valuetext={wait.text} />}
+            <Text variant="body-sm-semibold">{wait.text}</Text>
+          </div>
+        )}
         <Text variant="body-md-normal">{open.text}</Text>
         {open.streamSteps?.map((x) => (
           <div key={x.group} className="stack-xs">

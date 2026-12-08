@@ -3,7 +3,8 @@ import { Plus, Trash } from '@capra/icons';
 import { useEffect, useState } from 'react';
 
 import { DATASET_ID, lakeOutputId, MAX_ROUTED_OUTPUTS } from '../../../shared/query';
-import { CACHE_DATASET_PREFIX, type LakeOutputPlan, type StreamRouting } from '../../../shared/types';
+import { CACHE_DATASET_PREFIX, type LakeFormat, type LakeOutputPlan, type StreamRouting } from '../../../shared/types';
+import LakeLayoutFields from './LakeLayoutFields';
 import { api } from '../../lib/clients';
 
 let lakeList: Promise<string[] | string> | undefined;
@@ -30,6 +31,8 @@ export default function LakeRouteTargets({ group, routing, onChange, inStream }:
   const [isNew, setIsNew] = useState(false);
   const [name, setName] = useState('');
   const [days, setDays] = useState(30);
+  const [format, setFormat] = useState<LakeFormat>('json');
+  const [partitions, setPartitions] = useState<string[]>([]);
   const [adding, setAdding] = useState(false);
 
   useEffect(() => {
@@ -50,7 +53,7 @@ export default function LakeRouteTargets({ group, routing, onChange, inStream }:
   const showForm = !plans.length || adding;
 
   const add = () => {
-    const plan: LakeOutputPlan = isNew && !exists ? { datasetId: id, create: { retentionDays: days } } : { datasetId: id };
+    const plan: LakeOutputPlan = isNew && !exists ? { datasetId: id, create: { retentionDays: days, format, ...(partitions.length ? { partitions } : {}) } } : { datasetId: id };
     onChange({ ...routing, lakeOutputs: [...plans, plan], outputs: [...routing.outputs, lakeOutputId(id)] });
     setPick(null);
     setName('');
@@ -81,7 +84,7 @@ export default function LakeRouteTargets({ group, routing, onChange, inStream }:
             <div key={p.datasetId} className="lake-plan">
               <div className="stack-xs">
                 <Text variant="body-sm-semibold">{p.datasetId}</Text>
-                <Text variant="body-sm-normal">{p.create ? `New dataset, ${p.create.retentionDays} days retention (created when the run starts)` : 'Existing dataset'}</Text>
+                <Text variant="body-sm-normal">{p.create ? `New dataset, ${p.create.format === 'parquet' ? 'Parquet' : 'JSON'}, ${p.create.retentionDays} days retention${p.create.partitions?.length ? `, Lake Partitions ${p.create.partitions.join(', ')}` : ''} (created when the run starts)` : 'Existing dataset: it keeps its own format'}</Text>
                 <Text variant="body-xs-normal" color="subtle">{streamNote(p.datasetId)}</Text>
               </div>
               <IconButton icon={Trash} aria-label={`Stop writing to ${p.datasetId}`} size="sm" variant="tertiary" onClick={() => remove(p)} />
@@ -118,6 +121,7 @@ export default function LakeRouteTargets({ group, routing, onChange, inStream }:
               />
             )}
           </div>
+          {isNew && !exists && <LakeLayoutFields format={format} setFormat={setFormat} partitions={partitions} setPartitions={setPartitions} pathFields={[]} name={`lake-route-format-${group}`} />}
           <div className="row-tight">
             <Button size="sm" variant="secondary" leadingIcon={Plus} disabled={!canAdd} onClick={add}>Add dataset</Button>
             {adding && <Button size="sm" variant="tertiary" onClick={() => setAdding(false)}>Cancel</Button>}

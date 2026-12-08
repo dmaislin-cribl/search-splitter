@@ -9,7 +9,7 @@ import type { LakeLayout, LakeSearchVersion } from './types.js';
 import type { GitStatus, RoutesTable } from './streamRouting.js';
 import { ALERT_SEARCH_PREFIX, assertAppId, CRIBL_HTTP_ID } from './ids.js';
 import type { StoredNotification, SystemMessage } from './notify.js';
-import { cleanKql, kqlRequest, replyText, xContext, type ChatMessage } from './billy.js';
+import { agentRequest, cleanKql, kqlRequest, replyText, xContext, type ChatMessage } from './billy.js';
 export type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
 
 export class ApiError extends Error {
@@ -878,7 +878,7 @@ export class CriblApi {
     const res = await this.call(`/ai/q/agents/${encodeURIComponent(agent)}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json, application/x-ndjson, text/event-stream', 'x-context': xContext(appId) },
-      body: JSON.stringify({ messages, sessionId, turnId: newUuid(), stream: false, tools: [] }),
+      body: JSON.stringify(agentRequest(messages, sessionId, newUuid())),
       signal,
     });
     if (!res.ok) return toError(res);

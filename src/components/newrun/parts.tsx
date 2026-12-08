@@ -192,7 +192,7 @@ export function LakeVersionField({ value, onChange }: { value: LakeSearchVersion
 export function QueryTips({ tips, more, onMore, onFix }: { tips: QueryTip[]; more: number; onMore: () => void; onFix: (query: string) => void }) {
   return (
     <div className="stack-sm">
-      <WithHelp label="Query tips" help="Suggestions from the query's syntax and the size scan, based on Cribl's Optimize Log Searches guidance. Fixes that can change which events match say so; check them with Test on the first chunk.">
+      <WithHelp label="Query tips" help="Suggestions from the query's syntax and the size scan, based on Cribl's Optimize Log Searches guidance. Fixes that can change which events match say so; check them with Test query.">
         <Text variant="body-md-semibold">{`Query tips (${tips.length + more})`}</Text>
       </WithHelp>
       {tips.map((t) => (

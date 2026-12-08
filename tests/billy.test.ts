@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CriblApi } from '../shared/api.ts';
-import { advisorBriefing, agentMessages, chunkToSeconds, cleanKql, kqlRequest, parseRecommendation, replyProse, replyText, xContext, type AdvisorContext } from '../shared/billy.ts';
+import { agentRequest, advisorBriefing, agentMessages, chunkToSeconds, cleanKql, kqlRequest, parseRecommendation, replyProse, replyText, xContext, type AdvisorContext } from '../shared/billy.ts';
 
 const ctx: AdvisorContext = {
   query: 'dataset="fw" action="deny"', datasets: ['fw'], availableDatasets: ['fw', 'proxy'], fields: ['_time', 'src'],
@@ -8,6 +8,12 @@ const ctx: AdvisorContext = {
   chunk: '1 hour', chunks: 720, rowLimit: 50000, estimate: { rate: 50, events: 129_600_000, bytes: 2e11, peak: 2.5, cost: 0.01, coverage: 0.01 },
   tips: [{ id: 'x', level: 'info', title: 'Send only the fields you need', detail: '' }],
 };
+
+describe('agent request', () => {
+  it('sends the context Cribl\'s own clients send, and no tools', () => {
+    expect(agentRequest([{ role: 'user', content: 'hi' }], 's1', 't1')).toEqual({ messages: [{ role: 'user', content: 'hi' }], sessionId: 's1', turnId: 't1', stream: false, context: { resources: { availableDatasets: [] }, files: {} }, tools: [] });
+  });
+});
 
 describe('Billy requests', () => {
   it('builds the /ai/q/kql body Cribl Search uses', () => {
@@ -40,6 +46,9 @@ describe('Billy replies', () => {
     expect(replyText('{"delta":{"content":"Hel"}}\n{"delta":{"content":"lo"}}\n')).toBe('Hello');
     expect(replyText('data: {"content":"a"}\ndata: {"content":"b"}\ndata: [DONE]')).toBe('ab');
     expect(replyText('plain words')).toBe('plain words');
+    // NDJSON from the agent API: tool traffic first, the last assistant line with content is the answer.
+    expect(replyText('{"role":"assistant","content":"","tool_calls":[{"id":"1"}]}\n{"role":"tool","content":"rows"}\n{"role":"assistant","content":"Use 1 day chunks."}\n')).toBe('Use 1 day chunks.');
+    expect(replyText('{"role":"assistant","tool_calls":[{"id":"1"}]}\n')).toBe('');
     expect(cleanKql('cribl | dataset="a"')).toBe('dataset="a"');
   });
 

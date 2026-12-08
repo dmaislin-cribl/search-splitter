@@ -5,7 +5,7 @@
 // filters early, put lookup/sort last, combine extends with commas, send without tee is faster,
 // move partition tokens into the query. Internal Search guidance: `has` is cheaper than `contains`
 // for whole words, but the two are not interchangeable. Rules that change what matches say so,
-// and their fixes should be checked with Test on the first chunk.
+// and their fixes should be checked with Test query.
 
 import type { Estimate } from './suggest.js';
 import type { DeliveryMode } from './types.js';
@@ -130,7 +130,7 @@ export function queryTips(input: TipInput): QueryTip[] {
       id: 'filters-early',
       level: 'info',
       title: 'Move filters into the first line',
-      detail: `Filters before the first pipe let Cribl skip data while reading it (for example by partition or Parquet statistics). ${moved.join(' ')} can move up. A filter there matches like has, so it can also match other letter case; check with Test on the first chunk.`,
+      detail: `Filters before the first pipe let Cribl skip data while reading it (for example by partition or Parquet statistics). ${moved.join(' ')} can move up. A filter there matches like has, so it can also match other letter case; check with Test query.`,
       fix: joinPipes([`${first} ${moved.join(' ')}`, ...rest.slice(lead)]),
       changesMatches: true,
     });
@@ -255,7 +255,7 @@ export function queryTips(input: TipInput): QueryTip[] {
         level: 'warning',
         title: 'The scan found no matching events',
         detail: est.coverage < 1
-          ? 'None of the sampled windows matched. Check the filters, the datasets and the time range, or test the first chunk. Sparse data can be missed by samples.'
+          ? 'None of the sampled windows matched. Check the filters, the datasets and the time range, or use Test query. Sparse data can be missed by samples.'
           : 'Nothing in the range matches. Check the filters, the datasets and the time range.',
       });
     }

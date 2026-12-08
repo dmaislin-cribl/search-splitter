@@ -134,18 +134,22 @@ export default function BillyDrawer({ isOpen, onClose, context, delivery, onAppl
     const conversation: ChatMessage[] = history.filter((t) => !t.error).map((t) => ({ role: t.role, content: t.raw }));
     const messages = agentMessages(advisorBriefing(context), conversation);
     const tryAgents = agent.current ? [agent.current] : [...CHAT_AGENTS];
+    const tried: string[] = [];
     let last: unknown;
     for (const a of tryAgents) {
       try {
         const reply = await api.billyChat(a, messages, session.current, APP_ID, signal);
+        if (!reply.trim()) throw new Error(`${a} sent back no answer.`);
         agent.current = a;
         return reply;
       } catch (e) {
         last = e;
-        // Only move on when this agent doesn't exist or rejects the request shape.
-        if (!(e instanceof ApiError) || (e.status !== 404 && e.status !== 400)) throw e;
+        tried.push(`${a}: ${e instanceof ApiError ? `HTTP ${e.status} ${e.message}` : e instanceof Error ? e.message : String(e)}`);
+        // Stop on a timeout, or when Cribl AI is off or the role may not use it: another agent won't help.
+        if (signal.aborted || (e instanceof ApiError && (e.status === 401 || e.status === 403))) throw e;
       }
     }
+    if (tried.length > 1) throw new Error(`No Billy agent answered. ${tried.join(' · ')}`);
     throw last;
   }
 
@@ -228,7 +232,7 @@ export default function BillyDrawer({ isOpen, onClose, context, delivery, onAppl
                 onSubmit={(v) => void send(v)}
               />
               <div className="row-between">
-                <Text variant="body-sm-normal" color="subtle">Billy can be wrong. Check its query with Test on the first chunk.</Text>
+                <Text variant="body-sm-normal" color="subtle">Billy can be wrong. Check its query with Test query.</Text>
                 {turns.length > 0 && <Button size="sm" variant="tertiary" onClick={reset}>New conversation</Button>}
               </div>
             </div>

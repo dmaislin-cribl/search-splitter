@@ -512,7 +512,7 @@ export default function NewRunPage() {
     try {
       const q = previewQuery(query, 'first', 20);
       const id = await api.createJob(q, first.earliest, first.latest);
-      await store.trackJob({ id, query: q, source: 'New run · Test on the first chunk', at: Date.now(), earliest: first.earliest, latest: first.latest }).catch(() => undefined);
+      await store.trackJob({ id, query: q, source: 'New run · Test query', at: Date.now(), earliest: first.earliest, latest: first.latest }).catch(() => undefined);
       await api.waitForJob(id, {
         timeoutMs: 120_000,
         timeoutMessage: `The test search is taking longer than 2 minutes. It keeps running in the background as job ${id}; open it from Search jobs.`,
@@ -698,7 +698,7 @@ export default function NewRunPage() {
       else setTee(rec.tee);
       changed.push('tee');
     }
-    if (changed.length) Toast.success(`Applied Billy's ${changed.join(', ')}. Check them, then use Test on the first chunk.`);
+    if (changed.length) Toast.success(`Applied Billy's ${changed.join(', ')}. Check them, then use Test query.`);
   }
 
   /** You chose a size yourself, so stop replacing it. */
@@ -748,7 +748,7 @@ export default function NewRunPage() {
       Toast.info('Switched to Direct to Stream. Pick the Worker Group, and check it has a route to where the events should land.');
     } else if (a.action?.kind === 'drop-sort' && a.action.query) {
       setQuery(a.action.query);
-      Toast.info('Removed the stage that kept send on one node. Check the results with Test on the first chunk.');
+      Toast.info('Removed the stage that kept send on one node. Check the results with Test query.');
     } else if (a.action?.kind === 'event-time') {
       setEventTimeOn(true);
       if (!eventField.trim() && srcAdvice?.eventTime) { setEventField(srcAdvice.eventTime.field); setEventUnit(srcAdvice.eventTime.unit); }
@@ -878,7 +878,7 @@ export default function NewRunPage() {
   // both edit one draft and follow the same rules.
   const searchPanel = (
           <div className="panel stack-md">
-            <HelpHeading help="The KQL query each chunk runs. Pick a dataset to set dataset=, open Fields to keep only some fields, and Test on the first chunk to check results before starting. Don't add export or send yourself; Delivery adds them.">Search</HelpHeading>
+            <HelpHeading help="The KQL query each chunk runs. Pick a dataset to set dataset=, open Fields to keep only some fields, and Test query to check results before starting. Don't add export or send yourself; Delivery adds them.">Search</HelpHeading>
             <TextField label="Run name" value={name} onChange={setName} placeholder="Backfill firewall logs" helperText="Shown in the Runs list and in the cache dataset description." />
             <SelectField
               label="Datasets"
@@ -915,13 +915,13 @@ export default function NewRunPage() {
             )}
             <div className="row">
               <Button leadingIcon={Search} onClick={runTest} disabled={!query.trim() || !plan.length} pending={test?.state === 'running'}>
-                Test on the first chunk
+                Test query
               </Button>
               <Button variant="secondary" leadingIcon={Copilot} onClick={() => setBillyOpen(true)}>Ask Billy</Button>
               <Button variant="secondary" leadingIcon={TableIcon} onClick={() => setFieldsOpen(true)} disabled={!queryDataset}>
                 {queryDataset ? (projected ? `Fields: ${projected.length} kept` : queryDatasets.length > 1 ? `Fields in ${queryDatasets.length} datasets` : `Fields in ${queryDataset}`) : 'Fields'}
               </Button>
-              <Text variant="body-sm-normal" color="subtle">Test runs the query with | limit 20 over one window. Nothing is sent.</Text>
+              <Text variant="body-sm-normal" color="subtle">Test query runs it with | limit 20 over a short window at the start of the range (the first chunk's window). Nothing is sent.</Text>
             </div>
             <FieldsDrawer datasetIds={queryDatasets} query={query} isOpen={fieldsOpen} onClose={() => setFieldsOpen(false)} onCountBy={countBy}
               onProject={(q) => setQuery(q)} />
@@ -930,14 +930,14 @@ export default function NewRunPage() {
               onClose={() => setBillyOpen(false)}
               context={advisorContext}
               delivery={delivery}
-              onApplyQuery={(q) => { setQuery(q); Toast.success('Query updated. Check it with Test on the first chunk.'); }}
+              onApplyQuery={(q) => { setQuery(q); Toast.success('Query updated. Check it with Test query.'); }}
               onApply={applyRecommendation}
             />
             {test?.state === 'error' && <Alert appearance="danger" title="Test search failed">{test.message ?? 'Unknown error'}</Alert>}
             {test?.state === 'done' && (
               <div className="stack-sm">
                 <Text variant="body-sm-semibold">
-                  {test.rows?.length ? `${test.rows.length} sample events` : 'No events matched in the first chunk'} · {fmtDuration(test.ms)}
+                  {test.rows?.length ? `${test.rows.length} sample events` : 'No events matched in the test window'} · {fmtDuration(test.ms)}
                 </Text>
                 {!!test.rows?.length && <div className="mono">{test.rows.slice(0, 3).map((r) => JSON.stringify(r)).join('\n')}</div>}
               </div>
@@ -1385,7 +1385,7 @@ export default function NewRunPage() {
 
   // ---- Step-by-step wizard (Capra Setup template: Stepper, then one section per step).
   const WIZARD: Array<{ title: string; flow: FlowStepId; intro: string }> = [
-    { title: 'Data', flow: 'data', intro: 'Choose the datasets and write the query each chunk runs. Test it on the first chunk before going on.' },
+    { title: 'Data', flow: 'data', intro: 'Choose the datasets and write the query each chunk runs. Check it with Test query before going on.' },
     { title: 'Time and chunks', flow: 'plan', intro: 'Set the range, then how to split it. Recommended chunks measures your data and picks a size for you.' },
     { title: 'How it runs', flow: 'run', intro: 'How many searches run in parallel, when the run starts, and how it recovers from failures and slow searches.' },
     { title: 'Delivery and checks', flow: 'deliver', intro: 'Where the events go, and how the app proves they all arrived.' },
@@ -1424,11 +1424,14 @@ export default function NewRunPage() {
       </Text>
     </div>
   );
+  /** The wizard's last step: its Review lists everything, so the Summary card doesn't repeat it. */
+  const reviewing = view === 'wizard' && wstep === WIZARD.length - 1;
   const reviewRows: Array<{ step: number; label: string; value: string }> = [
     { step: 0, label: 'Data', value: `${queryDatasets.length ? queryDatasets.join(', ') : 'Your query'}: ${query.trim().slice(0, 140)}${query.trim().length > 140 ? '…' : ''}` },
     { step: 1, label: 'Time and chunks', value: timeOk ? `${fmtNum(n)} chunks of ${config.chunkLabel}, ${tzLabel(tz)}${costLine ? `; ${costLine}` : ''}` : 'Not set yet' },
     { step: 2, label: 'How it runs', value: `${concurrency} at a time${tune ? ', throughput tuning on' : ''}, ${retries} ${retries === 1 ? 'retry' : 'retries'} per chunk, timeout ${timeoutMin} minutes${stallMin > 0 ? `, restart after ${stallMin} minutes without progress` : ''}` },
     { step: 3, label: 'Delivery and checks', value: `${destinationText(config)}${verifyCounts ? '; counts verified against the source' : ''}${lateRecount > 0 ? `; late data recounted after ${lateRecount} minutes` : ''}${tagsOn ? `; tags in ${tagField}` : ''}` },
+    { step: 1, label: 'Estimate', value: costLine ? `${costLine.charAt(0).toUpperCase()}${costLine.slice(1)}` : estimateMs !== undefined ? `At least ${fmtDuration(estimateMs)}, from the test search` : 'Run Test query for an estimate' },
     { step: 4, label: 'Notify', value: config.alert ? `${alertWhenText(config.alert, !!config.lake)}, ${config.alert.notify?.length ? `in the app and to ${config.alert.notify.map(describeTarget).join(', ')}` : 'in the app'}` : 'In the app only' },
   ];
   const wizardBody = (
@@ -1621,7 +1624,8 @@ export default function NewRunPage() {
             </Card.Header>
             <Card.Content>
               <div className="stack-md">
-                <dl className="summary">
+                {reviewing && <Text variant="body-sm-normal" color="subtle">Review, on the left, lists every setting with a Change button for its step.</Text>}
+                {!reviewing && <dl className="summary">
                   <dt>Searches</dt>
                   <dd>{timeOk ? `${fmtNum(n)} × ${config.chunkLabel}, ${concurrency} at a time` : '—'}</dd>
                   <dt>Destination</dt>
@@ -1636,7 +1640,7 @@ export default function NewRunPage() {
                       ? `${costLine.charAt(0).toUpperCase()}${costLine.slice(1)}`
                       : estimateMs !== undefined
                         ? `At least ${fmtDuration(estimateMs)}, from the test search`
-                        : 'Run Test on the first chunk for an estimate'}
+                        : 'Run Test query for an estimate'}
                   </dd>
                   {advice.some((a) => a.action) && (
                     <>
@@ -1645,9 +1649,9 @@ export default function NewRunPage() {
                     </>
                   )}
                   {config.alert && (<><dt>Alert</dt><dd>{`${alertWhenText(config.alert, !!config.lake)}, ${config.alert.notify?.length ? `in the app and to ${config.alert.notify.map(describeTarget).join(', ')}` : 'in the app'}`}</dd></>)}
-                </dl>
-                {!(view === 'wizard' && wstep === WIZARD.length - 1) && safeguards}
-                {errors.length > 0 && (
+                </dl>}
+                {!reviewing && safeguards}
+                {!reviewing && errors.length > 0 && (
                   <Alert appearance={submitted ? 'danger' : 'info'} layout="inline" title={submitted ? 'Fix these before starting' : 'Still needed'}>
                     <ul className="tight-list">{errors.map((e) => <li key={e}>{e}</li>)}</ul>
                   </Alert>

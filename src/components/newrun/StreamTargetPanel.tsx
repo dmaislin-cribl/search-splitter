@@ -2,7 +2,7 @@ import { Alert, Button, Checkbox, Radio, RadioGroup, SelectField, Text, Toast, t
 import { Copy, Reload } from '@capra/icons';
 import { useEffect, useState } from 'react';
 import { CUSTOM_URL_GROUP, lakeOutputId, MAX_ROUTED_OUTPUTS, targetMarker } from '../../../shared/query';
-import { checkCriblHttp, CRIBL_HTTP_ID, LAKE_OUTPUT_PREFIX, lakeDestinationsOf, lakeStagingText, MARKER_FIELD, PASSTHRU, pickableOutputs, preflightAdvice, readPreflight, routeFilter, type Preflight, type SourceCheck } from '../../../shared/streamRouting';
+import { checkCriblHttp, CRIBL_HTTP_ID, LAKE_OUTPUT_PREFIX, lakeDestinationsOf, lakeStagingText, MARKER_FIELD, OBJECT_FORMAT_LABEL, OBJECT_STORE_TYPES, objectFormatText, PASSTHRU, pickableOutputs, type ObjectFormat, preflightAdvice, readPreflight, routeFilter, type Preflight, type SourceCheck } from '../../../shared/streamRouting';
 import type { StreamRouting } from '../../../shared/types';
 import { api } from '../../lib/clients';
 import { HelpHeading } from '../HelpTip';
@@ -22,7 +22,7 @@ interface Props {
 
 interface GroupInfo {
   check?: SourceCheck;
-  outputs?: Array<{ id: string; type: string }>;
+  outputs?: Array<{ id: string; type: string; format?: ObjectFormat }>;
   /** Uncommitted and undeployed changes in the group; undefined if it couldn't be read. */
   preflight?: Preflight;
   /** Pipeline ids in the group; undefined if they couldn't be listed. */
@@ -77,7 +77,7 @@ export default function StreamTargetPanel({ group, routing, onChange, runId, tar
   // The app's own Lake Destinations (search_splitter_lake_*) are managed under Cribl Lake datasets
   // below, by dataset name, so they never show here as a second, oddly named way to pick the same thing.
   const isAppLake = (id: string) => id.startsWith(LAKE_OUTPUT_PREFIX);
-  const outputItems = (info?.outputs ?? []).filter((o) => !isAppLake(o.id)).map((o) => ({ id: o.id, label: o.id, description: o.type === 'cribl_search_engine' ? 'cribl_search_engine (Lakehouse)' : o.type }));
+  const outputItems = (info?.outputs ?? []).filter((o) => !isAppLake(o.id)).map((o) => ({ id: o.id, label: o.id, description: o.type === 'cribl_search_engine' ? 'cribl_search_engine (Lakehouse)' : o.format ? `${o.type}, writes ${OBJECT_FORMAT_LABEL[o.format]}` : o.type }));
   const appLakeInStream = (info?.outputs ?? []).filter((o) => isAppLake(o.id)).map((o) => o.id);
   const chosen = routing.outputs;
   const picked = chosen.filter((o) => !isAppLake(o));
@@ -96,6 +96,11 @@ export default function StreamTargetPanel({ group, routing, onChange, runId, tar
     onChange({ ...routing, lakeDestinations: lakeKey ? lakeKey.split(',') : undefined });
   }, [lakeKey, info?.outputs]); // eslint-disable-line react-hooks/exhaustive-deps
   const toLake = lakeDestinationsOf({ ...routing, lakeDestinations: lakeTyped });
+  // Federated (S3, Blob, GCS) Destinations: their format is theirs; the app shows it and says where to change it.
+  const objectOuts = (info?.outputs ?? []).filter((o) => o.format && OBJECT_STORE_TYPES[o.type] && chosen.includes(o.id));
+  const [wantFormat, setWantFormat] = useState<ObjectFormat>();
+  const want = wantFormat ?? objectOuts[0]?.format;
+  const formatOff = !!want && objectOuts.some((o) => (o.format ?? 'json') !== want);
   const pipeline = routing.pipeline || PASSTHRU;
   const via = pipeline === PASSTHRU ? 'passthru' : `Pipeline ${pipeline}`;
   const pipelineItems = [...new Set([PASSTHRU, ...(info?.pipelines ?? []), pipeline])].map((id) => ({
@@ -169,6 +174,19 @@ export default function StreamTargetPanel({ group, routing, onChange, runId, tar
           />
           <LakeRouteTargets group={group} routing={routing} onChange={onChange} inStream={info?.outputs ? appLakeInStream : undefined} />
           {toLake.length > 0 && <Alert appearance="info" layout="inline" title="Lake data arrives about 5 minutes later">{lakeStagingText(toLake)}</Alert>}
+          {objectOuts.length > 0 && (
+            <div className="stack-xs">
+              <Text variant="body-sm-semibold">Format that lands in object storage</Text>
+              <RadioGroup name={`object-format-${group}`} aria-label="Format that lands in object storage" layout="horizontal" value={want ?? 'json'} onChange={(e) => setWantFormat(e.target.value as ObjectFormat)}>
+                <Radio value="parquet">Parquet (fastest federated searches)</Radio>
+                <Radio value="json">JSON</Radio>
+                <Radio value="raw">Raw (_raw only)</Radio>
+              </RadioGroup>
+              <Alert appearance={formatOff ? 'warning' : 'info'} layout="inline" title={formatOff ? 'A Destination writes a different format' : 'Format set on the Destination'}>
+                {objectFormatText(group, objectOuts, want)}
+              </Alert>
+            </div>
+          )}
           <SelectField
             label="Pipeline"
             canSearch

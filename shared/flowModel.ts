@@ -9,6 +9,7 @@
 import { leafChunks, planChunks } from './chunking.js';
 import { deliveryProgress, runDestinations } from './deliver.js';
 import { datasetsInQuery } from './query.js';
+import { waitProgress } from './progress.js';
 import { alertWhenText, normalizeRecipients, SYSTEM_MESSAGES_TARGET } from './notify.js';
 import type { CacheDestination, Chunk, DeliveryBatch, NotifyTarget, Run, RunConfig, SendTarget } from './types.js';
 
@@ -183,6 +184,8 @@ export interface ModelOptions {
   fmtRow: (sec: number) => string;
   /** The run's whole range, e.g. "Dec 1 – Dec 31 (30 days)". */
   rangeLabel: string;
+  /** Clock for the waits' countdowns (default now). */
+  now?: number;
 }
 
 /** The diagram for a run, live or simulated. */
@@ -325,6 +328,12 @@ export function modelFromRun(run: Run, opts: ModelOptions): FlowModel {
     deliver: deliverStep,
     notify: notifyStep,
   };
+  // Slow waits get their countdown or estimate in the step's line, so the diagram never looks stuck.
+  const wait = waitProgress(run, opts.now ?? Date.now());
+  if (wait) {
+    const at: FlowStepId = wait.kind === 'alert' ? 'notify' : wait.kind === 'lake-staging' ? 'deliver' : 'check';
+    steps[at] = { ...steps[at], detail: wait.text, progress: wait.percent !== undefined ? wait.percent / 100 : steps[at].progress, state: steps[at].state === 'done' || steps[at].state === 'idle' ? 'active' : steps[at].state };
+  }
 
   return {
     method,

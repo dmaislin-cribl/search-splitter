@@ -32,7 +32,7 @@ import { kqlString } from './query.js';
 import type { AlertEvent, NotifyTarget, Run, RunAlert, RunConfig } from './types.js';
 
 /** What an alert event says about a run (a real one, or Send test alert's pretend one). */
-export type AlertSubject = Pick<Run, 'id' | 'status' | 'chunks'> & { config: Pick<RunConfig, 'name' | 'delivery'> };
+export type AlertSubject = Pick<Run, 'id' | 'status' | 'chunks'> & { config: Pick<RunConfig, 'name' | 'delivery'> & Partial<Pick<RunConfig, 'export'>> };
 
 export type { NotifyTarget };
 
@@ -108,14 +108,64 @@ export const SYSTEM_MESSAGES_TARGET = 'system_notifications';
 /** Cribl.Cloud's managed email target (Enterprise plans); sends from do-not-reply@…criblcloud.email. */
 export const SYSTEM_EMAIL_TARGET = 'system_email';
 
-/** The message every alert notification sends. Cribl's {{searchResultsUrl}} is not used: for a
- * saved search owned by an app it opens "Pack … not found". */
-// {{resultSet[0].message}} inserts one field of the alert search's single result, the same way for
-// every target. The full {{resultSet}} is a table: email renders it only as a note ("results in the
-// table below"), or left it unreplaced (1.3.12, seen on system_email), and Slack and the others add
-// the table after it. Field references need no "Include search results" (Cribl's notification tests).
-export const ALERT_MESSAGE = 'Search Splitter: {{resultSet[0].message}}';
+/** Cribl's {{searchResultsUrl}} is not used: for a saved search owned by an app it opens "Pack …
+ * not found". 1.3.16: the alert's text is written into the notification itself when the run
+ * finishes. Cribl fills {{resultSet[0].field}} only when the target includes search results, so
+ * with includeResults off (no table) some orgs mailed the placeholder as it was. */
 export const ALERT_SUBJECT = 'Search Splitter';
+
+/** What one alert says: a short line (bell, Slack, webhooks), an email subject and a few-line body. */
+export interface AlertText {
+  message: string;
+  subject: string;
+  body: string;
+}
+
+/** Run names can hold anything; strip what Cribl's templates would read as a variable. */
+function plain(s: string): string {
+  return s.replace(/\{\{|\}\}/g, '').replace(/[\r\n]+/g, ' ').trim().slice(0, 120);
+}
+
+const STATUS_WORD: Record<string, string> = {
+  completed: 'finished', failed: 'failed', completed_with_errors: 'finished with errors', canceled: 'was stopped', test: 'test alert',
+};
+
+const DELIVERY_WORD: Record<string, string> = { direct: 'Direct to Stream', lake: 'Lake cache', search: 'Search only' };
+
+function deliveryWord(c: AlertSubject['config']): string {
+  if (c.delivery === 'export') return `${c.export?.kind === 'search' ? 'Export to Lakehouse' : 'Export to Lake'}${c.export?.datasetId ? ` (${c.export.datasetId})` : ''}`;
+  return DELIVERY_WORD[c.delivery] ?? c.delivery;
+}
+
+export function alertText(run: AlertSubject, override: { status?: string; message?: string } = {}): AlertText {
+  const leaves = run.chunks.filter((c) => c.status !== 'split');
+  const done = leaves.filter((c) => c.status === 'completed').length;
+  const failed = leaves.filter((c) => c.status === 'failed').length;
+  const status = override.status ?? run.status;
+  const name = plain(run.config.name) || 'Run';
+  const line = plain(override.message ?? alertMessage({ status: run.status, config: { ...run.config, name } }, done, leaves.length, failed));
+  const word = STATUS_WORD[status] ?? status.replaceAll('_', ' ');
+  if (status === 'test') {
+    return { message: `${ALERT_SUBJECT}: ${line}`, subject: `${ALERT_SUBJECT}: test alert`, body: `${line}\nNo run was involved.` };
+  }
+  const body = [
+    line,
+    `Chunks: ${done} of ${leaves.length} done${failed ? `, ${failed} failed` : ''}.`,
+    `Delivery: ${deliveryWord(run.config)}.`,
+    `Run id: ${run.id}.`,
+    'Open Search Splitter, Runs, for details.',
+  ].join('\n');
+  return { message: `${ALERT_SUBJECT}: ${line}`, subject: `${ALERT_SUBJECT}: "${name}" ${word}`, body };
+}
+
+/**
+ * Cribl copies every notification to System Messages (the bell). So when other targets are chosen,
+ * a System Messages target would only show the alert twice there; it is left out.
+ */
+export function alertTargets(targets: NotifyTarget[]): NotifyTarget[] {
+  const isBell = (t: NotifyTarget) => t.id === SYSTEM_MESSAGES_TARGET || t.type === 'bulletin_message';
+  return targets.some((t) => !isBell(t)) ? targets.filter((t) => !isBell(t)) : targets;
+}
 
 export interface NotificationTarget {
   id: string;
@@ -243,20 +293,19 @@ export function alertSavedSearch(alert: string, runName: string, nowMs: number) 
 }
 
 /** Body for POST /m/default_search/search/saved/:id/notifications: one target of one alert. */
-export function alertNotification(t: NotifyTarget, alert: string) {
+export function alertNotification(t: NotifyTarget, alert: string, text: AlertText) {
   const savedQueryId = alertSavedSearchId(alert);
-  const message = ALERT_MESSAGE;
   const to = normalizeRecipients(t.to);
   return {
     id: alertNotificationId(t, alert),
     condition: 'search',
     disabled: false,
-    conf: { savedQueryId, triggerType: 'resultsCount', triggerComparator: '>', triggerCount: 0, message },
+    conf: { savedQueryId, triggerType: 'resultsCount', triggerComparator: '>', triggerCount: 0, message: text.message },
     targets: [t.id],
-    // includeResults off: the message names one field, so no result table is attached or inlined.
+    // includeResults off: the text is already in the message, so no result table is attached or inlined.
     targetConfigs: [
       t.type === 'smtp'
-        ? { id: t.id, conf: { includeResults: false, emailRecipient: { to }, subject: ALERT_SUBJECT, body: message } }
+        ? { id: t.id, conf: { includeResults: false, emailRecipient: { to }, subject: text.subject, body: text.body } }
         : { id: t.id, conf: { includeResults: false } },
     ],
   };

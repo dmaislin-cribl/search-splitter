@@ -146,7 +146,7 @@ export default function RunAlertPanel({ events, setEvents, lakeCache, stageMessa
             />
             <Text variant="body-sm-normal" color="subtle">
               {notify.length
-                ? `Cribl notifies ${notify.length === 1 ? 'this target' : 'these targets'} ${ALERT_DELAY_TEXT} after the run finishes. Each alert creates a one-time saved search, search_splitter_alert_…, that the app deletes about 30 minutes later.`
+                ? `Cribl notifies ${notify.length === 1 ? 'this target' : 'these targets'} ${ALERT_DELAY_TEXT} after the run finishes (not when it starts), with a one-line summary (email: a subject naming the run and a short body)${emails.length ? '. Email then takes its own time, often a few more minutes, so allow up to about 10 minutes before checking Spam' : ''}. Cribl also shows every alert in the bell${notify.some((n) => n.type === 'bulletin_message') && notify.length > 1 ? ', so System Messages is not sent separately' : ''}. Each alert creates a one-time saved search, search_splitter_alert_…, that the app deletes about 30 minutes later.`
                 : 'Nothing leaves the app. Choose System Messages or a notification target to also get a Cribl bell message, Slack message, email, PagerDuty incident, SNS message or webhook call.'}
             </Text>
           </div>

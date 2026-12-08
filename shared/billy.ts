@@ -3,8 +3,10 @@
 //
 // Routes (confirmed in Cribl source, AiProxy mounted at the API root under /ai/q):
 //   POST /ai/q/kql                 { messages, datasets, fieldDescriptions, currentKqlQuery } -> { kql }
-//   POST /ai/q/agents/:agentId     { messages, sessionId, turnId, stream: false, tools: [] }
-//                                  -> { role: 'assistant', content, name }  (cribl_copilot)
+//   POST /ai/q/agents/:agentId     { messages, sessionId, turnId, stream: false, context, tools: [] }
+//                                  -> NDJSON, one message per line; leading lines can be tool
+//                                     traffic, the last assistant line with content is the answer.
+// context is { resources: { availableDatasets: [] }, files: {} }, as Cribl's own app clients send it.
 // The product comes from the base64 JSON `x-context` header ({ uiMode, app }). Both need Cribl AI
 // turned on for the organization with its terms accepted; otherwise Cribl refuses the call.
 
@@ -17,7 +19,12 @@ export interface ChatMessage {
 }
 
 /** Chat agents tried in order; the first that answers is used for the rest of the session. */
-export const CHAT_AGENTS = ['cribl_copilot', 'search_agent'] as const;
+export const CHAT_AGENTS = ['cribl_copilot', 'open_investigator', 'search_agent'] as const;
+
+/** The agent request body (also used by tests). */
+export function agentRequest(messages: ChatMessage[], sessionId: string, turnId: string) {
+  return { messages, sessionId, turnId, stream: false, context: { resources: { availableDatasets: [] }, files: {} }, tools: [] };
+}
 
 export function xContext(appId: string): string {
   const json = JSON.stringify({ uiMode: 'search', app: { id: appId } });
@@ -52,17 +59,29 @@ export function replyText(body: string): string {
   } catch {
     /* not one JSON value */
   }
-  let out = '';
+  // NDJSON / SSE: the last assistant message with content is the answer; lines without a role
+  // (token deltas) are joined. Tool calls and tool results are skipped.
+  let last = '';
+  let deltas = '';
+  let parsed = false;
   for (const raw of t.split('\n')) {
     const line = raw.replace(/^data:\s*/, '').trim();
     if (!line || line === '[DONE]') continue;
+    let o: unknown;
     try {
-      out += pick(JSON.parse(line)) ?? '';
+      o = JSON.parse(line);
     } catch {
-      /* skip non-JSON lines */
+      continue;
     }
+    parsed = true;
+    const role = (o as Record<string, unknown> | null)?.role;
+    if (role === 'tool' || (o as Record<string, unknown> | null)?.tool_calls) continue;
+    const v = pick(o);
+    if (!v) continue;
+    if (role === 'assistant') last = v;
+    else if (role === undefined) deltas += v;
   }
-  return out || t;
+  return last || deltas || (parsed ? '' : t);
 }
 
 /** KQL from Billy's /kql answer: strips fences and a leading "cribl |". */

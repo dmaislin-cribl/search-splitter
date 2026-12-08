@@ -14,7 +14,7 @@ export const WELCOME_WHY: Array<{ title: string; body: string }> = [
   },
   {
     title: 'Runs on its own',
-    body: 'Chunks run several at a time, failures are retried, and runs can start on a schedule or from a saved template. Everything runs on Cribl, so closing the browser does not stop a run. It finds how many parallel searches at a time actually move the most data, restarts searches that stall, and recommends a faster approach (with the reasons) when an export is big. When it finishes, a Cribl notification target (System Messages, Slack, email, PagerDuty, a webhook) is told, and Logs shows every search it ran and every alert it sent.',
+    body: 'Chunks run several at a time, failures are retried, and runs can start on a schedule or from a saved template. Everything runs on Cribl, so closing the browser does not stop a run. It finds how many parallel searches at a time actually move the most data, restarts searches that stall, and recommends a faster approach (with the reasons) when an export is big. When it finishes, a Cribl notification target (System Messages, Slack, email, PagerDuty, a webhook) gets a short summary of the run a minute or two later, and Logs shows every search it ran and every alert it sent.',
   },
   {
     title: 'Proves the data arrived',

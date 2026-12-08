@@ -102,11 +102,48 @@ export function checkCriblHttp(input: RawConf | undefined): SourceCheck {
 }
 
 /** Destinations a user can route to: not the `default` alias, not Output Routers, not our own. */
-export function pickableOutputs(outputs: RawConf[]): Array<{ id: string; type: string }> {
+export function pickableOutputs(outputs: RawConf[]): Array<{ id: string; type: string; format?: ObjectFormat }> {
   return outputs
     .filter((o) => typeof o.id === 'string' && o.type !== 'default' && o.type !== 'router' && (!String(o.id).startsWith(ROUTE_PREFIX) || String(o.id).startsWith(LAKE_OUTPUT_PREFIX)))
-    .map((o) => ({ id: String(o.id), type: String(o.type ?? '') }))
+    .map((o) => {
+      const format = objectStoreFormat(o);
+      return { id: String(o.id), type: String(o.type ?? ''), ...(format ? { format } : {}) };
+    })
     .sort((a, b) => a.id.localeCompare(b.id));
+}
+
+/** Object-store Destinations a federated Search dataset can read (S3, Azure Blob, GCS and S3-compatible stores). */
+export const OBJECT_STORE_TYPES: Record<string, string> = {
+  s3: 'Amazon S3',
+  azure_blob: 'Azure Blob Storage',
+  google_cloud_storage: 'Google Cloud Storage',
+  minio: 'MinIO',
+  exabeam: 'Exabeam',
+  cribl_s3: 'S3',
+};
+
+export type ObjectFormat = 'json' | 'raw' | 'parquet';
+
+export const OBJECT_FORMAT_LABEL: Record<ObjectFormat, string> = { json: 'JSON', raw: 'Raw', parquet: 'Parquet' };
+
+/** The data format an object-store Destination writes (Stream's default is JSON); undefined for other types. */
+export function objectStoreFormat(o: RawConf): ObjectFormat | undefined {
+  if (!OBJECT_STORE_TYPES[String(o.type ?? '')]) return undefined;
+  const f = String(o.format ?? 'json').toLowerCase();
+  return f === 'raw' || f === 'parquet' ? f : 'json';
+}
+
+/**
+ * The app never edits your Destinations, so the format that lands in S3, Blob or GCS is the Destination's own. This says
+ * what each picked one writes and, when it isn't what you want, where to change it in Stream.
+ */
+export function objectFormatText(group: string, outs: Array<{ id: string; type: string; format?: ObjectFormat }>, want?: ObjectFormat): string {
+  const list = outs.map((o) => `${o.id} (${OBJECT_STORE_TYPES[o.type] ?? o.type}) writes ${OBJECT_FORMAT_LABEL[o.format ?? 'json']}`).join('; ');
+  const off = want ? outs.filter((o) => (o.format ?? 'json') !== want) : [];
+  const change = off.length
+    ? ` To land ${OBJECT_FORMAT_LABEL[want!]}, change ${off.map((o) => o.id).join(', ')} in Stream (Worker Group ${group} > Data > Destinations > the Destination > General Settings > Data format), then commit and deploy. That changes it for everything that sends there, so you may prefer a separate Destination for this run.`
+    : '';
+  return `${list}. The format is set on each Destination in Stream, and the app doesn't change it. Parquet suits federated searches (a v2 Search dataset reads Parquet and NDJSON); Raw keeps only _raw.${change}`;
 }
 
 export function routeFilter(marker: string): string {

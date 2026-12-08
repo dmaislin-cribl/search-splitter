@@ -31,7 +31,7 @@ export const TOUR_STEPS: TourStep[] = [
     body: [
       'New run walks through five steps: Data, Time and chunks, How it runs, Delivery and checks, and Notify and review. A preview above the steps draws your run with your dates and destinations and plays it as an animation; click any box to jump to its step. All on one page, at the top right, shows every setting at once.',
       'In the Data step, write the KQL query, or pick one or more datasets and the app sets dataset="…" for you. Pick several to send all their events to the same destination in one run. Open Fields to choose which fields to keep with | project.',
-      'Query tips suggest faster syntax with one-click fixes, Ask Billy writes a query from plain English, and Test on the first chunk checks the results over one window.',
+      'Query tips suggest faster syntax with one-click fixes, Ask Billy writes a query from plain English, and Test query checks the results over a short window at the start of the range.',
     ],
   },
   {
@@ -61,7 +61,7 @@ export const TOUR_STEPS: TourStep[] = [
   {
     title: 'Following a run',
     body: [
-      'Run status, at the top, shows the whole run on one screen: one line saying what is happening and what to do next (with its button, such as Deliver when the cache is ready), the progress, events, time and engine, and one tile per stage (Pick the data, Plan the chunks, Run the searches, Validate, Deliver, Notify, plus Stream and the latest activity). Click a tile for its detail. How the data is moving below draws the same run as a live diagram; the Notify box lists each alert target and what it gets. The timeline shows every chunk, so failures stand out. The Chunks tab has each chunk\'s status, events and search job. Results searches what the run wrote, Validation checks coverage and counts, and Activity has the log.',
+      'Run status, at the top, shows the whole run on one screen: one line saying what is happening and what to do next (with its button, such as Deliver when the cache is ready), the progress, events, time and engine, and one tile per stage (Pick the data, Plan the chunks, Run the searches, Validate, Deliver, Notify, plus Stream and the latest activity). Slow steps such as counting the source show a progress bar and the time left. Click a tile for its detail. The timeline and the tab you open come next, so they are on screen without scrolling; How the data is moving, at the bottom, draws the same run as a live diagram, and its Notify box lists each alert target and what it gets. The timeline shows every chunk, so failures stand out. The Chunks tab has each chunk\'s status, events and search job. Results searches what the run wrote, Validation checks coverage and counts, and Activity has the log.',
       'Pause lets running chunks finish and starts no more until you Resume. Stop cancels running searches. Retry unfinished runs the failed or stopped chunks again and keeps the finished ones. Run again copies the settings to a new run. If a run is slow, Diagnose slowness in its … menu tells you whether reading or delivering the data is the slow part.',
     ],
   },

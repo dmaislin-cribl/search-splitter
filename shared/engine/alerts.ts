@@ -1,7 +1,7 @@
 // Run-end notifications: saved search plus notification per target.
 import { ApiError } from '../api.js';
 import type { CriblApi } from '../api.js';
-import { ALERTS_DATASET, alertEvents, alertsOnStatus, ALERTS_LAKE, ALERTS_RETENTION_DAYS, ALERT_DELAY_TEXT, type AlertSubject, type NotifyTarget, alertFireAt, alertId, alertNotification, alertSavedSearch, alertSavedSearchId, describeTarget, notifyEventQuery, testAlertMessage, testAlertRun } from '../notify.js';
+import { ALERTS_DATASET, alertEvents, alertsOnStatus, ALERTS_LAKE, ALERTS_RETENTION_DAYS, ALERT_DELAY_TEXT, type AlertSubject, type NotifyTarget, alertFireAt, alertId, alertNotification, alertSavedSearch, alertTargets, alertText, alertSavedSearchId, describeTarget, notifyEventQuery, testAlertMessage, testAlertRun } from '../notify.js';
 import { alertQuery } from '../query.js';
 import type { Run } from '../types.js';
 import { type EngineDeps, errMessage, log } from './core.js';
@@ -102,9 +102,10 @@ export async function queueAlert(api: AlertApi, run: AlertSubject, targets: Noti
   }
   const ready: NotifyTarget[] = [];
   const problems: string[] = [];
-  for (const t of targets) {
+  const text = alertText(run, override);
+  for (const t of alertTargets(targets)) {
     try {
-      await api.createSavedSearchNotification(savedId, alertNotification(t, alert));
+      await api.createSavedSearchNotification(savedId, alertNotification(t, alert, text));
       ready.push(t);
     } catch (e) {
       problems.push(`${describeTarget(t)}: ${errMessage(e)}${notifyHint(e)}`);
