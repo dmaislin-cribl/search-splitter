@@ -155,6 +155,41 @@ export async function applyCommand(input: Run, cmd: Command, deps: EngineDeps): 
       log(run, now, 'info', `Retrying ${failed.length} failed ${failed.length === 1 ? 'chunk' : 'chunks'}.`);
       break;
     }
+    case 'rerunChunks': {
+      // Run chosen chunks again (from Validation), finished ones included. The UI says first whether
+      // that duplicates data (rerunAdvice in shared/validate.ts); the engine refuses the case that
+      // can't be undone: a Lake cache that was already sent.
+      const want = new Set(cmd.chunkIds ?? []);
+      const pick = leafChunks(run.chunks).filter((c) => want.has(c.id) && (c.status === 'completed' || c.status === 'failed' || c.status === 'canceled'));
+      if (!pick.length) break;
+      if (run.config.delivery === 'lake' && run.cache?.send === 'completed') {
+        log(run, now, 'warn', `Re-run of ${pick.map((c) => c.id).join(', ')} refused: this run's cache was already sent, and sending again would send every chunk twice. Start a new run for the window instead.`);
+        break;
+      }
+      for (const c of pick) {
+        if (c.jobId) c.lastJobId = c.jobId; // the earlier job stays openable and exportable
+        const reruns = (c.reruns ?? 0) + (c.status === 'completed' ? 1 : 0);
+        resetChunk(c);
+        if (reruns) c.reruns = reruns;
+      }
+      if (run.cache && run.cache.verify !== 'skipped') {
+        run.cache.verify = 'pending';
+        delete run.cache.verifyCount;
+        delete run.cache.verifyStableAt;
+        delete run.cache.error;
+      }
+      if (run.status !== 'running' && run.status !== 'paused') {
+        run.status = 'running';
+        delete run.finishedAt;
+        delete run.alerted;
+        reactivateRouting(run);
+      }
+      delete run.countCheck;
+      clearLateCheck(run);
+      const writes = run.config.delivery === 'direct' || run.config.delivery === 'export';
+      log(run, now, writes ? 'warn' : 'info', `Re-running ${pick.map((c) => c.id).join(', ')}${cmd.by ? ` (asked by ${cmd.by})` : ''} from Validation.${writes ? ` Events these chunks already ${run.config.delivery === 'export' ? 'wrote to the dataset' : 'sent'} will arrive a second time.` : ''}`);
+      break;
+    }
     case 'send': {
       if (!run.cache || !run.config.lake) break;
       const ready = leafChunks(run.chunks).every((c) => c.status === 'completed') && run.cache.verify === 'completed';

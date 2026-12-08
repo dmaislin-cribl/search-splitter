@@ -1,5 +1,6 @@
 /** Helpers for looking at Cribl Search jobs in the app (job viewer). */
 import type { SearchJobInfo } from './api.js';
+import type { Run } from './types.js';
 import { splitStages } from './schema.js';
 
 const WRITE_STAGE = /^\s*(export|send)\b/i;
@@ -65,4 +66,38 @@ export function jobSource(j: Pick<SearchJobInfo, 'appOwned' | 'appId' | 'query'>
   if (/\bsc_run\b|sc_try/.test(j.query)) return 'A run';
   if (j.appId && (Array.isArray(appId) ? appId : [appId]).includes(j.appId)) return /^\s*\.show objects|summarize events=count\(\), bytes=sum/.test(j.query) ? 'New run estimate' : 'This app';
   return '—';
+}
+
+/** The run a chunk job belongs to, with who created it. */
+export interface JobRunInfo {
+  runId: string;
+  runName: string;
+  /** The run's creator (Cribl's display name), when the run recorded one. */
+  owner?: string;
+}
+
+/**
+ * Maps every chunk job (current and earlier attempts) to its run. The server-side engine searches
+ * as the app, so Cribl's history shows no person for those jobs; the run knows who created it.
+ */
+export function jobRuns(runs: Array<Pick<Run, 'id' | 'createdBy' | 'chunks'> & { config: Pick<Run['config'], 'name'> }>): Map<string, JobRunInfo> {
+  const out = new Map<string, JobRunInfo>();
+  for (const r of runs) {
+    const info: JobRunInfo = { runId: r.id, runName: r.config.name, ...(r.createdBy ? { owner: r.createdBy } : {}) };
+    for (const c of r.chunks) {
+      if (c.jobId) out.set(c.jobId, info);
+      if (c.lastJobId) out.set(c.lastJobId, info);
+    }
+  }
+  return out;
+}
+
+/** The Owner cell: the person, else the run's creator for an app-owned job, else the app. */
+export function jobOwner(j: Pick<SearchJobInfo, 'appOwned' | 'displayUser' | 'user' | 'status'>, run?: JobRunInfo): string {
+  if (j.status === 'expired' && !run) return '—';
+  if (j.appOwned || !j.displayUser) {
+    if (run?.owner) return run.owner;
+    if (j.appOwned) return 'This app (server-side)';
+  }
+  return j.displayUser ?? j.user ?? '—';
 }

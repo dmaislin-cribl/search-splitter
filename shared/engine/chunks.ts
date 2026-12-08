@@ -143,6 +143,8 @@ async function completeChunk(run: Run, c: Chunk, deps: EngineDeps): Promise<void
   const { delivery, rowLimit } = run.config;
   if (delivery === 'direct') {
     const m = await deps.api.sendMetrics(c.jobId!);
+    if (m?.bytesIn !== undefined) c.bytesRead = m.bytesIn;
+    if (m?.eventsIn !== undefined) c.eventsScanned = m.eventsIn;
     c.sentCount = m?.sent;
     c.droppedCount = m?.dropped;
     c.eventCount = m?.sent ?? (run.config.send?.tee ? await deps.api.resultCount(c.jobId!) : undefined);
@@ -167,6 +169,14 @@ async function completeChunk(run: Run, c: Chunk, deps: EngineDeps): Promise<void
     const m = await deps.api.exportStats(c.jobId!).catch(() => undefined);
     if (m?.sent !== undefined) c.writtenCount = m.sent;
     else delete c.writtenCount;
+  }
+  // What the search read, for the Runs page totals. Direct runs got it with their send metrics.
+  // Others: one read-only metrics call, only when the tick has calls to spare, so it never slows a
+  // run; a chunk without the figure only makes the totals partial (the Runs page says how many).
+  if (c.bytesRead === undefined && (!deps.canSpend || deps.canSpend(10))) {
+    const read = await deps.api.readStats(c.jobId!).catch(() => ({} as { bytes?: number; events?: number }));
+    if (read.bytes !== undefined) c.bytesRead = read.bytes; else delete c.bytesRead;
+    if (read.events !== undefined) c.eventsScanned = read.events; else delete c.eventsScanned;
   }
   // Lake: counts come from the verify step, which reads the cache itself.
   // The row limit caps what a job keeps, not what export writes (shared/limits.ts).

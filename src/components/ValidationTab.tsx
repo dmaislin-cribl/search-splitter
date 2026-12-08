@@ -3,9 +3,14 @@ import { useEffect, useMemo, useState } from 'react';
 import { leafChunks } from '../../shared/chunking';
 import type { Chunk, Run } from '../../shared/types';
 import {
-  chunkVerdicts, edgeQueries, edgeVerdict, EDGE_ROWS, refreshableChunks, runVerdict, validateRun,
+  chunkVerdicts, edgeQueries, edgeVerdict, EDGE_ROWS, logText, refreshableChunks, rerunAdvice, runVerdict, validateRun,
   type CheckState, type Verdict,
 } from '../../shared/validate';
+import { useNavigate } from 'react-router-dom';
+import { safeFileName } from '../../shared/resultsExport';
+import { fmtBytes } from '../../shared/runStats';
+import { confirmWarning } from '../lib/confirm';
+import { fmtDuration } from '../lib/format';
 import { sendCommand } from '../lib/actions';
 import { api } from '../lib/clients';
 import { fmtNum, fmtStamp, fmtTime, tzLabel } from '../lib/format';
@@ -53,6 +58,8 @@ export default function ValidationTab({ run }: { run: Run }) {
   const refreshable = useMemo(() => refreshableChunks(run), [run]);
   const [busy, setBusy] = useState(false);
   const [edges, setEdges] = useState<Chunk>();
+  const [details, setDetails] = useState<Chunk>();
+  const navigate = useNavigate();
   const d = run.config.delivery;
   const tz = run.config.timeZone;
   const leaves = leafChunks(run.chunks);
@@ -89,6 +96,48 @@ export default function ValidationTab({ run }: { run: Run }) {
     { id: 'jobId', label: 'Search job', render: (v) => (v ? <JobLink jobId={String(v)} /> : EMPTY_CELL_PLACEHOLDER) },
   ]);
   const visible: Array<keyof Row> = d === 'lake' ? ['id', 'window', 'counted', 'limit', 'verdict', 'why', 'jobId'] : d === 'search' ? ['id', 'window', 'counted', 'limit', 'verdict', 'why', 'jobId'] : ['id', 'window', 'sent', 'dropped', 'limit', 'verdict', 'why', 'jobId'];
+
+  const needsLook = chunks.filter((c) => c.verdict === 'review').map((c) => c.id);
+
+  /** Re-run chunks after saying what it does to the data: duplicates for Direct and Export. */
+  const rerun = (ids: string[]) => {
+    const a = rerunAdvice(run, ids);
+    const one = a.ids.length === 1 ? leaves.find((c) => c.id === a.ids[0]) : undefined;
+    if (!a.allowed) {
+      confirmWarning({
+        title: a.title,
+        content: a.text,
+        confirmButtonText: one ? 'Run this window again' : 'Close',
+        onConfirm: () => {
+          if (one) navigate('/runs/new', { state: { from: { ...run.config, name: `${run.config.name} (${one.id} again)`, earliest: one.earliest, latest: one.latest } } });
+        },
+      });
+      return;
+    }
+    confirmWarning({
+      title: a.title,
+      content: a.text,
+      confirmButtonText: a.duplicates ? 'Re-run and send duplicates' : a.ids.length === 1 ? 'Re-run chunk' : `Re-run ${a.ids.length} chunks`,
+      onConfirm: async () => {
+        try {
+          const next = await sendCommand(run, 'rerunChunks', { chunkIds: a.ids });
+          Toast.success(next ? `Re-running ${a.ids.join(', ')}.` : 'Re-run requested. The engine starts it within a minute.');
+          setDetails(undefined);
+        } catch (e) {
+          Toast.error(`Could not re-run: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      },
+    });
+  };
+
+  const downloadLog = (chunkId?: string) => {
+    const url = URL.createObjectURL(new Blob([logText(run, chunkId)], { type: 'text/plain;charset=utf-8' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${safeFileName(run.config.name)}${chunkId ? `_${chunkId}` : ''}_log.txt`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  };
 
   const refresh = async () => {
     setBusy(true);
@@ -146,6 +195,15 @@ export default function ValidationTab({ run }: { run: Run }) {
               ? "Each chunk is checked against its own search job's result count. Choose First and last events on a row to see the chunk's earliest and latest events."
               : `Each chunk is checked against its own search job: events ${d === 'export' ? 'written and dropped by export' : 'sent and dropped by the send operator'}. Choose First and last events on a row to see the chunk's earliest and latest events.`}
         </Text>
+        <div className="row-tight">
+          {needsLook.length > 0 && <Button size="sm" variant="secondary" onClick={() => rerun(needsLook)}>{`Re-run ${needsLook.length === 1 ? 'the chunk' : `${needsLook.length} chunks`} that need review`}</Button>}
+          <Button size="sm" variant="tertiary" onClick={() => downloadLog()}>Download the run&apos;s log</Button>
+        </div>
+        {needsLook.length > 0 && (d === 'direct' || d === 'export') && (
+          <Alert appearance="warning" layout="inline" title="Re-running sends duplicates">
+            {`A re-run searches the chunk's window again and ${d === 'export' ? 'writes' : 'sends'} its events again, so the destination gets the ones it already has twice. The app asks before every re-run.`}
+          </Alert>
+        )}
         <Table
           aria-label="Chunk validation"
           columns={columns}
@@ -154,7 +212,15 @@ export default function ValidationTab({ run }: { run: Run }) {
           density="compact"
           renderActionColumn={(r) => {
             const c = leaves.find((x) => x.id === r.id);
-            return c ? <Button size="sm" variant="tertiary" onClick={() => setEdges(c)}>First and last events</Button> : <span />;
+            if (!c) return <span />;
+            const canRerun = (c.status === 'completed' || c.status === 'failed' || c.status === 'canceled') && r.verdict !== 'verified';
+            return (
+              <div className="row-nowrap">
+                <Button size="sm" variant="tertiary" onClick={() => setDetails(c)}>Details</Button>
+                {canRerun && <Button size="sm" variant="tertiary" onClick={() => rerun([c.id])}>Re-run</Button>}
+                <Button size="sm" variant="tertiary" onClick={() => setEdges(c)}>First and last events</Button>
+              </div>
+            );
           }}
         />
       </div>
@@ -166,6 +232,16 @@ export default function ValidationTab({ run }: { run: Run }) {
         <Text variant="body-sm-normal">Late-arriving events and queries that return different results each time can make a re-run differ from the original.</Text>
       </div>
       {edges && <ChunkEdgesModal run={run} chunk={edges} onClose={() => setEdges(undefined)} />}
+      {details && (
+        <ChunkDetailsModal
+          run={run}
+          chunk={details}
+          reasons={byId.get(details.id)?.reasons ?? []}
+          onRerun={() => rerun([details.id])}
+          onDownload={() => downloadLog(details.id)}
+          onClose={() => setDetails(undefined)}
+        />
+      )}
     </>
   );
 }
@@ -230,5 +306,78 @@ function EdgeBlock({ heading, edge }: { heading: string; edge: Edge }) {
           : <Text color="subtle">No events.</Text>}
       </Card.Content>
     </Card>
+  );
+}
+
+const LEVEL: Record<string, 'info' | 'warning' | 'danger'> = { info: 'info', warn: 'warning', error: 'danger' };
+
+/** Everything recorded about one chunk: its window, attempts and jobs, counts, what Validation says, and its log lines. */
+function ChunkDetailsModal({ run, chunk, reasons, onRerun, onDownload, onClose }: {
+  run: Run; chunk: Chunk; reasons: string[]; onRerun: () => void; onDownload: () => void; onClose: () => void;
+}) {
+  const tz = run.config.timeZone;
+  const lines = run.log.filter((l) => l.chunkId === chunk.id).slice().reverse();
+  const start = chunk.startedAt ?? chunk.launchedAt;
+  const finished = chunk.status === 'completed' || chunk.status === 'failed' || chunk.status === 'canceled';
+  const facts: Array<[string, string]> = [
+    ['Window', `${fmtTime(chunk.earliest, tz)} – ${fmtTime(chunk.latest, tz)} ${tzLabel(tz)}`],
+    ['Status', `${chunk.status}${chunk.jobStatus && chunk.jobStatus !== chunk.status ? ` (job ${chunk.jobStatus})` : ''}`],
+    ['Attempts', `${fmtNum(chunk.attempts)}${chunk.tries && chunk.tries > chunk.attempts ? ` (${fmtNum(chunk.tries)} over its life)` : ''}${chunk.reruns ? `, re-run ${fmtNum(chunk.reruns)} ${chunk.reruns === 1 ? 'time' : 'times'}` : ''}`],
+    ['Events found', num(chunk.eventCount)],
+    ...(run.config.delivery === 'search' ? [] : [[run.config.delivery === 'export' ? 'Events written' : 'Events sent', num(chunk.sentCount)] as [string, string], ['Dropped', num(chunk.droppedCount)] as [string, string]]),
+    ...(chunk.check ? [['At the source', `${num(chunk.check.source)}${chunk.check.error ? ` (${chunk.check.error})` : ''}`] as [string, string]] : []),
+    ['Read', chunk.bytesRead !== undefined ? `${fmtBytes(chunk.bytesRead)}${chunk.eventsScanned !== undefined ? `, ${fmtNum(chunk.eventsScanned)} events` : ''}` : '—'],
+    ['Search time', start && chunk.completedAt ? fmtDuration(chunk.completedAt - start) : '—'],
+  ];
+  return (
+    <Modal
+      isOpen
+      size="lg"
+      title={`Chunk ${chunk.id}: details`}
+      onIsOpenChange={(o) => !o && onClose()}
+      onClose={onClose}
+      footer={
+        <Modal.FooterActions>
+          <Button variant="secondary" onClick={onDownload}>Download this chunk&apos;s log</Button>
+          {finished && <Button variant="secondary" onClick={onRerun}>Re-run chunk</Button>}
+          <Button variant="primary" onClick={onClose}>Close</Button>
+        </Modal.FooterActions>
+      }
+    >
+      <div className="stack-md">
+        {reasons.length > 0 && (
+          <Alert appearance="warning" layout="inline" title="What Validation found">
+            <ul className="plain-list">{reasons.map((r) => <li key={r}>{r}</li>)}</ul>
+          </Alert>
+        )}
+        {chunk.error && <Alert appearance="danger" layout="inline" title="Last error">{chunk.error}</Alert>}
+        <dl className="facts">
+          {facts.map(([k, v]) => (
+            <div key={k} className="row-between"><dt><Text variant="body-sm-semibold">{k}</Text></dt><dd><Text variant="body-sm-normal">{v}</Text></dd></div>
+          ))}
+        </dl>
+        <div className="stack-xs">
+          <Text variant="body-sm-semibold">Search jobs</Text>
+          {chunk.jobId ? <div className="row-tight"><Text variant="body-sm-normal">Current:</Text><JobLink jobId={chunk.jobId} /></div> : null}
+          {chunk.lastJobId && chunk.lastJobId !== chunk.jobId ? <div className="row-tight"><Text variant="body-sm-normal">Earlier attempt:</Text><JobLink jobId={chunk.lastJobId} /></div> : null}
+          {chunk.check?.jobId ? <div className="row-tight"><Text variant="body-sm-normal">Source count:</Text><JobLink jobId={chunk.check.jobId} /></div> : null}
+          {!chunk.jobId && !chunk.lastJobId && <Text variant="body-sm-normal" color="subtle">None yet.</Text>}
+        </div>
+        <div className="stack-xs">
+          <Text variant="body-sm-semibold">{`Log for this chunk (${fmtNum(lines.length)} ${lines.length === 1 ? 'line' : 'lines'}, newest first)`}</Text>
+          {lines.length ? (
+            <ul className="plain-list stack-xs">
+              {lines.map((l, i) => (
+                <li key={`${l.at}-${i}`} className="row-tight">
+                  <Pill variant="muted" inline appearance={LEVEL[l.level] ?? 'info'}>{l.level}</Pill>
+                  <Text variant="body-sm-normal" color="subtle">{fmtStamp(l.at)}</Text>
+                  <Text variant="body-sm-normal">{l.message}</Text>
+                </li>
+              ))}
+            </ul>
+          ) : <Text variant="body-sm-normal" color="subtle">Nothing logged for this chunk: it ran without warnings or errors.</Text>}
+        </div>
+      </div>
+    </Modal>
   );
 }

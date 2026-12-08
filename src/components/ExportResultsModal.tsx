@@ -10,6 +10,8 @@ import { api } from '../lib/clients';
 import { deflateRaw, gzip } from '../lib/compress';
 import { fmtTime } from '../lib/format';
 import { JobLink } from './JobViewer';
+import { jobOwner, type JobRunInfo } from '../../shared/jobs';
+import { runsForJobs } from '../lib/jobRuns';
 
 type Selection = 'all' | Set<Key>;
 type Layout = 'single' | 'zip';
@@ -68,6 +70,7 @@ function download(parts: BlobPart[], name: string, type: string): string {
  */
 export default function ExportResultsModal({ title, fileBase, candidates, timeZone = 'utc', onClose }: Props) {
   const [history, setHistory] = useState<Map<string, SearchJobInfo>>();
+  const [runs, setRuns] = useState<Map<string, JobRunInfo>>(new Map());
   const [historyError, setHistoryError] = useState<string>();
   const [selected, setSelected] = useState<Selection>(new Set());
   const [layout, setLayout] = useState<Layout>('single');
@@ -93,7 +96,9 @@ export default function ExportResultsModal({ title, fileBase, candidates, timeZo
         const res = await api.listJobs({ ids: batch, limit: batch.length });
         for (const j of res.items) found.set(j.id, j);
       }
+      const owners = await runsForJobs(ids).catch(() => new Map<string, JobRunInfo>());
       if (!live.current) return;
+      setRuns(owners);
       setHistory(found);
       setSelected(new Set(candidates.filter((c) => pickedByDefault(c, found.get(c.jobId)?.status ?? 'expired')).map((c) => c.jobId)));
     })().catch((e: unknown) => live.current && setHistoryError(e instanceof Error ? e.message : String(e)));
@@ -113,12 +118,12 @@ export default function ExportResultsModal({ title, fileBase, candidates, timeZo
     return {
       id: c.jobId,
       window: c.earliest !== undefined && c.latest !== undefined ? `${fmtTime(c.earliest, timeZone)} to ${fmtTime(c.latest, timeZone).slice(11)}` : '—',
-      owner: !j ? '—' : j.appOwned ? 'This app (server-side)' : j.displayUser ?? j.user ?? '—',
+      owner: !j ? runs.get(c.jobId)?.owner ?? '—' : jobOwner(j, runs.get(c.jobId)),
       history: status,
       events: c.events !== undefined ? c.events.toLocaleString() : '—',
       note: notes.join('. ') || '—',
     };
-  }), [candidates, history, timeZone]);
+  }), [candidates, history, runs, timeZone]);
 
   const picked = candidates.filter((c) => selected === 'all' || selected.has(c.jobId));
   const readable = picked.filter((c) => history?.get(c.jobId));

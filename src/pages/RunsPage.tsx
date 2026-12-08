@@ -28,6 +28,7 @@ import { useNavigate } from 'react-router-dom';
 import type { RunStatus, RunSummary } from '../../shared/types';
 import { EnginePill, Metric, RunProgress, RunStatusPill } from '../components/common';
 import EngineBanner from '../components/EngineBanner';
+import RunTotals from '../components/RunTotals';
 import { sendCommand } from '../lib/actions';
 import { api, store } from '../lib/clients';
 import { currentUserKey } from '../lib/env';
@@ -225,6 +226,7 @@ export default function RunsPage() {
                 action={counts.ready ? <Button size="sm" variant="tertiary" onClick={() => setFilter('ready')}>Show</Button> : undefined} />
             </div>
             <div className="span-3"><Metric help="Events delivered or written by all runs, as counted from Cribl Search job results." label="Events moved" value={fmtNum(moved)} hint={`Across ${fmtNum(all.length)} runs`} /></div>
+            <RunTotals runs={all} />
           </>
         )}
 

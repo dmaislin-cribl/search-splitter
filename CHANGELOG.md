@@ -3,6 +3,25 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.19
+
+- **Owner shows who ran the run.** The server-side engine searches as the app, so Cribl records the user `search-splitter`
+  and the name `unknown`. Search jobs and Export results now show the person who created the run as the **Owner**, and
+  **Started from** names the run (**Run: FW backfill**). Cribl Search's own History still shows `unknown`; the app can't change
+  that.
+- **Runs page totals.** **Across all runs** adds up the runs created in the last 24 hours, 7 days, 30 days or all time: runs by
+  delivery, data searched (bytes and events read, from Cribl job metrics), events found and delivered (and dropped), the source
+  check, time covered and chunks done, search time, and how many finished runs passed Validation. Each run keeps its figures in
+  its summary; runs saved by older builds are read once to compute them.
+- **Re-run chunks from Validation.** A chunk that needs review (or failed or was stopped) has **Re-run**, and **Re-run the chunks
+  that need review** does them all. The app says first what it does to the data: Search only and an unsent Lake cache have no
+  duplicates; Direct to Stream and exports deliver the chunk's events again, so the destination gets them twice, and the button
+  says so. A Lake cache that was already sent can't be re-run in place; **Run this window again** opens New run for that window.
+  The earlier job stays openable and exportable.
+- **Chunk details and log download.** **Details** on a Validation row shows the chunk's window, status, attempts and re-runs,
+  counts, data read, search time, its search jobs, what Validation found and its own log lines. **Download the run's log** and
+  **Download this chunk's log** save the log as tab-separated text.
+
 ## 1.3.18
 
 - **Export results from Search history.** A Search only run's page has **Export results**: it lists every chunk's search

@@ -18,6 +18,7 @@
 import type { Diagnosis } from './flow.js';
 import { ApiError, type CallBudget, type FetchFn } from './api.js';
 import { leafChunks } from './chunking.js';
+import { runStats } from './runStats.js';
 import { destinationKey } from './deliver.js';
 import type { AuditEntry } from './audit.js';
 import { migrateRun } from './migrate.js';
@@ -160,6 +161,7 @@ export function summarize(run: Run): RunSummary {
     part: run.part,
     concurrency: run.throttle?.limit ?? run.config.concurrency,
     startAt: run.startAt,
+    stats: runStats(run),
     ...streamHoldOf(run),
   };
 }

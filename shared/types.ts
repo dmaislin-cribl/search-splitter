@@ -81,6 +81,11 @@ export interface Chunk {
   progress?: ChunkProgress;
   /** Times this chunk was canceled for making no progress, over its whole life. */
   stalls?: number;
+  /** What the finished search read, from its job metrics (totalMetrics bytesIn / eventsIn). */
+  bytesRead?: number;
+  eventsScanned?: number;
+  /** Times the user re-ran this finished chunk from Validation. */
+  reruns?: number;
 }
 
 export interface ChunkProgress {
@@ -605,6 +610,8 @@ export interface Run {
 /** Lightweight row kept in the runs index so the list page loads without reading every run. */
 export interface RunSummary {
   id: string;
+  /** Totals for the Runs page (shared/runStats.ts); missing on summaries saved before 1.3.19. */
+  stats?: import('./runStats.js').RunStats;
   name: string;
   status: RunStatus;
   engine: EngineKind;
@@ -639,7 +646,7 @@ export interface RunSummary {
 }
 
 /** `retryFailed` only resets chunks that already failed, so it is safe while a run is going. */
-export type CommandType = 'stop' | 'retry' | 'retryFailed' | 'send' | 'deleteCache' | 'pause' | 'resume' | 'resize' | 'cleanupStream' | 'checkCleanup' | 'refreshCounts';
+export type CommandType = 'stop' | 'retry' | 'retryFailed' | 'rerunChunks' | 'send' | 'deleteCache' | 'pause' | 'resume' | 'resize' | 'cleanupStream' | 'checkCleanup' | 'refreshCounts';
 
 export interface Command {
   id: string;
@@ -655,6 +662,8 @@ export interface Command {
   targetEvents?: number;
   /** cleanupStream: remove or disable the run's Routes now, overriding the run's choice (Keep). */
   cleanupMode?: 'remove' | 'disable';
+  /** rerunChunks: the chunks to run again (finished or failed leaf chunks). */
+  chunkIds?: string[];
 }
 
 export interface Settings {

@@ -173,6 +173,13 @@ export default function DocsPage() {
           <li><strong>Limits, retries and extra fields.</strong> The row limit to watch for, automatic retries, how long before a chunk is canceled, auto-split, and extra fields added to every event.</li>
           <li><strong>Chunk plan and Summary.</strong> Every window, and a summary of what will happen. Start (or Ctrl+Enter, Cmd+Enter on a Mac) once nothing needs fixing, or choose <em>Schedule…</em> to start it later or on repeat.</li>
         </ul>
+        <h3>Across all runs</h3>
+        <p>
+          The Runs page adds up the runs created in the last 24 hours, 7 days, 30 days or all time: runs by delivery, data searched
+          (bytes and events read, from Cribl job metrics; the hint says how many chunks Cribl measured), events found, delivered and
+          dropped, the source check for runs that counted the source again, time covered and chunks done, search time added up, and how
+          many finished runs passed Validation.
+        </p>
         <h3>A run</h3>
         <p>
           <strong>How the data is moving</strong> shows the run&apos;s diagram live: running chunks pulse, data moves along the arrows
@@ -202,7 +209,7 @@ export default function DocsPage() {
         <ul>
           <li><strong>Chunks.</strong> Each chunk&apos;s window, status, attempts, events, sent and dropped, duration and search job. Filter by running, failed or waiting.</li>
           <li><strong>Results.</strong> Search what the run wrote, with example searches made for it.</li>
-          <li><strong>Validation.</strong> One verdict for the run, the run-wide checks, and every chunk&apos;s own verdict with its evidence, <em>First and last events</em> and <em>Refresh counts from Cribl</em>.</li>
+          <li><strong>Validation.</strong> One verdict for the run, the run-wide checks, and every chunk&apos;s own verdict with its evidence, <em>Details</em>, <em>Re-run</em>, <em>First and last events</em>, <em>Refresh counts from Cribl</em> and log download.</li>
           <li><strong>Activity.</strong> The run&apos;s log: launches, retries, splits, commands and errors.</li>
         </ul>
         <h3 id="page-datasets">Datasets</h3>
@@ -926,6 +933,19 @@ export default function DocsPage() {
           metrics Cribl hadn&apos;t published yet). It reads them from each chunk&apos;s search job again, without rerunning anything, and says
           how many it updated and how many Cribl no longer has. The figures come from Cribl Search, so they don&apos;t show what the destination received.
         </p>
+        <p>
+          <strong>Details</strong> on a row shows everything recorded about the chunk: its window, status, attempts and re-runs, counts,
+          data read, search time, its search jobs, what Validation found and its own log lines, with <em>Download this chunk&apos;s log</em>.
+          <em> Download the run&apos;s log</em> at the top saves the whole log as tab-separated text.
+        </p>
+        <p>
+          <strong>Re-run</strong> is on chunks that aren&apos;t verified and have finished, failed or stopped; <em>Re-run the chunks that need
+          review</em> does them all. The app first says what it does to the data. Search only: the new job replaces the old and nothing is
+          sent. A Lake cache not yet sent: the window goes into the cache again with a new attempt tag, and only the new attempt is
+          delivered. Direct to Stream and exports deliver the chunk&apos;s events again, so the destination gets the ones it already has
+          twice, and the button says <em>Re-run and send duplicates</em>. A Lake cache that was already sent can&apos;t be re-run in place;
+          <em> Run this window again</em> opens New run for just that window. The earlier job stays openable and exportable.
+        </p>
 
 
         <h2>AI assistant and automation</h2>
@@ -1020,7 +1040,7 @@ export default function DocsPage() {
         <p>
           Runs search as the app, so History lists their jobs under All History (not My History), with the user
           <code> search-splitter</code> and the display name &quot;unknown&quot;. Cribl takes both from the token that starts the search,
-          and the app can&apos;t change them. The Search jobs page shows them as <em>This app (server-side)</em>.
+          and the app can&apos;t change them there. The app&apos;s Search jobs page and Export results show the person who created the run as the Owner, and Started from names the run; a job whose run was deleted shows <em>This app (server-side)</em>.
         </p>
         <h3>Why does Open in Cribl Search open a new tab?</h3>
         <p>Cribl&apos;s pages refuse to be shown inside another page, so jobs open in the app&apos;s job viewer, and the Cribl page opens in a new tab.</p>

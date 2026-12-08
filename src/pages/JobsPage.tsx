@@ -22,7 +22,8 @@ import ExportResultsModal from '../components/ExportResultsModal';
 import { epochSeconds, type ExportCandidate } from '../../shared/resultsExport';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { isTerminalJobStatus, type SearchJobInfo } from '../../shared/api';
-import { APP_JOBS_SCAN, APP_JOBS_SCAN_PAGE, appIdsOf, appJobs, jobSource, writesData } from '../../shared/jobs';
+import { APP_JOBS_SCAN, APP_JOBS_SCAN_PAGE, appIdsOf, appJobs, jobOwner, jobSource, writesData, type JobRunInfo } from '../../shared/jobs';
+import { runsForJobs } from '../lib/jobRuns';
 
 const APP_ID = appIdsOf(window.CRIBL_APP_ID);
 import type { TrackedJob } from '../../shared/store';
@@ -92,15 +93,15 @@ function eventsText(c: Counts | undefined, running: boolean): string {
   return cut && c.matched !== undefined ? `${c.stored.toLocaleString()} of ${c.matched.toLocaleString()} (limit)` : c.stored.toLocaleString();
 }
 
-function toRow(j: SearchJobInfo, tracked?: TrackedJob): Row {
+function toRow(j: SearchJobInfo, tracked?: TrackedJob, run?: JobRunInfo): Row {
   const running = !isTerminalJobStatus(j.status) && j.status !== 'expired';
   const start = j.started ?? j.created ?? tracked?.at;
   return {
     id: j.id,
     status: j.status,
     query: j.query || tracked?.query || '—',
-    source: jobSource(j, APP_ID, tracked?.source),
-    owner: j.status === 'expired' ? '—' : j.appOwned ? 'This app (server-side)' : j.displayUser ?? j.user ?? '—',
+    source: !tracked?.source && run ? `Run: ${run.runName}` : jobSource(j, APP_ID, tracked?.source),
+    owner: jobOwner(j, run),
     started: fmtStamp(start),
     duration: running ? 'Running…' : fmtDuration(j.completed && start ? j.completed - start : undefined),
     events: j.status === 'expired' ? '—' : eventsText(countCache.get(j.id), running),
@@ -150,11 +151,14 @@ export default function JobsPage() {
         const trackedFound: SearchJobInfo[] = [];
         for (let i = 0; i < older.length; i += 50) trackedFound.push(...(await api.listJobs({ ids: older.slice(i, i + 50), limit: 50 })).items);
         const all = appJobs(scanned, tracked, trackedFound, APP_ID);
-        setRows(all.slice((page - 1) * PAGE, page * PAGE).map((j) => toRow(j, byId.get(j.id))));
+        const shown = all.slice((page - 1) * PAGE, page * PAGE);
+        const runs = await runsForJobs(shown.map((j) => j.id)).catch(() => new Map<string, JobRunInfo>());
+        setRows(shown.map((j) => toRow(j, byId.get(j.id), runs.get(j.id))));
         setTotal(all.length);
       } else {
         const res = await api.listJobs({ limit: PAGE, offset: (page - 1) * PAGE });
-        setRows(res.items.map((j) => toRow(j, byId.get(j.id))));
+        const runs = await runsForJobs(res.items.filter((j) => j.appId).map((j) => j.id)).catch(() => new Map<string, JobRunInfo>());
+        setRows(res.items.map((j) => toRow(j, byId.get(j.id), runs.get(j.id))));
         setTotal(res.total);
       }
     } catch (e) {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { SearchJobInfo } from '../shared/api';
-import { appIdsOf, appJobs, jobSource } from '../shared/jobs';
+import { appIdsOf, appJobs, jobOwner, jobRuns, jobSource } from '../shared/jobs';
 
 const job = (id: string, created: number, over: Partial<SearchJobInfo> = {}): SearchJobInfo => ({ id, query: 'dataset="x"', status: 'completed', appOwned: false, created, raw: {}, ...over });
 
@@ -34,5 +34,22 @@ describe('appIdsOf', () => {
     expect(appIdsOf('__dev__search-splitter')).toEqual(['__dev__search-splitter', 'search-splitter']);
     expect(appIdsOf(undefined)).toEqual(['search-splitter']);
     expect(appJobs([{ id: 'a', query: '', status: 'completed', appOwned: false, appId: 'search-splitter', raw: {} }], [], [], appIdsOf('__dev__search-splitter'))).toHaveLength(1);
+  });
+});
+
+describe('jobRuns and jobOwner', () => {
+  it('names the run creator for app-owned jobs, current and earlier attempts', () => {
+    const m = jobRuns([{ id: 'r1', createdBy: 'Ada Lovelace', config: { name: 'FW backfill' }, chunks: [
+      { id: 'c1', earliest: 0, latest: 1, status: 'completed', attempts: 2, jobId: 'j1', lastJobId: 'j0' },
+      { id: 'c2', earliest: 1, latest: 2, status: 'pending', attempts: 0 },
+    ] }]);
+    expect(m.get('j1')).toEqual({ runId: 'r1', runName: 'FW backfill', owner: 'Ada Lovelace' });
+    expect(m.get('j0')?.runId).toBe('r1');
+    const srv = { appOwned: true, status: 'completed', user: 'search-splitter' } as const;
+    expect(jobOwner(srv, m.get('j1'))).toBe('Ada Lovelace');
+    expect(jobOwner(srv)).toBe('This app (server-side)');
+    expect(jobOwner({ appOwned: false, status: 'completed', displayUser: 'Bob' }, m.get('j1'))).toBe('Bob');
+    expect(jobOwner({ appOwned: false, status: 'completed', user: 'u1' }, m.get('j1'))).toBe('Ada Lovelace');
+    expect(jobOwner({ appOwned: false, status: 'expired' })).toBe('—');
   });
 });

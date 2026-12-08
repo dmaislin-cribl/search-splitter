@@ -326,3 +326,59 @@ export function edgeVerdict(first: Record<string, unknown>[], last: Record<strin
   const latest = Math.max(...ts);
   return { state: earliest >= from && latest < to ? 'inside' : 'outside', earliest, latest };
 }
+
+// ---- Re-running chunks from Validation ------------------------------------------------------------
+
+export interface RerunAdvice {
+  /** Chunks that can be re-run (finished or failed leaf chunks). */
+  ids: string[];
+  /** False when the re-run would be refused (a Lake cache already sent) or nothing qualifies. */
+  allowed: boolean;
+  /** Re-running delivers events these chunks already delivered. */
+  duplicates: boolean;
+  title: string;
+  text: string;
+}
+
+/**
+ * What re-running these chunks does to the data. Search only and an unsent Lake cache are safe
+ * (a new job replaces the old; the cache reads only the new attempt's tag). Direct and Export to
+ * a dataset deliver the chunks' events again, so the destination gets duplicates. A Lake cache that
+ * was already sent can't be re-run in place: sending again would send every chunk twice.
+ */
+export function rerunAdvice(run: Run, chunkIds: string[]): RerunAdvice {
+  const want = new Set(chunkIds);
+  const pick = leafChunks(run.chunks).filter((c) => want.has(c.id) && (c.status === 'completed' || c.status === 'failed' || c.status === 'canceled'));
+  const ids = pick.map((c) => c.id);
+  const which = ids.length === 1 ? `chunk ${ids[0]}` : `${ids.length} chunks`;
+  if (!ids.length) return { ids, allowed: false, duplicates: false, title: 'Nothing to re-run', text: 'Only finished, failed or stopped chunks can be re-run.' };
+  const d = run.config.delivery;
+  const delivered = pick.reduce((n, c) => n + (c.sentCount ?? (d === 'direct' || d === 'export' ? c.eventCount ?? 0 : 0)), 0);
+  const anyDone = pick.some((c) => c.status === 'completed');
+  if (d === 'lake' && run.cache?.send === 'completed') {
+    return { ids, allowed: false, duplicates: true, title: 'Can\'t re-run: the cache was already sent', text: `This run already sent its Lake cache. Re-running ${which} would need the whole cache sent again, which delivers every chunk a second time. Start a new run for just this window instead (Run this window again).` };
+  }
+  if (d === 'search' || d === 'lake') {
+    return {
+      ids, allowed: true, duplicates: false,
+      title: `Re-run ${which}?`,
+      text: d === 'search'
+        ? `Each chunk runs its search again; the new job replaces the old one (the old job stays in Search history as an earlier attempt). Nothing is sent anywhere, so there are no duplicates.`
+        : `Each chunk searches its window again into the Lake cache with a new attempt tag. The cache is counted again and only the new attempt is sent when you deliver, so there are no duplicates. The run waits for Deliver as before.`,
+    };
+  }
+  const where = d === 'export' ? `the dataset ${run.config.export?.datasetId ?? ''}`.trim() : 'the Stream Destination';
+  return {
+    ids, allowed: true, duplicates: anyDone,
+    title: anyDone ? `Re-run ${which}? This sends duplicates` : `Re-run ${which}?`,
+    text: anyDone
+      ? `These chunks already ${d === 'export' ? 'wrote' : 'sent'} ${delivered ? `${delivered.toLocaleString()} events` : 'their events'} to ${where}. Re-running searches the same windows and ${d === 'export' ? 'writes' : 'sends'} those events again, so ${where} gets them twice. Cribl can't take back what was delivered. Re-run only if the first attempt delivered nothing or you will remove the duplicates (for example, deduplicate on a field, or delete the window from the destination first). The Validation counts then show the new attempt only.`
+      : `These chunks didn't finish. They may have ${d === 'export' ? 'written' : 'sent'} part of their events before failing, so ${where} can get some events twice. Check the destination for this window before you re-run.`,
+  };
+}
+
+/** A run's log as plain text, oldest first, for download: time, level, chunk and message. */
+export function logText(run: Pick<Run, 'log' | 'config' | 'id'>, chunkId?: string): string {
+  const lines = run.log.filter((l) => !chunkId || l.chunkId === chunkId).map((l) => `${new Date(l.at).toISOString()}\t${l.level.toUpperCase()}\t${l.chunkId ?? '-'}\t${l.message}`);
+  return [`# ${run.config.name} (${run.id})${chunkId ? `, chunk ${chunkId}` : ''}`, 'time\tlevel\tchunk\tmessage', ...lines, ''].join('\n');
+}

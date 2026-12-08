@@ -19,10 +19,10 @@ There are three ways to install. All three give you the same app, and upgrading 
 Choose **Import from URL** and paste:
 
 ```
-https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.18/search-splitter-1.3.18.tgz
+https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.19/search-splitter-1.3.19.tgz
 ```
 
-That link installs version 1.3.18. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
+That link installs version 1.3.19. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
 
 ### Option 2: Import from Git
 
@@ -37,10 +37,10 @@ Leave the branch or tag empty. [search-splitter-app](https://github.com/dmaislin
 ### Option 3: Download the release and import from file
 
 1. Open the [latest release](https://github.com/dmaislin-cribl/search-splitter/releases/latest).
-2. Under **Assets**, download `search-splitter-1.3.18.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
+2. Under **Assets**, download `search-splitter-1.3.19.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
 3. In Cribl, choose **Import from file** and select the downloaded `.tgz`.
 
-To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.18.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
+To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.19.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
 
 ### After installing
 
@@ -140,7 +140,9 @@ Search Splitter is a Cribl app for pulling back more data than a single search m
   * Delete runs. Use the trashcan on a run's row, or select runs on the Runs page and choose **Delete runs** (the run page's **⋯** menu has **Delete run** too), optionally also deleting their search jobs from Cribl Search history. Running runs can't be deleted.
   * Pause, Resume, Stop, Retry unfinished, and Deliver (Send to Stream on older Lake cache runs) from any browser, at any time.
   * Validation tab: one verdict for the run (**No dropped data found**, **Some evidence needs review** or **Not fully verified**) with chunks verified and events counted, sent and dropped; the run-wide checks (coverage, completion, row limit, dropped events, and the source and late-data recounts when on); a **Chunk by chunk** table with each chunk's verdict and reason; **First and last events** for any chunk (two read-only searches of its window that check its events fall inside it); and **Refresh counts from Cribl**, which reads missing figures from the chunks' search jobs again.
-  * Activity log for every run.
+  * Re-run chunks from Validation: **Re-run** on a chunk, or **Re-run the chunks that need review**, after a dialog that says whether it delivers duplicates (Direct to Stream and exports do; Search only and an unsent Lake cache don't; a Lake cache already sent can't be re-run, so it offers a new run for the window). **Details** on a row shows everything recorded about the chunk, with its log.
+  * Runs page totals (**Across all runs**): for the last 24 hours, 7 days, 30 days or all time, runs by delivery, data searched, events found and delivered, the source check, time covered, search time and how many runs passed Validation.
+  * Activity log for every run, downloadable as text for the whole run or one chunk.
   * A Cleanup page (menu **Cleanup**) for everything the app may leave behind, in tabs: **Stream items** (its Routes, Output Routers and Cribl Lake Destinations in every Worker Group, with the run that added each and whether anything still uses it; delete a left-over one after a confirm, then commit and deploy), **Lake datasets** (the ones it created, each with **Open in Datasets to delete**; the app never deletes them), **Cache datasets**, **Alert searches** and **Other** (Cribl HTTP Sources a run turned on). See [Cleaning up](#cleaning-up).
   * Its Cache datasets tab lists every cache dataset, including ones the older Search Chunker app left (`SearchChunker_RunCache_…`), with when it was created and when Lake retention removes it. Its status is In use, Waiting to send, Run stopped (the run ended before sending), Kept, Orphaned (no run owns it, or it should have been deleted after sending and wasn't, with the reason) or Deleting. Delete one or all orphans from there.
   * Built-in help: a Welcome page with an architecture diagram on first start, a Help page, a one-minute tour, and fast ? tips on every major area.
@@ -354,6 +356,8 @@ The run page's **Validation** tab reconciles a run chunk by chunk.
 * **Chunk by chunk.** Each chunk's verdict (Verified, Needs review or Not verified) with its reason, its counts and its search job.
 * **First and last events.** On any chunk, two read-only searches over its window (the run's query without its send or export, sorted by `_time`, 5 events each way). The app says whether the events fall inside the window, start included and end excluded. Events outside it usually mean a time-zone or `_time` problem. Nothing is sent or written.
 * **Refresh counts from Cribl.** Shown when completed chunks have no recorded figures (runs from older builds, or metrics Cribl hadn't published yet). It reads them from each chunk's search job again without rerunning anything, and says how many it updated and how many Cribl no longer has.
+* **Details.** On any chunk: its window, status, attempts and re-runs, counts, data read, search time, its search jobs (current, earlier attempt, source count), what Validation found and the chunk's own log lines. **Download this chunk's log** saves them; **Download the run's log** at the top saves the whole run's log as tab-separated text.
+* **Re-run.** On a chunk that isn't verified and has finished, failed or stopped, and as **Re-run the chunks that need review** for all of them. A dialog first says what it does to the data. Search only: the new job replaces the old, nothing is sent. Lake cache not yet sent: the window is searched into the cache again with a new attempt tag and only the new attempt is delivered, so no duplicates. Direct to Stream and exports: the chunk's events are delivered again, so the destination gets the ones it already has twice; the button reads **Re-run and send duplicates**, and the run's log records who asked. A Lake cache that was already sent can't be re-run in place (it would send every chunk again); **Run this window again** opens New run with the run's settings for just that window. The earlier search job stays openable and exportable, and the run's counts and source checks are worked out again. Re-run isn't available through the AI tools.
 
 These figures come from Cribl Search. They show nothing was lost between the query and the send or export, not what the destination received; compare with Stream's own Source and Destination metrics for that.
 
@@ -500,7 +504,7 @@ In older builds the count for export runs came from the job's send metrics, whic
 ### Search jobs don't show in Cribl Search History
 Runs search as the app, not as you, so their jobs are owned by the app. Cribl Search History opens on **My History**, which only shows jobs you own. Switch it to **All History** (or use **Open All History in Cribl Search** on the app's Search jobs page). Searches you start yourself in the app (a dataset's Search tab, a run's Results tab, the job viewer, Test query) run as you and show under My History. The job viewer shows each job's owner.
 
-In History, a run's jobs show the app ID (`search-splitter`) as the user and `unknown` as the display name. Cribl takes both from the token that starts the job; the server-side engine's token belongs to the app and has no display name, and Cribl ignores any owner sent in the job request. The app can't change that label. In All History, look for user `search-splitter`, or use the app's Search jobs page, which shows them as **This app (server-side)**.
+In History, a run's jobs show the app ID (`search-splitter`) as the user and `unknown` as the display name. Cribl takes both from the token that starts the job; the server-side engine's token belongs to the app and has no display name, and Cribl ignores any owner sent in the job request. The app can't change that label. In All History, look for user `search-splitter`, or use the app's Search jobs page: its **Owner** column shows the person who created the run (from the run itself) and **Started from** names the run. A job whose run was deleted shows **This app (server-side)**.
 
 ### Upgrading from search-chunker-2
 The app ID is `search-splitter` (older builds were `search-chunker-2`). Cribl treats a new ID as a different app, so it installs next to the old one: approve its policies again, and runs and settings saved by `search-chunker-2` don't carry over. Let the old app's runs finish, then uninstall it. Lake caches the old app made keep the `SearchChunker2_Cache_` prefix and still show as caches in the new app.
@@ -648,7 +652,7 @@ npm run package    # build and pack build/search-splitter-<version>.tgz (bumps t
 |---|---|
 | App Name | Search Splitter |
 | App ID | search-splitter |
-| Version | 1.3.18 |
+| Version | 1.3.19 |
 | Author | David Maislin & Kevin Morris |
 | Support Model | community-built |
 | Support Label | Community Built |

@@ -82,6 +82,9 @@ body { background: token('color.background.application'); }
 .row-tight { display: flex; flex-wrap: wrap; align-items: center; gap: token('spacing.sm'); }
 .row-tight.nowrap { flex-wrap: nowrap; }
 .tight-list { margin: 0; padding-inline-start: token('spacing.lg'); }
+.plain-list { margin: 0; padding: 0; list-style: none; }
+.facts { margin: 0; display: grid; gap: token('spacing.xs'); }
+.facts dt, .facts dd { margin: 0; }
 .still-needed { display: flex; flex-direction: column; gap: token('spacing.sm'); }
 .still-needed-group { display: flex; flex-direction: column; gap: token('spacing.xs'); }
 .progress-cell { min-width: 160px; }

@@ -33,6 +33,9 @@ export function isTerminalJobStatus(s: string): boolean {
 export interface SendMetrics {
   sent?: number;
   dropped?: number;
+  /** What the search read (job metrics totalMetrics), when the metrics call reported it. */
+  bytesIn?: number;
+  eventsIn?: number;
 }
 
 export interface WorkerGroup {
@@ -319,9 +322,25 @@ export class CriblApi {
       const m = body?.metrics ?? body?.items?.[0]?.metrics ?? body;
       const sent = m?.sendMetrics?.eventsOut;
       if (sent === undefined) return undefined;
-      return { sent, dropped: m?.sendMetrics?.droppedEvents };
+      const t = m?.totalMetrics ?? {};
+      const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined);
+      return { sent, dropped: m?.sendMetrics?.droppedEvents, ...(num(t.bytesIn) !== undefined ? { bytesIn: num(t.bytesIn) } : {}), ...(num(t.eventsIn) !== undefined ? { eventsIn: num(t.eventsIn) } : {}) };
     } catch {
       return undefined;
+    }
+  }
+
+  /** What a finished job read, from its metrics (totalMetrics bytesIn / eventsIn). Undefined fields when Cribl reports none. */
+  async readStats(id: string): Promise<{ bytes?: number; events?: number }> {
+    try {
+      const res = await this.call(this.job(id, '/metrics'));
+      if (!res.ok) return {};
+      const body = await res.json();
+      const t = (body?.metrics ?? body?.items?.[0]?.metrics ?? body)?.totalMetrics ?? {};
+      const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined);
+      return { bytes: num(t.bytesIn), events: num(t.eventsIn) };
+    } catch {
+      return {};
     }
   }
 
