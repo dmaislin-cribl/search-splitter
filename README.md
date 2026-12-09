@@ -19,10 +19,10 @@ There are three ways to install. All three give you the same app, and upgrading 
 Choose **Import from URL** and paste:
 
 ```
-https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.30/search-splitter-1.3.30.tgz
+https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.31/search-splitter-1.3.31.tgz
 ```
 
-That link installs version 1.3.30. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
+That link installs version 1.3.31. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
 
 ### Option 2: Import from Git
 
@@ -37,10 +37,10 @@ Leave the branch or tag empty. [search-splitter-app](https://github.com/dmaislin
 ### Option 3: Download the release and import from file
 
 1. Open the [latest release](https://github.com/dmaislin-cribl/search-splitter/releases/latest).
-2. Under **Assets**, download `search-splitter-1.3.30.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
+2. Under **Assets**, download `search-splitter-1.3.31.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
 3. In Cribl, choose **Import from file** and select the downloaded `.tgz`.
 
-To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.30.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
+To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.31.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
 
 ### After installing
 
@@ -124,6 +124,7 @@ Search Splitter is a Cribl app for pulling back more data than a single search m
   * Scheduled runs. From New run, choose **Schedule…** to start the run once at a set time, or repeat it every N hours, days or weeks over the period that just ended (with an optional wait for late data), so repeated runs leave no gaps or overlaps. Keep as many schedules as you need on the **Schedules** page; missed starts catch up one a minute. **Edit** changes a schedule's name, timing and alert in place; **Edit run settings** opens it in New run, where **Update schedule…** saves into the same schedule.
   * Chunk plan preview before you start. Windows never overlap and never leave a gap.
   * Test the query (Test query: `| limit 20` over the first window, nothing sent) before starting.
+  * Generic HTTP API datasets. The app reads the dataset's provider and adds the API's time arguments as `{{earliest}}` and `{{latest}}`, so each chunk asks the API for its own window. It warns when an endpoint takes no time range (every chunk would return the same events), and **API limit per request** keeps chunks under an API's cap per call (Exabeam: 3,000) and flags chunks it cut off.
   * Automatic retries with growing delays. Throttling does not use up a retry.
   * Auto-split. A Search only chunk that reaches the row limit is halved and re-run, down to one-minute windows. Lake exports and the Lake cache write every event whatever the row limit, so they aren't split.
   * Delivery: Direct to Stream (`send`, optional `tee=true`, with an optional Route to chosen Destinations or Cribl Lake datasets), Cribl Lake cache (collect, verify, then deliver once to one or more destinations), Export to a Lake dataset, Export to a Search dataset (Lakehouse), or Search only.
@@ -595,11 +596,13 @@ shared/       TypeScript shared by the UI, the backend and the tests
   types.ts      Run, chunk and settings shapes
   chunking.ts   Window planning, launch order, auto-split
   suggest.ts    Recommended chunk sizing, sampling and chunk options
-  limits.ts     Which deliveries the row limit cuts off
+  limits.ts     Which deliveries the row limit cuts off, the API limit per request, which re-runs are safe
+  httpProvider.ts  Generic HTTP providers: endpoint arguments, missing time arguments, the window-end stamp check
+  datasetKinds.ts  Dataset kinds by type, and the provider label
   optimize.ts   Query tips from syntax and the size scan
   billy.ts      Billy (Cribl AI Copilot) requests, briefing and reply parsing
   agent/        The AI tools (tools.ts), run specs (spec.ts), Billy's native tool stream (native.ts),
-                the chat loop with approvals and transports (loop.ts), page context and links (context.ts)
+                the chat loop with approvals and transports (loop.ts), page context and links (context.ts), Generic HTTP checks (httpCheck.ts)
   schedules.ts  Schedule model, windows and validation
   cost.ts       Cost preview and approval thresholds
   secrets.ts    Secret and personal data checks on what runs add to events
@@ -681,7 +684,7 @@ npm run package    # build and pack build/search-splitter-<version>.tgz (bumps t
 |---|---|
 | App Name | Search Splitter |
 | App ID | search-splitter |
-| Version | 1.3.30 |
+| Version | 1.3.31 |
 | Author | David Maislin & Kevin Morris |
 | Support Model | community-built |
 | Support Label | Community Built |

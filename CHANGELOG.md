@@ -3,6 +3,12 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.31
+
+- Docs catch up with 1.3.30: the Tour says New run adds a Generic HTTP API's time arguments for you, Welcome's
+  "Pick the data" names Generic HTTP APIs, and the README's feature list and file map cover the Generic HTTP
+  provider checks and the API limit per request.
+
 ## 1.3.30
 
 - **Generic HTTP API time arguments are added for you.** New run reads the dataset's provider (its endpoints' URL,
