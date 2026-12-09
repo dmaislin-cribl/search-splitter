@@ -780,25 +780,30 @@ export default function DocsPage() {
         <h3 id="splunk">Migrating from Splunk</h3>
         <p>
           New run → Start from a goal → <em>Migrate from Splunk</em> copies Splunk data chunk by chunk without a Splunk migration
-          service. Choose where the data is. <strong>Splunk search head, one call per chunk</strong>: one Generic HTTP API dataset calls
-          <code> POST /services/search/jobs</code> with <code>exec_mode=oneshot</code>; Splunk returns at most 50,000 events a call
-          (<code>maxresultrows</code>), so API limit per request is 50,000, chunks are sized from Splunk&apos;s own count, and a chunk that
-          hits it is marked cut off. <strong>Splunk search head, job and pages</strong>, for large volumes: a job dataset creates a Splunk
-          search job for the chunk&apos;s window (it returns a <code>sid</code>), a status dataset (recommended) reads <code>isDone</code> and
-          <code> resultCount</code>, and a results dataset reads one page (<code>offset</code>, <code>count</code>). Each chunk creates the job,
-          waits for it, reads every page, and is checked against Splunk&apos;s count. A failed page starts a new Splunk job for Search only,
-          Lake cache and tagged exports; Direct to Stream and untagged exports read the same page again. Recommended chunks can&apos;t measure
-          this mode, so set the chunk size yourself. <strong>DDSS or SmartStore archive on S3</strong>: an S3 dataset with the Splunk
-          partitioning type, optionally one index.
+          service. First say where the data is: <strong>In Splunk</strong> (hot, warm or cold buckets, or DDAA data restored to the search
+          head) or <strong>Archived to S3</strong> (DDSS or SmartStore buckets, read through an S3 dataset with the Splunk partitioning type).
         </p>
         <p>
-          Write SPL without <code>earliest=</code> or <code>latest=</code>: each chunk passes its own window. The app builds the query (shown
-          read-only in Search), keeps each event&apos;s own time and drops Splunk&apos;s internal fields. Test query runs the first chunk: for job
-          and pages it creates the job, waits, and shows the first 20 events with the <code>sid</code> and Splunk&apos;s count. <em>Set up the
-          Splunk datasets in Cribl</em> lists each endpoint (URL, POST body, data field) for your search head. Use a Splunk token or Basic
-          authentication and <code>Content-Type: application/x-www-form-urlencoded</code>; Splunk Cloud needs REST API access and Cribl
-          Cloud&apos;s addresses allowed on port 8089. Keep parallel searches at a time within the Splunk role&apos;s search quota
-          (<code>srchJobsQuota</code>).
+          <strong>Connect to Splunk</strong> (once): enter the search head (port 8089 unless you give another) and a Splunk token or a user
+          and password, then Connect. The app lists what it will create and waits for you: one Generic HTTP API provider,
+          <code> search_splitter_splunk</code>, and five datasets on it (oneshot, job, status, results, indexes). The token is stored in the
+          provider&apos;s Authorization header in Cribl; the app keeps no copy. <em>Change</em> asks for the token again, since Cribl
+          doesn&apos;t show it back. Your own providers and datasets are never changed.
+        </p>
+        <p>
+          <strong>What to copy</strong>: pick indexes from Splunk&apos;s own list (with event counts and dates), optionally a sourcetype
+          and more search terms, or write the SPL yourself (no <code>earliest=</code> or <code>latest=</code>). <em>Use their full range</em>
+          sets the run&apos;s dates from the picked indexes. Where the copy lands is the delivery in step 4 (Export to a Lake dataset is
+          selected). Each event keeps its own time; Splunk&apos;s internal fields are dropped.
+        </p>
+        <p>
+          <em>Advanced: how the app reads Splunk</em>. <strong>One search call</strong> per chunk (default): oneshot, at most 50,000
+          events (<code>maxresultrows</code>), so chunks are sized from Splunk&apos;s own count and a chunk that hits it is marked cut off.
+          <strong> A Splunk search job read in pages</strong>, for large volumes: each chunk creates a job, waits for it, reads every page
+          and is checked against Splunk&apos;s result count; a failed page starts a new job for Search only, Lake cache and tagged exports,
+          and Direct to Stream reads the same page again. Pick the chunk size yourself in this mode. You can also use Generic HTTP datasets
+          you set up yourself (the endpoints are listed). Keep parallel searches at a time within the Splunk role&apos;s search quota
+          (<code>srchJobsQuota</code>); Splunk Cloud needs REST API access and Cribl Cloud&apos;s addresses allowed on port 8089.
         </p>
 
         <h3>Re-partitioning by hour</h3>

@@ -973,6 +973,30 @@ export class CriblApi {
     return readProvider(body?.items?.[0] ?? body);
   }
 
+  /**
+   * Creates a Generic HTTP API provider (Connect to Splunk, shared/splunkSetup.ts), or updates it when
+   * `update` is set (PATCH takes a partial provider). Only the app's own provider ids are written.
+   */
+  async saveHttpProvider(body: { id: string } & Record<string, unknown>, update: boolean): Promise<void> {
+    if (!body.id.startsWith('search_splitter_')) throw new Error(`Refusing to write provider ${body.id}: the app only writes its own (search_splitter_*).`);
+    const path = `/m/${SEARCH_GROUP}/search/dataset-providers${update ? `/${encodeURIComponent(body.id)}` : ''}`;
+    const res = await this.call(path, { method: update ? 'PATCH' : 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    if (!res.ok) return toError(res);
+  }
+
+  /** Creates a Generic HTTP API dataset on a provider. Returns false if it already exists. */
+  async createHttpDataset(body: { id: string; provider: string } & Record<string, unknown>): Promise<boolean> {
+    if (!body.id.startsWith('search_splitter_')) throw new Error(`Refusing to create dataset ${body.id}: the app only creates its own (search_splitter_*).`);
+    const res = await this.call(`/m/${SEARCH_GROUP}/search/datasets`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    if (res.status === 409) return false;
+    if (!res.ok) {
+      const text = await res.clone().text().catch(() => '');
+      if (res.status === 400 && /already exists/i.test(text)) return false;
+      return toError(res);
+    }
+    return true;
+  }
+
   /** Deletes a Search (Lakehouse) dataset with all of its data. Cannot be undone. */
   async deleteSearchDataset(id: string): Promise<void> {
     const res = await this.call(`/m/${SEARCH_GROUP}/search/datasets/${encodeURIComponent(id)}`, { method: 'DELETE' });

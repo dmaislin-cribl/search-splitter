@@ -51,6 +51,7 @@ import { httpDatasetCheck, httpDatasets } from './httpCheck.js';
 import { engineSizingGuide, recommendEngineSize } from '../engineSizing.js';
 import { ENGINE_ID } from '../query.js';
 import { SPLUNK_ONESHOT_LIMIT, splunkRunQuery } from '../splunk.js';
+import { connectedConfig, splunkDatasetId } from '../splunkSetup.js';
 import { ENGINE_SIZES, ENGINE_SIZE_INFO, type EngineSize } from '../types.js';
 import type { CommandType, EngineKind, Run, RunConfig, Settings } from '../types.js';
 import { configFromSpec, parseChunk, parseTime, SPEC_DELIVERIES, type RunSpec } from './spec.js';
@@ -206,12 +207,12 @@ const SPEC_SCHEMA: Json = {
       properties: {
         mode: { type: 'string', enum: ['oneshot', 'paged'] },
         spl: { type: 'string', description: 'SPL without earliest=/latest=, e.g. index=fw sourcetype=pan:traffic.' },
-        dataset: { type: 'string', description: 'oneshot: the Splunk dataset. paged: the dataset that creates the job.' },
+        dataset: { type: 'string', description: 'Leave out to use the app\'s own Splunk connection (made in New run with Connect to Splunk). Otherwise oneshot: the user\'s Splunk dataset; paged: the dataset that creates the job.' },
         statusDataset: { type: 'string' },
         resultsDataset: { type: 'string' },
         pageSize: { type: 'number', description: 'paged: events per page, up to 50000. Default 10000.' },
       },
-      required: ['mode', 'spl', 'dataset'],
+      required: ['mode', 'spl'],
     },
     sourceLimit: { type: 'number', description: 'Generic HTTP API sources only: most events the API returns per call when it cannot page (Exabeam Search API: 3000). Chunks are sized under it; a chunk returning that many is marked cut off.' },
     retries: { type: 'number' },
@@ -316,8 +317,15 @@ async function planRun(ctx: ToolContext, args: Json): Promise<Plan | ToolOutcome
   let spec = args.spec as RunSpec | undefined;
   if (spec && typeof spec === 'object' && spec.splunk) {
     // Migrate from Splunk: the query comes from the SPL; oneshot calls stop at 50,000 events.
-    const s = spec.splunk;
+    let s = spec.splunk;
     if (s.mode !== 'oneshot' && s.mode !== 'paged') return fail('spec.splunk.mode must be oneshot or paged.');
+    // No datasets named: the app's own Splunk connection (New run's Connect to Splunk).
+    if (!s.dataset) {
+      const ids = new Set((await ctx.api.searchDatasets().catch(() => [])).map((d) => d.id));
+      if (!ids.has(splunkDatasetId('oneshot'))) return fail('No Splunk connection yet: ask the user to open New run, choose Migrate from Splunk and use Connect to Splunk (search head and a token), or give spec.splunk.dataset for their own Generic HTTP dataset.');
+      s = { ...connectedConfig(s.mode, s.spl, s.pageSize), ...s, dataset: splunkDatasetId(s.mode === 'oneshot' ? 'oneshot' : 'job') };
+      spec = { ...spec, splunk: s };
+    }
     spec = { ...spec, query: splunkRunQuery(s), sourceLimit: s.mode === 'oneshot' ? spec.sourceLimit || SPLUNK_ONESHOT_LIMIT : undefined };
   }
   if (!spec || typeof spec !== 'object' || typeof spec.query !== 'string') return fail('Give spec with at least query and earliest.');

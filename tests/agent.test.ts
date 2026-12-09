@@ -110,6 +110,15 @@ describe('plan_run and start_run', () => {
     expect(one.result.startRunArgs.spec).toMatchObject({ sourceLimit: 50_000 });
     expect(one.result.startRunArgs.spec.query).toMatch(/^dataset="splunkds" query='search index=fw/);
   });
+  it('a Splunk plan without datasets uses the app\'s connection, or says to connect', async () => {
+    const { ctx, api } = setup();
+    const none: any = await callTool(ctx, 'plan_run', { spec: { earliest: '-1d', chunk: '1h', splunk: { mode: 'oneshot', spl: 'index=fw' } } });
+    expect(none.status).toBe('error');
+    expect(JSON.stringify(none)).toMatch(/Connect to Splunk/);
+    vi.spyOn(api, 'searchDatasets').mockResolvedValue([{ id: 'search_splitter_splunk_oneshot', type: 'api_http', provider: 'search_splitter_splunk' } as never]);
+    const out: any = await callTool(ctx, 'plan_run', { spec: { earliest: '-1d', chunk: '1h', splunk: { mode: 'paged', spl: 'index=fw' } } });
+    expect(out.result.startRunArgs.spec.splunk).toMatchObject({ dataset: 'search_splitter_splunk_job', resultsDataset: 'search_splitter_splunk_results', statusDataset: 'search_splitter_splunk_status' });
+  });
   it('plans without changing anything, using a given event count', async () => {
     const { ctx, store, cribl } = setup();
     const out = await callTool(ctx, 'plan_run', { spec: SPEC, events: 7_200_000 });

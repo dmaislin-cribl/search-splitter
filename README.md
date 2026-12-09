@@ -19,10 +19,10 @@ There are three ways to install. All three give you the same app, and upgrading 
 Choose **Import from URL** and paste:
 
 ```
-https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.32/search-splitter-1.3.32.tgz
+https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.33/search-splitter-1.3.33.tgz
 ```
 
-That link installs version 1.3.32. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
+That link installs version 1.3.33. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
 
 ### Option 2: Import from Git
 
@@ -37,10 +37,10 @@ Leave the branch or tag empty. [search-splitter-app](https://github.com/dmaislin
 ### Option 3: Download the release and import from file
 
 1. Open the [latest release](https://github.com/dmaislin-cribl/search-splitter/releases/latest).
-2. Under **Assets**, download `search-splitter-1.3.32.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
+2. Under **Assets**, download `search-splitter-1.3.33.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
 3. In Cribl, choose **Import from file** and select the downloaded `.tgz`.
 
-To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.32.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
+To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.33.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
 
 ### After installing
 
@@ -124,7 +124,7 @@ Search Splitter is a Cribl app for pulling back more data than a single search m
   * Scheduled runs. From New run, choose **Schedule…** to start the run once at a set time, or repeat it every N hours, days or weeks over the period that just ended (with an optional wait for late data), so repeated runs leave no gaps or overlaps. Keep as many schedules as you need on the **Schedules** page; missed starts catch up one a minute. **Edit** changes a schedule's name, timing and alert in place; **Edit run settings** opens it in New run, where **Update schedule…** saves into the same schedule.
   * Chunk plan preview before you start. Windows never overlap and never leave a gap.
   * Test the query (Test query: `| limit 20` over the first window, nothing sent) before starting.
-  * Migrate from Splunk. A **Start from a goal** tile that copies data out of Splunk, chunk by chunk, without Splunk Professional Services: straight from the search head (hot, warm and cold buckets, and DDAA data restored to it) through Splunk's REST search API, or from a DDSS or SmartStore archive on S3. Two search head modes: **one call per chunk** (oneshot, at most 50,000 events a call, so chunks are sized under it from Splunk's own count, and a chunk that hits it is flagged) and **job and pages** for large volumes (each chunk starts a Splunk search job, waits for it, and reads its results a page at a time; every chunk is checked against Splunk's own result count). You write SPL; the app builds the query, keeps each event's own time and drops Splunk's internal fields.
+  * Migrate from Splunk. A **Start from a goal** tile that copies data out of Splunk, chunk by chunk, without Splunk Professional Services. **Connect to Splunk** takes your search head and a token and sets up the Cribl Search connection itself (you confirm first); then pick indexes from Splunk's own list. It reads from the search head (hot, warm and cold buckets, and DDAA data restored to it) through Splunk's REST search API, or from a DDSS or SmartStore archive on S3. Two ways to read the search head: **one search call per chunk** (oneshot, at most 50,000 events a call, so chunks are sized under it from Splunk's own count, and a chunk that hits it is flagged) and **job and pages** for large volumes (each chunk starts a Splunk search job, waits for it, and reads its results a page at a time; every chunk is checked against Splunk's own result count). The app builds the query, keeps each event's own time and drops Splunk's internal fields.
   * Generic HTTP API datasets. The app reads the dataset's provider and adds the API's time arguments as `{{earliest}}` and `{{latest}}`, so each chunk asks the API for its own window. It warns when an endpoint takes no time range (every chunk would return the same events), and **API limit per request** keeps chunks under an API's cap per call (Exabeam: 3,000) and flags chunks it cut off.
   * Automatic retries with growing delays. Throttling does not use up a retry.
   * Auto-split. A Search only chunk that reaches the row limit is halved and re-run, down to one-minute windows. Lake exports and the Lake cache write every event whatever the row limit, so they aren't split.
@@ -272,22 +272,23 @@ Lake exports include `_raw`. Add `| project-away _raw` to the query if the targe
 
 ### Migrating from Splunk
 
-Customers leaving Splunk can copy their data with Cribl instead of paying for a Splunk migration service. Choose **New run** → **Start from a goal** → **Migrate from Splunk** (it uses **Export to Lake**; any delivery works), then pick where the data is:
+Customers leaving Splunk can copy their data with Cribl instead of paying for a Splunk migration service. Choose **New run** → **Start from a goal** → **Migrate from Splunk**. The panel asks three things:
 
-* **Splunk search head, one call per chunk.** For data still in Splunk: hot, warm and cold buckets, and Dynamic Data Active Archive (DDAA) data restored to the search head. One Generic HTTP API dataset calls `POST /services/search/jobs` with `exec_mode=oneshot`. Splunk returns at most `maxresultrows` (50,000 by default) per call, so **API limit per request** is set to 50,000: Recommended chunks sizes from Splunk's own count (`| stats count` through the same dataset) so the busiest chunk stays under it, and a chunk that returns 50,000 is marked as cut off (split and re-run where that can't duplicate data).
-* **Splunk search head, job and pages.** For large volumes. Three datasets on one provider: the **job dataset** creates a Splunk search job for the chunk's window and returns its `sid`; the **status dataset** (recommended) reads `isDone` and `resultCount`; the **results dataset** reads one page (`offset`, `count`, up to 50,000; 10,000 by default). Each chunk creates the job, waits for it (checked every 10 seconds, up to the chunk timeout), then reads every page, each as its own Cribl search. The chunk is checked against Splunk's `resultCount` and flagged when fewer events came through. Pages don't use up retries. If a page fails, Search only, Lake cache and tagged exports start a new Splunk job; Direct to Stream and untagged exports read the same page again, since earlier pages were already sent. Recommended chunks can't measure in this mode (there is no job yet), so pick the chunk size yourself. Test query creates a job for the first chunk, waits for it, and shows its first 20 events, the `sid` and Splunk's count. Without a status dataset, create the job with `exec_mode=blocking`; pages are read until one comes back short, and Verify counts is off.
-* **DDSS or SmartStore archive on S3.** Buckets Splunk archived to S3 (Dynamic Data Self Storage) or SmartStore's remote store, read through an S3 dataset with the Splunk partitioning type. No search head involved. Optionally limit it to one index.
+1. **Where is the data?** **In Splunk** (hot, warm or cold buckets, or DDAA data restored to the search head), or **Archived to S3** (DDSS or SmartStore buckets).
+2. **Connect to Splunk** (once). Enter your search head (`splunk.example.com`; port 8089 unless you give another) and a Splunk token (Splunk Web: Settings › Tokens) or a user and password, then **Connect**. The app shows exactly what it will create and waits for you to confirm: one Generic HTTP API provider, `search_splitter_splunk`, that calls Splunk's REST API, and five datasets on it (`search_splitter_splunk_oneshot`, `_job`, `_status`, `_results`, `_indexes`). The token goes into the provider's Authorization header in Cribl, like any provider's key; the app keeps no copy. Next time the panel says **Connected to …**; **Change** points it at another search head or sign-in (the token is asked for again, because Cribl doesn't show it back). The app never changes or deletes a provider or dataset you made.
+3. **What to copy.** Pick one or more **Indexes** from Splunk's own list, with how many events each holds and their dates (internal indexes are hidden unless you ask). Optionally add a **Sourcetype** and more search terms (**Narrow it down**), or choose **Write the Splunk search myself** for any SPL without `earliest=` or `latest=`. **Use their full range** sets the run's time range to the picked indexes' first and last events.
 
-Write the **SPL** without `earliest=` or `latest=` (each chunk passes its own window as `earliest_time` and `latest_time`, start included, end excluded, like every chunk). The app adds `search`, copies each event's time (`| eval _splunk_time=_time`) so it keeps its own `_time` in Cribl, and drops Splunk's internal fields (`_bkt`, `_cd`, `_si`, `_serial`, `_indextime`, `splunk_server`, `punct`, `linecount`, `date_*` and so on). `&`, `+`, `%` and `'` in the SPL are encoded for the form body. **Set up the Splunk datasets in Cribl** shows each endpoint to create (fill in your search head to get the URLs):
+Where the copy lands is the run's delivery in step 4: **Export to a Lake dataset** is selected, and Lakehouse, Direct to Stream (any Stream destination, such as another SIEM) and the Lake cache work too. Each chunk asks Splunk for its own window (start included, end excluded), keeps each event's own `_time`, drops Splunk's internal fields (`_bkt`, `_cd`, `_si`, `_serial`, `_indextime`, `splunk_server`, `punct`, `linecount`, `date_*` and so on), writes it, and is checked.
 
-| Dataset | Method and URL | POST body | Data field |
-|---|---|---|---|
-| `splunk_oneshot` | POST `https://<search-head>:8089/services/search/jobs` | `` `search=${query}&exec_mode=oneshot&output_mode=json&count=0&earliest_time=${startTime}&latest_time=${endTime}` `` | `results` |
-| `splunk_job` | POST `…/services/search/jobs` | `` `search=${query}&exec_mode=normal&output_mode=json&earliest_time=${startTime}&latest_time=${endTime}&timeout=86400` `` | (empty) |
-| `splunk_status` | GET `…/services/search/v2/jobs/${sid}?output_mode=json` | | `entry` |
-| `splunk_results` | GET `…/services/search/v2/jobs/${sid}/results?output_mode=json&offset=${offset}&count=${count}` | | `results` |
+**Advanced: how the app reads Splunk.**
 
-Use `Content-Type: application/x-www-form-urlencoded` for the POSTs and a Splunk token (Bearer) or Basic authentication. Splunk Cloud needs REST API access turned on and Cribl Cloud's addresses allowed on port 8089. Splunk limits searches per role (`srchJobsQuota`), so keep **Parallel searches at a time** at or under it. Ask Billy plans the same runs (`spec.splunk`).
+* **One search call** (the default). Each chunk is one oneshot call (`POST /services/search/jobs`, `exec_mode=oneshot`). Splunk returns at most `maxresultrows` (50,000 by default) per call, so **API limit per request** is 50,000: Recommended chunks sizes from Splunk's own count (`| stats count`) so the busiest chunk stays under it, Verify counts asks Splunk too, and a chunk that returns 50,000 is marked as cut off (split and re-run where that can't duplicate data).
+* **A Splunk search job read in pages**, for large volumes. Each chunk creates a search job for its window (it returns a `sid`), waits for it (checked every 10 seconds, up to the chunk timeout), then reads every page (`offset`, `count`; 10,000 by default, up to 50,000), each as its own Cribl search, and is checked against the job's `resultCount`. Pages don't use up retries. If a page fails, Search only, Lake cache and tagged exports start a new Splunk job; Direct to Stream and untagged exports read the same page again, since earlier pages were already sent. Recommended chunks can't measure this way (there is no job yet), so pick the chunk size yourself. Test query creates a job for the first chunk, waits for it and shows its first 20 events, the `sid` and Splunk's count.
+* **Use Generic HTTP datasets I set up myself** picks your own datasets instead of the connection, with the endpoints to create (URL, POST body, data field).
+
+Splunk limits searches per role (`srchJobsQuota`), so keep **Parallel searches at a time** at or under it. Splunk Cloud needs REST API access turned on and Cribl Cloud's addresses allowed on port 8089. Ask Billy plans the same runs (`spec.splunk`, using the connection).
+
+For an archive, pick the S3 dataset that reads the buckets with the Splunk partitioning type (DDSS or SmartStore), and optionally one index. Splunk isn't involved.
 
 ### Re-partitioning by hour
 
@@ -440,10 +441,11 @@ If an admin turns Strict mode on, the browser engine is limited to `policies.yml
 | POST, PATCH | `/products/stream/groups/:group/deploy`, `/master/groups/:group/deploy` | Deploy that commit to the group, on the same press |
 | GET, POST | `/products/lake/lakes/:lakeId/datasets` | List Lake datasets; create one per Lake cache run, export and destination datasets you ask for (Parquet unless you choose JSON), and the `search_splitter_alerts` dataset on the first alert to a target |
 | GET, PATCH, DELETE | `/products/lake/lakes/:lakeId/datasets/:id` | Write to and delete a run's cache dataset |
-| GET, POST | `/m/default_search/search/datasets` | List Search datasets, their kind, engine and Dataset Intelligence status; create a Lakehouse dataset on an engine (an export run or a Lake cache destination) |
+| GET, POST | `/m/default_search/search/datasets` | List Search datasets, their kind, engine and Dataset Intelligence status; create a Lakehouse dataset on an engine (an export run or a Lake cache destination), or the Splunk connection's Generic HTTP datasets |
 | GET, POST | `/m/default_search/search/local_search/engines` | List lakehouse engines with size and status; create one when you choose New engine (an export run or a Lake cache destination) |
 | GET | `/m/default_search/search/local_search/engines/:id` | Wait for an engine to be Ready before creating a dataset on it |
-| GET | `/m/default_search/search/dataset-providers/*` | Read a Generic HTTP API dataset's provider, to see which time arguments its endpoint takes |
+| GET, PATCH | `/m/default_search/search/dataset-providers/*` | Read a Generic HTTP API dataset's provider, to see which time arguments its endpoint takes; update the app's own Splunk provider (Connect to Splunk, Change) |
+| POST | `/m/default_search/search/dataset-providers` | Create the app's Splunk provider, `search_splitter_splunk`, after you confirm Connect to Splunk |
 | GET, PATCH, DELETE | `/m/default_search/search/datasets/*` | Read and write the cache and export datasets from Search; delete a Lakehouse dataset you confirm on the Datasets page |
 | GET | `/m/default_search/search/srr/exportToLake`, `…/exportToSearchEngine` | Let the server-side engine run `export to lake` and `export to search` |
 | GET | `/m/default_search/search/srr/sendToCustomWorkerGroup`, `…/sendToUrl` | Let the server-side engine `send` to a named Worker Group or a custom URL |
@@ -477,7 +479,7 @@ None. The app makes no calls outside Cribl.
 
 ## Known Limitations
 
-* Migrate from Splunk is built and tested against an in-memory Cribl, not yet against a live Splunk search head. Job and pages depends on Cribl's Generic HTTP provider taking `${sid}`, `${offset}` and `${count}` in a GET URL. Splunk jobs left by a run expire on their own (`timeout`); the app doesn't delete them.
+* Migrate from Splunk is built and tested against an in-memory Cribl, not yet against a live Splunk search head, and Connect to Splunk's provider create hasn't run on a live workspace yet. Job and pages depends on Cribl's Generic HTTP provider taking `${sid}`, `${offset}` and `${count}` in a GET URL. Splunk jobs left by a run expire on their own (`timeout`); the app doesn't delete them.
 * Retrying a Direct to Stream chunk that failed part-way can deliver some of its events twice. The Lake cache avoids this.
 * Cribl Search does not always report a result count, for example for send-only queries. Those chunks can't be flagged for the row limit.
 * The Lake cache works on Cribl.Cloud only.
@@ -631,7 +633,8 @@ shared/       TypeScript shared by the UI, the backend and the tests
   suggest.ts    Recommended chunk sizing, sampling and chunk options
   limits.ts     Which deliveries the row limit cuts off, the API limit per request, which re-runs are safe
   httpProvider.ts  Generic HTTP providers: endpoint arguments, missing time arguments, the window-end stamp check
-  splunk.ts     Migrate from Splunk: SPL, the oneshot and job-and-pages queries, sid and status readers, the provider recipe
+  splunk.ts     Migrate from Splunk: SPL, the oneshot and job-and-pages queries, sid and status readers, the Splunk endpoints
+  splunkSetup.ts  Connect to Splunk: the provider and datasets the app creates, the index list, SPL from picks
   datasetKinds.ts  Dataset kinds by type, and the provider label
   optimize.ts   Query tips from syntax and the size scan
   billy.ts      Billy (Cribl AI Copilot) requests, briefing and reply parsing
@@ -718,7 +721,7 @@ npm run package    # build and pack build/search-splitter-<version>.tgz (bumps t
 |---|---|
 | App Name | Search Splitter |
 | App ID | search-splitter |
-| Version | 1.3.32 |
+| Version | 1.3.33 |
 | Author | David Maislin & Kevin Morris |
 | Support Model | community-built |
 | Support Label | Community Built |

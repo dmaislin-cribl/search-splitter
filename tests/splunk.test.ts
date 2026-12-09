@@ -94,7 +94,7 @@ describe('sizes and setup', () => {
       'Migrate from Splunk: choose the dataset that reads the job\'s results.',
     ]);
     expect(splunkProblems({ ...PAGED, statusDataset: undefined }, { verifyCounts: true })[0]).toMatch(/Verify counts needs the status dataset/);
-    expect(validateConfig(config({ splunk: { ...ONESHOT, spl: ' ' }, query: oneshotQuery(ONESHOT) }), DEFAULT_SETTINGS).join(' ')).toMatch(/enter the SPL/);
+    expect(validateConfig(config({ splunk: { ...ONESHOT, spl: ' ' }, query: oneshotQuery(ONESHOT) }), DEFAULT_SETTINGS).join(' ')).toMatch(/choose what to copy/);
   });
 });
 

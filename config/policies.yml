@@ -165,10 +165,14 @@ policies:
   - object: '/m/default_search/search/datasets/*'
     actions: ['GET', 'PATCH', 'DELETE']
 
-  # Generic HTTP API providers: read one provider's endpoints (read-only), so New run and plan_run can
-  # check that a query passes the API's own arguments, its time range above all.
+  # Generic HTTP API providers: read one provider's endpoints, so New run and plan_run can check that a
+  # query passes the API's own arguments, its time range above all. Connect to Splunk (Migrate from
+  # Splunk) creates or updates the app's own provider, search_splitter_splunk, after the user confirms
+  # (POST on the collection, PATCH on it); its datasets are POSTed on the datasets collection above.
+  - object: '/m/default_search/search/dataset-providers'
+    actions: ['POST']
   - object: '/m/default_search/search/dataset-providers/*'
-    actions: ['GET']
+    actions: ['GET', 'PATCH']
 
   # Lakehouse engines (Export to a Search dataset): list them with size and status, and create one
   # when the user chooses "New engine". The run waits for a new engine to be Ready, then creates the

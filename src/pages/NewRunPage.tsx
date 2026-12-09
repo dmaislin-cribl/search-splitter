@@ -1032,7 +1032,16 @@ export default function NewRunPage() {
   // both edit one draft and follow the same rules.
   const searchPanel = (
         <>
-          {splunkOn && <SplunkPanel draft={splunkDraft} onChange={setSplunkDraft} datasets={searchDatasets} showErrors={submitted || triedStep === 0} />}
+          {splunkOn && (
+            <SplunkPanel
+              draft={splunkDraft}
+              onChange={setSplunkDraft}
+              datasets={searchDatasets}
+              showErrors={submitted || triedStep === 0}
+              onDatasetsChanged={() => api.searchDatasets().then(setSearchDatasets)}
+              onUseRange={(e, l) => { setStartText(toInputValue(e, tz)); setEndText(toInputValue(l, tz)); }}
+            />
+          )}
           <div className="panel stack-md">
             <HelpHeading help="The KQL query each chunk runs. Pick a dataset to set dataset=, open Fields to keep only some fields, and Test query to check results before starting. Don't add export or send yourself; Delivery adds them.">Search</HelpHeading>
             <TextField label="Run name" value={name} onChange={setName} placeholder="Backfill firewall logs" helperText="Shown in the Runs list and in the cache dataset description." />
@@ -1665,7 +1674,7 @@ export default function NewRunPage() {
 
   // ---- Step-by-step wizard (Capra Setup template: Stepper, then one section per step).
   const WIZARD: Array<{ title: string; flow: FlowStepId; intro: string }> = [
-    { title: 'Data', flow: 'data', intro: 'Choose the datasets and write the query each chunk runs. For a Generic HTTP API dataset, the app adds the API\'s time arguments with {{earliest}} and {{latest}} when its provider takes them; the range itself is set in step 2. Check it with Test query before going on.' },
+    { title: 'Data', flow: 'data', intro: splunkOn ? 'Connect to Splunk once, then choose the indexes to copy. The app turns that into the search each chunk runs; you set the time range in step 2 and where the copy lands in step 4.' : 'Choose the datasets and write the query each chunk runs. For a Generic HTTP API dataset, the app adds the API\'s time arguments with {{earliest}} and {{latest}} when its provider takes them; the range itself is set in step 2. Check it with Test query before going on.' },
     { title: 'Time and chunks', flow: 'plan', intro: 'Set the range, then how to split it. Recommended chunks measures your data and picks a size for you.' },
     { title: 'How it runs', flow: 'run', intro: 'How many searches run in parallel, when the run starts, and how it recovers from failures and slow searches.' },
     { title: 'Delivery and checks', flow: 'deliver', intro: 'Where the events go, and how the app proves they all arrived.' },

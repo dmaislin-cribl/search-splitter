@@ -3,6 +3,21 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.33
+
+- **Migrate from Splunk is now three plain questions.** Where is the data (in Splunk: hot, warm, cold or restored DDAA;
+  or archived to S3: DDSS or SmartStore), **Connect to Splunk**, and what to copy.
+- **Connect to Splunk** takes the search head and a Splunk token (or a user and password) and sets up the Cribl Search
+  side itself: one Generic HTTP API provider, `search_splitter_splunk`, and its five datasets, after you confirm the list
+  of what it creates. No provider or dataset to build by hand any more. The token stays in the provider's Authorization
+  header in Cribl; the app keeps no copy. Your own providers and datasets are never changed.
+- **Pick indexes from Splunk's own list**, with event counts and dates, plus an optional sourcetype and search terms (or
+  write the SPL yourself). **Use their full range** sets the run's dates from the picked indexes.
+- One search call per chunk is the default; the search job read in pages and your own datasets moved under **Advanced**.
+  The panel says where the copy lands (the delivery in step 4). Ask Billy uses the same connection.
+- New permissions: create the app's provider (POST `/m/default_search/search/dataset-providers`) and update it (PATCH);
+  upgrading asks you to approve them. Not yet run against a live workspace or Splunk.
+
 ## 1.3.32
 
 - **Failed searches say why.** Cribl puts some failures only in the job's `errorStateConfig` (not `completionInfo`),
