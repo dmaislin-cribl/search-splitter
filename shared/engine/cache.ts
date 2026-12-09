@@ -1,7 +1,7 @@
 // Lake cache: create the temporary dataset, verify its counts, then wait to send.
 import { leafChunks } from '../chunking.js';
 import { lakeNameConflict } from '../datasets.js';
-import { rowLimitApplies } from '../limits.js';
+import { rowLimitApplies, sourceCapped } from '../limits.js';
 import { verifyQuery } from '../query.js';
 import type { Run, RunStatus } from '../types.js';
 import { trySplit } from './chunks.js';
@@ -87,8 +87,11 @@ export async function verifyCache(run: Run, deps: EngineDeps): Promise<void> {
     if (!c.cacheTag) continue;
     c.eventCount = byTag.get(c.cacheTag) ?? 0;
     // export to lake writes every event, so the cache count is exact and nothing is cut off.
-    c.maybeTruncated = limit > 0 && c.eventCount >= limit && rowLimitApplies(run.config);
-    if (c.maybeTruncated && run.config.autoSplit && trySplit(run, c, now)) split++;
+    const bySource = sourceCapped(run.config, c.eventCount);
+    c.maybeTruncated = (limit > 0 && c.eventCount >= limit && rowLimitApplies(run.config)) || bySource;
+    if (bySource) c.sourceCapped = true; else delete c.sourceCapped;
+    // A cut-off attempt is excluded by the sc_try filter once its halves run, so splitting is safe here.
+    if (c.maybeTruncated && (run.config.autoSplit || bySource) && trySplit(run, c, now, bySource ? 'source' : 'rows')) split++;
   }
   if (split) {
     // The truncated attempts stay in the dataset but are excluded by the sc_try filter.
@@ -96,7 +99,7 @@ export async function verifyCache(run: Run, deps: EngineDeps): Promise<void> {
     delete cache.verifyCount;
     delete cache.verifyStableAt;
     delete cache.verifyNextAt;
-    log(run, now, 'info', `Split ${split} ${split === 1 ? 'chunk' : 'chunks'} that hit the row limit; running the halves.`);
+    log(run, now, 'info', `Split ${split} ${split === 1 ? 'chunk' : 'chunks'} that hit the row limit or the data source's limit per request; running the halves.`);
     return;
   }
   cache.verify = 'completed';

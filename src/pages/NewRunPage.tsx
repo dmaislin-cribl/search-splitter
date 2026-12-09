@@ -31,7 +31,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { HISTORY_LIMITS_TEXT, asHistoryRun, historyChunks, historySummary } from '../../shared/historySource';
 import type { LakeDataset, LakehouseEngine, SearchDataset, WorkerGroup } from '../../shared/api';
 import { chunkLabel, countChunks, planChunks, toSeconds, type ChunkUnit } from '../../shared/chunking';
-import { CUSTOM_URL_GROUP, checkQuery, fillTimeTokens, hasTimeTokens, httpTimeAdvice, previewQuery, trimTrailingPipe, validateExportTarget, validateSendTarget, withDatasets, datasetsInQuery } from '../../shared/query';
+import { CUSTOM_URL_GROUP, checkQuery, fillTimeTokens, hasTimeTokens, httpTimeAdvice, HTTP_DATASET_TYPE, previewQuery, trimTrailingPipe, validateExportTarget, validateSendTarget, withDatasets, datasetsInQuery } from '../../shared/query';
 import { DEFAULT_WRITE_FACTOR, FULL_COUNT_MAX_SECONDS, chunkOptions, chunkPresets, estimateFromSamples, fmtBytes, sizeForEvents, fmtEstimate, sampleWindows, sizeAdjective, stepChunkSize, suggestChunking, type Estimate, type PresetId, type Sample, type SuggestInput } from '../../shared/suggest';
 import { measureWindow } from '../lib/measure';
 import StreamChangesList from '../components/newrun/StreamChangesList';
@@ -79,6 +79,7 @@ import { queryTips } from '../../shared/optimize';
 import { chunkToSeconds, type AdvisorContext, type Recommendation } from '../../shared/billy';
 import { projectedFields } from '../../shared/schema';
 import { datasetSource } from '../../shared/datasetKinds';
+import { providerAdvice, stampedWithWindowEnd, type HttpProvider } from '../../shared/httpProvider';
 import { startPartRuns, startRun } from '../lib/actions';
 import { api, store } from '../lib/clients';
 import { LOAD_CHECK_JOBS, otherSearches } from '../../shared/searchLoad';
@@ -138,6 +139,8 @@ interface TestResult {
   /** The window searched and, with {{earliest}}/{{latest}}, the query as it ran. */
   window?: string;
   filled?: string;
+  /** Generic HTTP: every event came back stamped with the window's end (no time of its own). */
+  stamped?: boolean;
 }
 
 type HistoryRow = { id: string; chunk: string; window: string; from: string; remove?: () => void };
@@ -220,6 +223,8 @@ export default function NewRunPage() {
     from?.lake?.destinations ?? [{ id: 'd1', kind: 'stream', send: { group: from?.send?.group ?? settings.sendGroup, url: from?.send?.url, tee: false, routing: { ...DEFAULT_ROUTING } } }],
   );
   const [rowLimit, setRowLimit] = useState(from?.rowLimit ?? settings.defaultRowLimit);
+  // Generic HTTP API sources: most events the API returns per call (Exabeam: 3,000, no paging). 0 = none.
+  const [sourceLimit, setSourceLimit] = useState(from?.sourceLimit ?? 0);
   const [autoSplit, setAutoSplit] = useState(from?.autoSplit ?? true);
   const [retries, setRetries] = useState(from?.retries ?? settings.retries);
   const [timeoutMin, setTimeoutMin] = useState(from?.jobTimeoutMinutes ?? settings.jobTimeoutMinutes);
@@ -402,6 +407,8 @@ export default function NewRunPage() {
   const chunkSeconds = toSeconds(chunkAmount || 0, unit);
   const runIdPreview = useMemo(() => newRunId(), []);
 
+  // A Generic HTTP API dataset in the query: its time arguments and limit per call need care (SEARCH-15283).
+  const httpSource = !hist && datasetsInQuery(query).some((id) => searchDatasets?.find((d) => d.id === id)?.type === HTTP_DATASET_TYPE);
   const baseConfig: RunConfig = {
     name: name.trim() || `Run ${new Date().toLocaleString()}`,
     query,
@@ -451,6 +458,7 @@ export default function NewRunPage() {
           }
         : undefined,
     rowLimit,
+    sourceLimit: httpSource && sourceLimit > 0 ? sourceLimit : undefined,
     autoSplit: autoSplit && delivery === 'search',
     minChunkSeconds: 60,
     retries,
@@ -532,7 +540,36 @@ export default function NewRunPage() {
   // time once, and chunks are aligned to whole days. New Lake datasets are Parquet by default.
   const srcDataset = searchDatasets?.find((d) => d.id === queryDataset);
   // Generic HTTP API datasets don't get the time range (SEARCH-15283); others need no advice.
-  const timeAdvice = hist ? undefined : httpTimeAdvice(query, queryDatasets.map((id) => ({ id, type: searchDatasets?.find((d) => d.id === id)?.type })));
+  const queryHttp = useMemo(() => (hist ? [] : (searchDatasets ?? []).filter((d) => d.type === HTTP_DATASET_TYPE && queryDatasets.includes(d.id))), [hist, searchDatasets, queryDatasets]);
+  // Generic HTTP providers' endpoints, read once each, so the advice can name the API's own arguments.
+  const [providers, setProviders] = useState<Record<string, HttpProvider | null>>({});
+  useEffect(() => {
+    for (const d of queryHttp) {
+      if (!d.provider || d.provider in providers) continue;
+      const id = d.provider;
+      setProviders((p) => ({ ...p, [id]: null }));
+      api.httpProvider(id).then((pv) => pv && setProviders((p) => ({ ...p, [id]: pv })), () => undefined);
+    }
+  }, [queryHttp]); // eslint-disable-line react-hooks/exhaustive-deps
+  const provAdvice = useMemo(() => {
+    for (const d of queryHttp) {
+      const pv = d.provider ? providers[d.provider] : undefined;
+      if (pv) return { ...providerAdvice(query, d, pv), datasetId: d.id };
+    }
+    return undefined;
+  }, [queryHttp, providers, query]);
+  // The provider takes time arguments the query doesn't pass: add them as {{earliest}}/{{latest}} by
+  // itself, once per dataset (removing them again is the user's call), with Undo in the advice.
+  const autoTimeArgs = useRef(new Set<string>());
+  const [timeArgsUndo, setTimeArgsUndo] = useState<{ before: string; after: string }>();
+  useEffect(() => {
+    if (!provAdvice?.fix || autoTimeArgs.current.has(provAdvice.datasetId)) return;
+    autoTimeArgs.current.add(provAdvice.datasetId);
+    setTimeArgsUndo({ before: query, after: provAdvice.fix });
+    setQuery(provAdvice.fix);
+  }, [provAdvice]); // eslint-disable-line react-hooks/exhaustive-deps
+  const undoable = timeArgsUndo && timeArgsUndo.after === query ? timeArgsUndo : undefined;
+  const timeAdvice = hist ? undefined : (provAdvice ?? httpTimeAdvice(query, queryDatasets.map((id) => ({ id, type: searchDatasets?.find((d) => d.id === id)?.type }))));
   const srcAdvice = useMemo(() => (srcDataset ? partitionAdvice(srcDataset) : undefined), [srcDataset]);
   const prefilledFor = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -598,7 +635,7 @@ export default function NewRunPage() {
         timeoutMessage: `The test search is taking longer than 2 minutes. It keeps running in the background as job ${id}; open it from Search jobs.`,
       });
       const res = await api.results(id, 20);
-      setTest({ state: 'done', rows: res.rows, total: res.total, ms: Date.now() - t0, window, ...(filled ? { filled } : {}) });
+      setTest({ state: 'done', rows: res.rows, total: res.total, ms: Date.now() - t0, window, ...(filled ? { filled } : {}), ...(httpSource && stampedWithWindowEnd(res.rows, first.latest) ? { stamped: true } : {}) });
     } catch (e) {
       setTest({ state: 'error', message: e instanceof Error ? e.message : String(e) });
     }
@@ -687,12 +724,15 @@ export default function NewRunPage() {
       estimatedEvents: est?.events,
       rowBound: rowLimitApplies({ delivery, export: delivery === 'export' ? { kind: exportKind, datasetId: '', tag: false, tee: exportTee } : undefined }),
       peakFactor: est?.peak,
-      searchCost: est?.cost,
+      // An API call's time follows what it returns, not the window, so the sampled cost per second of
+      // data doesn't scale for Generic HTTP sources: no time estimate for them.
+      searchCost: httpSource ? undefined : est?.cost,
       writeFactor: writes ? DEFAULT_WRITE_FACTOR : 1,
       timeoutSeconds: timeoutMin * 60,
+      ...(httpSource && sourceLimit > 0 ? { sourceLimit } : {}),
       partitionSeconds: srcAdvice?.coarse ? (srcAdvice.layout ? partitionSeconds(srcAdvice.layout.timeUnit) : 86_400) : undefined,
     };
-  }, [earliest, latest, rowLimit, settings.maxChunks, settings.maxConcurrency, estimate, delivery, exportKind, exportTee, writes, timeoutMin, srcAdvice]);
+  }, [earliest, latest, rowLimit, settings.maxChunks, settings.maxConcurrency, estimate, delivery, exportKind, exportTee, writes, timeoutMin, srcAdvice, httpSource, sourceLimit]);
   const presets = useMemo(() => (sizingInput ? chunkPresets(sizingInput) : []), [sizingInput]);
   const suggestion = useMemo(
     () => presets.find((p) => p.id === preset)?.suggestion ?? presets.find((p) => p.id === 'balanced')?.suggestion ?? (sizingInput ? suggestChunking(sizingInput) : undefined),
@@ -995,10 +1035,18 @@ export default function NewRunPage() {
             {issues.map((i) => (
               <Alert key={i.message} layout="inline" appearance={i.level === 'error' ? 'danger' : 'warning'}>{i.message}</Alert>
             ))}
+            {httpSource && (
+              <div className="field-pair">
+                <NumberField label="API limit per request (optional)" min={0} value={sourceLimit}
+                  onChange={(v) => setSourceLimit(Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0)}
+                  helperText="Most events the API returns per call, when it can't page (Exabeam's Search API: 3,000). Chunks are sized so the busiest stays at half of it, and a chunk that returns this many is marked as cut off by the API and split where that's safe. 0 = no limit." />
+              </div>
+            )}
             {timeAdvice && (
               <Alert layout="inline" appearance={timeAdvice.level}
-                {...(timeAdvice.fix ? { action: { label: 'Use time tokens', onClick: () => { setQuery(timeAdvice.fix!); Toast.success('Replaced the fixed dates with {{earliest}} and {{latest}}. Check it with Test query.'); } } } : {})}>
-                {timeAdvice.message}
+                {...(undoable && !timeAdvice.fix ? { action: { label: 'Undo', onClick: () => { setQuery(undoable.before); setTimeArgsUndo(undefined); } } } : {})}
+                {...(timeAdvice.fix ? { action: { label: provAdvice ? 'Add the time arguments' : 'Use time tokens', onClick: () => { setQuery(timeAdvice.fix!); Toast.success(provAdvice ? 'Added the API\'s time arguments with {{earliest}} and {{latest}}. Check it with Test query.' : 'Replaced the fixed dates with {{earliest}} and {{latest}}. Check it with Test query.'); } } } : {})}>
+                {undoable ? `Added ${provAdvice?.params.filter((x) => x.time && !x.reserved).map((x) => x.name).join(' and ') ?? 'the time arguments'} to the query, so each chunk asks the API for its own window. ` : ''}{timeAdvice.message}
               </Alert>
             )}
             {tips.length > 0 && (
@@ -1032,6 +1080,11 @@ export default function NewRunPage() {
                 </Text>
                 {test.window && <Text variant="body-sm-normal" color="subtle">Window: {test.window}</Text>}
                 {test.filled && <div className="mono">{test.filled}</div>}
+                {test.stamped && (
+                  <Alert layout="inline" appearance="warning">
+                    These events carry no time of their own: Cribl stamped each with the window&apos;s end. Unless the API gets each chunk&apos;s time range, every chunk returns these same events again and delivers another copy.
+                  </Alert>
+                )}
                 {!!test.rows?.length && <div className="mono">{test.rows.slice(0, 3).map((r) => JSON.stringify(r)).join('\n')}</div>}
               </div>
             )}
@@ -1151,7 +1204,7 @@ export default function NewRunPage() {
                     helperText="The app picks the chunk length that holds about this many events, from the estimated event rate, so a larger number means fewer, bigger searches. Nothing is dropped." />
                   <Text variant="body-sm-normal">
                     {bySize
-                      ? `${sizeAdjective(bySize)} chunks hold about ${fmtNum(bySize.perChunk)} events on average${bySize.busiestPerChunk > bySize.perChunk * 1.2 ? ` (up to about ${fmtNum(bySize.busiestPerChunk)} in the busiest period)` : ''}: ${fmtNum(bySize.chunks)} ${bySize.chunks === 1 ? 'search' : 'searches'}.${bySize.chunks > settings.maxChunks ? ` That is over the ${fmtNum(settings.maxChunks)} allowed per run; use more events per search, or split the run.` : ''}${rowLimit > 0 && sizingInput?.rowBound && bySize.busiestPerChunk > rowLimit ? ` The busiest chunks would pass the ${fmtNum(rowLimit)} results limit and be cut off.` : ''}${adaptive ? ' Adaptive sizing halves chunks that turn out to hold well over this.' : ''}`
+                      ? `${sizeAdjective(bySize)} chunks hold about ${fmtNum(bySize.perChunk)} events on average${bySize.busiestPerChunk > bySize.perChunk * 1.2 ? ` (up to about ${fmtNum(bySize.busiestPerChunk)} in the busiest period)` : ''}: ${fmtNum(bySize.chunks)} ${bySize.chunks === 1 ? 'search' : 'searches'}.${bySize.chunks > settings.maxChunks ? ` That is over the ${fmtNum(settings.maxChunks)} allowed per run; use more events per search, or split the run.` : ''}${rowLimit > 0 && sizingInput?.rowBound && bySize.busiestPerChunk > rowLimit ? ` The busiest chunks would pass the ${fmtNum(rowLimit)} results limit and be cut off.` : ''}${httpSource && sourceLimit > 0 && bySize.busiestPerChunk >= sourceLimit ? ` The busiest chunks would reach the API's ${fmtNum(sourceLimit)} per request and be cut off: use about ${fmtNum(Math.floor(sourceLimit / 2 / Math.max(1, estimate?.est?.peak ?? 1)))} events per search or fewer.` : ''}${adaptive ? ' Adaptive sizing halves chunks that turn out to hold well over this.' : ''}`
                       : suggesting
                         ? 'Waiting for the estimate…'
                         : query.trim()
@@ -1577,7 +1630,7 @@ export default function NewRunPage() {
 
   // ---- Step-by-step wizard (Capra Setup template: Stepper, then one section per step).
   const WIZARD: Array<{ title: string; flow: FlowStepId; intro: string }> = [
-    { title: 'Data', flow: 'data', intro: 'Choose the datasets and write the query each chunk runs. For a Generic HTTP API dataset, pass the time range with {{earliest}} and {{latest}}. Check it with Test query before going on.' },
+    { title: 'Data', flow: 'data', intro: 'Choose the datasets and write the query each chunk runs. For a Generic HTTP API dataset, the app adds the API\'s time arguments with {{earliest}} and {{latest}} when its provider takes them; the range itself is set in step 2. Check it with Test query before going on.' },
     { title: 'Time and chunks', flow: 'plan', intro: 'Set the range, then how to split it. Recommended chunks measures your data and picks a size for you.' },
     { title: 'How it runs', flow: 'run', intro: 'How many searches run in parallel, when the run starts, and how it recovers from failures and slow searches.' },
     { title: 'Delivery and checks', flow: 'deliver', intro: 'Where the events go, and how the app proves they all arrived.' },

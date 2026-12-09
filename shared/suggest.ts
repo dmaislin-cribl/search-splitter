@@ -33,9 +33,13 @@ export interface SuggestInput {
   partitionSeconds?: number;
   /** Share of the row limit the busiest chunk may fill. Defaults to ROW_LIMIT_HEADROOM. */
   rowShare?: number;
+  /** The data source's own limit per request (RunConfig.sourceLimit, e.g. an API that returns at most
+   * 3,000 events per call and can't page). It cuts events off whatever the delivery, so the busiest
+   * chunk is kept at rowShare of it too. */
+  sourceLimit?: number;
 }
 
-export type LimitedBy = 'rows' | 'retry' | 'time' | 'timeout' | 'range' | 'maxChunks' | 'partition';
+export type LimitedBy = 'rows' | 'source' | 'retry' | 'time' | 'timeout' | 'range' | 'maxChunks' | 'partition';
 
 export interface Suggestion {
   amount: number;
@@ -114,6 +118,8 @@ export function suggestChunking(input: SuggestInput): Suggestion | undefined {
   const rowShare = input.rowShare ?? ROW_LIMIT_HEADROOM;
   const retryEvents = input.retryEvents ?? RETRY_EVENTS;
   if (counted && rowBound && input.rowLimit > 0) limits.push({ by: 'rows', seconds: (input.rowLimit * rowShare) / (rate * peak) });
+  const srcLimit = input.sourceLimit && input.sourceLimit > 0 ? input.sourceLimit : 0;
+  if (counted && srcLimit) limits.push({ by: 'source', seconds: (srcLimit * rowShare) / (rate * peak) });
   if (counted && retryEvents > 0) limits.push({ by: 'retry', seconds: retryEvents / (rate * peak) });
   if (cost) limits.push({ by: 'time', seconds: target / cost });
   if (cost && input.timeoutSeconds) limits.push({ by: 'timeout', seconds: (input.timeoutSeconds * 0.5) / cost });
@@ -130,7 +136,9 @@ export function suggestChunking(input: SuggestInput): Suggestion | undefined {
 
   let problem: string | undefined;
   if (ideal < NICE_SIZES[0].seconds) {
-    if (tightest.by === 'rows') {
+    if (tightest.by === 'source') {
+      problem = `Even 1-minute chunks would average about ${Math.round(rate * 60).toLocaleString()} events, more than the data source's ${srcLimit.toLocaleString()} per request allows. Narrow the query so the API returns less per call.`;
+    } else if (tightest.by === 'rows') {
       problem = `Even 1-minute chunks would average about ${Math.round(rate * 60).toLocaleString()} events, more than the ${input.rowLimit.toLocaleString()}-row limit allows. Summarize the data, or export it to a dataset instead of keeping the results in Search.`;
     } else if (tightest.by === 'timeout') {
       problem = `Even 1-minute chunks would take about ${fmtDur(60 * cost!)} to search, close to the ${fmtDur(input.timeoutSeconds!)} chunk timeout. Narrow the query or raise "Cancel a chunk after".`;
@@ -138,7 +146,7 @@ export function suggestChunking(input: SuggestInput): Suggestion | undefined {
   }
 
   // Too many chunks: grow the size, but never past what the row limit or the timeout allows.
-  const ceiling = Math.min(...limits.filter((l) => l.by === 'rows' || l.by === 'timeout').map((l) => l.seconds), Infinity);
+  const ceiling = Math.min(...limits.filter((l) => l.by === 'rows' || l.by === 'source' || l.by === 'timeout').map((l) => l.seconds), Infinity);
   let chunks = countChunks(input.earliest, input.latest, pick.seconds);
   let neededChunks: number | undefined;
   if (chunks > input.maxChunks) {
@@ -146,7 +154,7 @@ export function suggestChunking(input: SuggestInput): Suggestion | undefined {
     while (chunks > input.maxChunks && pick !== NICE_SIZES[NICE_SIZES.length - 1]) {
       const next = NICE_SIZES[NICE_SIZES.indexOf(pick) + 1];
       // Rows: auto-split can still break up chunks, as before. Timeout: never risk a canceled chunk.
-      if (limits.some((l) => l.by === 'timeout') && next.seconds > ceiling) break;
+      if (limits.some((l) => l.by === 'timeout' || l.by === 'source') && next.seconds > ceiling) break;
       pick = next;
       chunks = countChunks(input.earliest, input.latest, pick.seconds);
       limitedBy = 'maxChunks';
@@ -158,7 +166,7 @@ export function suggestChunking(input: SuggestInput): Suggestion | undefined {
   let partitionNote: string | undefined;
   const part = input.partitionSeconds;
   if (part && pick.seconds < part && range >= part) {
-    const blocker = limits.find((l) => (l.by === 'rows' || l.by === 'timeout') && l.seconds < part);
+    const blocker = limits.find((l) => (l.by === 'rows' || l.by === 'source' || l.by === 'timeout') && l.seconds < part);
     const whole = NICE_SIZES.find((s) => s.seconds === part);
     if (!blocker && whole && countChunks(input.earliest, input.latest, whole.seconds) <= input.maxChunks) {
       pick = whole;
@@ -184,6 +192,7 @@ export function suggestChunking(input: SuggestInput): Suggestion | undefined {
   if (counted) parts.push(`About ${input.estimatedEvents!.toLocaleString()} events match, so ${label} chunks average ${perChunk!.toLocaleString()} events.`);
   else if (input.estimatedEvents === 0) parts.push(`No events matched, so ${label} chunks keep the run short.`);
   if (limitedBy === 'rows') parts.push(`That keeps each chunk at ${rowShare === 0.5 ? 'half' : `${Math.round(rowShare * 100)}% of`} the ${input.rowLimit.toLocaleString()}-row limit${peak > 1.2 ? `, allowing for busy periods ${peak.toFixed(1)}× the average` : ''}.`);
+  if (limitedBy === 'source') parts.push(`That keeps each chunk at ${rowShare === 0.5 ? 'half' : `${Math.round(rowShare * 100)}% of`} the data source's ${srcLimit.toLocaleString()} events per request${peak > 1.2 ? `, allowing for busy periods ${peak.toFixed(1)}× the average` : ''}, so the API doesn't cut chunks off.`);
   if (limitedBy === 'retry') parts.push(`That keeps the busiest chunk under about ${retryEvents.toLocaleString()} events, so a failed chunk redoes at most that much${rowBound && input.rowLimit > retryEvents ? `, even though the ${input.rowLimit.toLocaleString()} results limit would allow bigger chunks` : ''}.`);
   if (limitedBy === 'time') parts.push(`Each chunk should take about ${fmtDur(chunkSearchSeconds!)} to search.`);
   if (limitedBy === 'timeout') parts.push(`Each chunk should take about ${fmtDur(chunkSearchSeconds!)}, half the chunk timeout.`);
@@ -346,6 +355,10 @@ export function evaluateChunkSize(
     if (verdict !== 'blocked') verdict = 'risky';
     notes.push('Busy periods will reach the row limit and may be cut off');
   }
+  if (input.sourceLimit && perChunk !== undefined && perChunk * peak >= input.sourceLimit) {
+    if (verdict !== 'blocked') verdict = 'risky';
+    notes.push(`Busy periods will reach the data source's ${input.sourceLimit.toLocaleString()} per request and be cut off`);
+  }
   if (input.timeoutSeconds && chunkSearchSeconds !== undefined && chunkSearchSeconds > input.timeoutSeconds * 0.8) {
     if (verdict !== 'blocked') verdict = 'risky';
     notes.push('Chunks may be canceled by the chunk timeout');
@@ -385,6 +398,15 @@ export function describeChunkSize(input: SuggestInput, option: ChunkOption, conc
     lines.push(s);
   } else if (input.estimatedEvents === 0) {
     lines.push('No events matched, so every chunk should finish quickly.');
+  }
+  const src = input.sourceLimit;
+  if (src && option.perChunk !== undefined) {
+    const busy = Math.round(option.perChunk * peak);
+    lines.push(option.perChunk >= src
+      ? `That is more than the data source's ${src.toLocaleString()} events per request, so the API will cut most chunks off.`
+      : busy >= src
+        ? `Busy periods reach about ${busy.toLocaleString()}, over the data source's ${src.toLocaleString()} per request, so those chunks will be cut off.`
+        : `The busiest chunk stays under the data source's ${src.toLocaleString()} per request (about ${busy.toLocaleString()}).`);
   }
   if (option.chunkSearchSeconds !== undefined) {
     const timeout = input.timeoutSeconds;

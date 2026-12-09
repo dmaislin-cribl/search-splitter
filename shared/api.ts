@@ -9,6 +9,7 @@ import type { LakeLayout, LakeSearchVersion } from './types.js';
 import type { GitStatus, RoutesTable } from './streamRouting.js';
 import { ALERT_SEARCH_PREFIX, assertAppId, CRIBL_HTTP_ID } from './ids.js';
 import { fillTimeTokens } from './query.js';
+import { readProvider, type HttpProvider } from './httpProvider.js';
 import type { StoredNotification, SystemMessage } from './notify.js';
 import { agentRequest, cleanKql, kqlRequest, replyText, xContext, type ChatMessage } from './billy.js';
 export type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
@@ -88,6 +89,8 @@ export interface SearchDataset {
   path?: string;
   /** Federated datasets: the bucket or container. */
   bucket?: string;
+  /** Generic HTTP API datasets: which of the provider's endpoints the dataset calls. */
+  enabledEndpoints?: string[];
 }
 
 export type IntelligenceStatus = 'processing' | 'complete' | 'partial' | 'failed';
@@ -938,9 +941,19 @@ export class CriblApi {
           engine: typeof d.engine === 'string' ? d.engine : undefined,
           path: typeof d.path === 'string' && d.path ? d.path : undefined,
           bucket: typeof d.bucket === 'string' && d.bucket ? d.bucket : undefined,
+          enabledEndpoints: Array.isArray(d.enabledEndpoints) ? (d.enabledEndpoints as unknown[]).map(String) : undefined,
         };
       })
       .sort((a, b) => a.id.localeCompare(b.id));
+  }
+
+  /** A Generic HTTP API provider's endpoints (shared/httpProvider.ts), or undefined if Cribl has none by that id. */
+  async httpProvider(id: string): Promise<HttpProvider | undefined> {
+    const res = await this.call(`/m/${SEARCH_GROUP}/search/dataset-providers/${encodeURIComponent(id)}`);
+    if (res.status === 404) return undefined;
+    if (!res.ok) return toError(res);
+    const body = await res.json();
+    return readProvider(body?.items?.[0] ?? body);
   }
 
   /** Deletes a Search (Lakehouse) dataset with all of its data. Cannot be undone. */

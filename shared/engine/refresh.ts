@@ -3,7 +3,7 @@
 // Read-only: it never reruns a search and never sends anything.
 
 import { leafChunks } from '../chunking.js';
-import { keptResultsCapCount, rowLimitApplies } from '../limits.js';
+import { keptResultsCapCount, rowLimitApplies, sourceCapped } from '../limits.js';
 import type { Run } from '../types.js';
 import { refreshableChunks } from '../validate.js';
 import type { EngineDeps } from './core.js';
@@ -49,7 +49,9 @@ export async function refreshCounts(run: Run, deps: EngineDeps): Promise<{ updat
       continue;
     }
     const atLimit = run.config.rowLimit > 0 && c.eventCount !== undefined && c.eventCount >= run.config.rowLimit;
-    c.maybeTruncated = atLimit && rowLimitApplies(run.config);
+    const bySource = sourceCapped(run.config, c.eventCount);
+    c.maybeTruncated = (atLimit && rowLimitApplies(run.config)) || bySource;
+    if (bySource) c.sourceCapped = true; else delete c.sourceCapped;
     if (atLimit && keptResultsCapCount(run.config)) c.countIsMinimum = true;
     updated++;
   }

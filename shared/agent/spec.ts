@@ -159,6 +159,8 @@ export interface RunSpec {
   destinations?: SpecDestination[];
   rowLimit?: number;
   maxResults?: number;
+  /** Generic HTTP API sources: the API's most events per request (RunConfig.sourceLimit). */
+  sourceLimit?: number;
   retries?: number;
   timeoutMinutes?: number;
   adaptive?: boolean;
@@ -322,6 +324,7 @@ export function configFromSpec(spec: RunSpec, settings: Settings, opts: { runId:
     tags: spec.tags?.length ? { field: DEFAULT_TAG_FIELD, templates: spec.tags, values: [] } : undefined,
     eventTime: spec.eventTimeField?.trim() ? { field: spec.eventTimeField.trim(), unit: spec.eventTimeUnit ?? 'auto' } : undefined,
     maxResults: spec.maxResults,
+    ...(spec.sourceLimit && spec.sourceLimit > 0 ? { sourceLimit: Math.round(spec.sourceLimit) } : {}),
     targetEvents: spec.chunk ? undefined : spec.targetEvents,
     adaptive: spec.adaptive ?? true,
     stallMinutes: (spec.stallMinutes ?? DEFAULT_STALL_MINUTES) || undefined,

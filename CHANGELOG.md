@@ -3,6 +3,27 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.30
+
+- **Generic HTTP API time arguments are added for you.** New run reads the dataset's provider (its endpoints' URL,
+  body and headers) to see which `${…}` arguments it takes. When it takes a start and end time (Exabeam's
+  `startTime` and `endTime`) and the query doesn't pass them, New run adds `startTime='{{earliest}}'
+  endTime='{{latest}}'` right after the dataset by itself, so every chunk asks the API for its own window. **Undo**
+  in the notice takes them out again. Ask Billy's plans do the same and say so. The time range itself stays in step 2
+  (Time and chunks): the tokens are filled per chunk when each search runs, and Test query uses the first chunk.
+- **Catches APIs that return the same events for every chunk.** Cribl stamps events that carry no time of their own
+  with the window's end (checked live), so a query without the time arguments delivered the same events once per
+  chunk. The notice names the provider's arguments and says when an endpoint takes no time range at all (run it as
+  one chunk), and Test query says when every event it got was stamped that way.
+- **API limit per request.** Many HTTP APIs return at most N events per call and can't page (Exabeam's Search API:
+  3,000). New run's **API limit per request** (Generic HTTP datasets only) sizes chunks so the busiest stays at half
+  of it, marks a chunk that returns that many as cut off by the API, and splits and re-runs it where that can't
+  duplicate events (Search only, Lake cache, tagged exports). Billy takes it as `sourceLimit`.
+- No search-time estimate for Generic HTTP API datasets: an API call's time doesn't follow the window.
+- Ask Billy: new read-only tool `check_http_dataset`, and `list_datasets` gives each dataset's kind and provider.
+- Needs one more read permission, `GET /m/default_search/search/dataset-providers/*`; without it the notice falls back
+  to general advice.
+
 ## 1.3.29
 
 - **Dataset kinds by name.** The Datasets page and New run's Datasets picker name every kind instead of folding most into

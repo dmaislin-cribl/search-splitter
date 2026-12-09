@@ -165,6 +165,11 @@ policies:
   - object: '/m/default_search/search/datasets/*'
     actions: ['GET', 'PATCH', 'DELETE']
 
+  # Generic HTTP API providers: read one provider's endpoints (read-only), so New run and plan_run can
+  # check that a query passes the API's own arguments, its time range above all.
+  - object: '/m/default_search/search/dataset-providers/*'
+    actions: ['GET']
+
   # Lakehouse engines (Export to a Search dataset): list them with size and status, and create one
   # when the user chooses "New engine". The run waits for a new engine to be Ready, then creates the
   # Search dataset on it (POST on the datasets collection above). Engines are billed by size; the app

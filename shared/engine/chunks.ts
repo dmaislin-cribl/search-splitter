@@ -2,7 +2,7 @@
 import { ApiError, isTerminalJobStatus } from '../api.js';
 import { isUnstarted, launchOrder, leafChunks, splitChunk } from '../chunking.js';
 import { isStalled, launchAllowance, progressDue, recordProgress, tuneFlow } from '../flow.js';
-import { keptResultsCapCount, rowLimitApplies } from '../limits.js';
+import { keptResultsCapCount, retrySafe, rowLimitApplies, sourceCapped } from '../limits.js';
 import { chunkQuery, newCacheTag, writesAsItRuns } from '../query.js';
 import type { Chunk, Run, RunStatus } from '../types.js';
 import { type EngineDeps, LAUNCH_GRACE_MS, MAX_POLL_ERRORS, type PollErrors, backoffMs, errMessage, failAttempt, isQueryError, log, permissionFailure, permissionHint, queryErrorText } from './core.js';
@@ -181,21 +181,26 @@ async function completeChunk(run: Run, c: Chunk, deps: EngineDeps): Promise<void
   // Lake: counts come from the verify step, which reads the cache itself.
   // The row limit caps what a job keeps, not what export writes (shared/limits.ts).
   const atLimit = rowLimit > 0 && c.eventCount !== undefined && c.eventCount >= rowLimit;
-  c.maybeTruncated = atLimit && rowLimitApplies(run.config);
+  const bySource = sourceCapped(run.config, c.eventCount ?? c.sentCount);
+  c.maybeTruncated = (atLimit && rowLimitApplies(run.config)) || bySource;
+  if (bySource) c.sourceCapped = true; else delete c.sourceCapped;
   c.countIsMinimum = atLimit && keptResultsCapCount(run.config);
   if (!c.countIsMinimum) delete c.countIsMinimum;
   c.completedAt = now;
   c.jobStatus = 'completed';
   delete c.error;
 
-  if (c.maybeTruncated && run.config.autoSplit && delivery === 'search' && trySplit(run, c, now)) return;
+  // Auto-split (Search only), or the API cut it off and a re-run can't duplicate events: run the halves.
+  if (c.maybeTruncated && ((run.config.autoSplit && delivery === 'search') || (bySource && retrySafe(run))) && trySplit(run, c, now, bySource ? 'source' : 'rows')) return;
 
   c.status = 'completed';
   if (c.droppedCount) {
     c.error = `${c.droppedCount.toLocaleString()} events were dropped by the ${delivery === 'export' ? 'export' : 'send'} operator.`;
     log(run, now, 'warn', c.error, c.id);
   }
-  if (c.maybeTruncated) {
+  if (c.sourceCapped) {
+    log(run, now, 'warn', `Returned ${(c.eventCount ?? c.sentCount)?.toLocaleString()} events, the data source's limit per request (${run.config.sourceLimit?.toLocaleString()}), so the API probably cut it off. ${retrySafe(run) ? 'It is already at the minimum chunk size.' : 'This delivery may already have sent those events, so it is not re-run on its own: re-run it with smaller chunks if events are missing.'}`, c.id);
+  } else if (c.maybeTruncated) {
     log(run, now, 'warn', `Returned ${c.eventCount?.toLocaleString()} events, at or above the row limit. Results may be truncated.`, c.id);
   }
   if (c.countIsMinimum) {
@@ -204,29 +209,21 @@ async function completeChunk(run: Run, c: Chunk, deps: EngineDeps): Promise<void
 }
 
 /** Replaces `c` with two halves. Returns false when the chunk is already at the minimum size. */
-export function trySplit(run: Run, c: Chunk, now: number): boolean {
+export function trySplit(run: Run, c: Chunk, now: number, why: 'rows' | 'source' = 'rows'): boolean {
   const halves = splitChunk(c, run.config.minChunkSeconds);
+  const what = why === 'source' ? "the data source's limit per request" : 'the row limit';
   if (!halves) {
-    log(run, now, 'warn', 'Hit the row limit but is already at the minimum chunk size, so it was not split.', c.id);
+    log(run, now, 'warn', `Hit ${what} but is already at the minimum chunk size, so it was not split.`, c.id);
     return false;
   }
   c.status = 'split';
   const idx = run.chunks.indexOf(c);
   run.chunks.splice(idx + 1, 0, ...halves);
-  log(run, now, 'info', `Hit the row limit (${c.eventCount?.toLocaleString()} events). Split into ${halves[0].id} and ${halves[1].id}.`, c.id);
+  log(run, now, 'info', `Hit ${what} (${(c.eventCount ?? c.sentCount)?.toLocaleString()} events). Split into ${halves[0].id} and ${halves[1].id}.`, c.id);
   return true;
 }
 
-/**
- * Whether a chunk whose last attempt may have written can be launched again without asking.
- * Search-only and Lake-cache runs: yes (Lake reads only the tag of the attempt that completes).
- * Tagged exports: yes, because every row carries its attempt's tag, so leftovers are counted and
- * can be filtered out. Direct to Stream and untagged exports: no, a retry could duplicate events.
- */
-export function retrySafe(run: Run): boolean {
-  if (!writesAsItRuns(run.config.delivery)) return true;
-  return run.config.delivery === 'export' && !!run.config.export?.tag;
-}
+export { retrySafe };
 
 /** Cribl canceled the job because its search queue was full ("Search queue limit reached"). */
 export function isQueueFull(reason: string): boolean {

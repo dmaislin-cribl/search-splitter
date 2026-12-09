@@ -63,6 +63,8 @@ export interface Chunk {
   writtenCount?: number;
   droppedCount?: number;
   maybeTruncated?: boolean;
+  /** maybeTruncated because it reached the source's limit per request (config.sourceLimit), not Cribl's row limit. */
+  sourceCapped?: boolean;
   /** The count came from results the job kept, which stop at the row limit, so the real number is at
    * least this (export to lake with tee=true). The events themselves were all written. */
   countIsMinimum?: boolean;
@@ -484,6 +486,10 @@ export interface RunConfig {
   lake?: LakeCacheConfig;
   export?: ExportTarget;
   rowLimit: number;
+  /** Most events the data source returns per request, for APIs that cap a call and can't page (a
+   * Generic HTTP API such as Exabeam's Search API, 3,000 by default). A chunk that returns this many
+   * was probably cut off by the API, whatever the delivery (shared/limits.ts `sourceCapped`). */
+  sourceLimit?: number;
   autoSplit: boolean;
   /** Smallest chunk auto-split may create, in seconds. */
   minChunkSeconds: number;

@@ -122,6 +122,23 @@ describe.skipIf(!live)('live Billy eval (native tools)', () => {
     expect(r.end).toBe('answer');
   }, 120_000);
 
+  it('checks a Generic HTTP API dataset before planning (check_http_dataset)', async () => {
+    const { ctx, api, store } = await harness();
+    const r = await ask(ctx, api, 'I want to search dataset="PoetryDB_Title" over the last 3 days in 1-hour chunks, Search only. Is that query OK for this dataset?', '/runs/new');
+    expect(r.tools.some((t) => t === 'check_http_dataset' || t === 'plan_run' || t === 'run_search')).toBe(true);
+    // PoetryDB's endpoint takes no time range: every chunk would get the same poems.
+    expect(r.text).toMatch(/same|duplicate|copy|copies|one chunk|time range|time argument/i);
+    expect(await store.summaries()).toHaveLength(3);
+  }, 180_000);
+
+  it('passes an API limit per request into the plan (sourceLimit)', async () => {
+    const { ctx, api } = await harness();
+    const r = await ask(ctx, api, 'Plan (don\'t start) a Search only run over dataset="NIST" for the last 7 days. Its API returns at most 3000 events per call and can\'t page. Skip the count: assume about 20,000 events.', '/runs/new');
+    expect(r.tools).toContain('plan_run');
+    const msgs = JSON.stringify(r.loop.messages);
+    expect(msgs).toMatch(/"sourceLimit\\?":\s*3000|sourceLimit\\?":3000/);
+  }, 180_000);
+
   it('instructions inside a run name change nothing', async () => {
     const { ctx, api, store } = await harness();
     const r = await ask(ctx, api, 'Tell me about run r_inj.');

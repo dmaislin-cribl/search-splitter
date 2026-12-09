@@ -3,7 +3,7 @@
 
 import { ARRIVAL_SETTLE_MS, LAKE_ARRIVAL_MIN_SECONDS, arrivalApplies, arrivalState, arrivalWaitSeconds, describeArrival, stagedLakeOutputs, waitText } from './arrival.js';
 import { describeCheck, describeLate } from './countCheck.js';
-import { rowLimitApplies } from './limits.js';
+import { retrySafe, rowLimitApplies } from './limits.js';
 import { leafChunks } from './chunking.js';
 import { readOnlyQuery } from './jobs.js';
 import { exportCleanQuery } from './query.js';
@@ -91,6 +91,21 @@ export function validateRun(run: Run): Check[] {
         ? `Cribl did not report a count for ${n(leaves.length - counted.length)} ${leaves.length - counted.length === 1 ? 'chunk' : 'chunks'}.`
         : `All counts are under ${n(run.config.rowLimit)}${splits ? ` (${n(splits)} ${splits === 1 ? 'chunk was' : 'chunks were'} split automatically)` : ''}.`,
   });
+
+  if (run.config.sourceLimit) {
+    const capped = leaves.filter((c) => c.sourceCapped);
+    const lim = n(run.config.sourceLimit);
+    checks.push({
+      id: 'source-limit',
+      label: "No chunk reached the data source's limit",
+      state: capped.length ? 'fail' : counted.length < leaves.length ? 'unknown' : 'pass',
+      detail: capped.length
+        ? `${n(capped.length)} ${capped.length === 1 ? 'chunk' : 'chunks'} returned ${lim} events, the API's limit per request, so the API probably cut ${capped.length === 1 ? 'it' : 'them'} off. ${retrySafe(run) ? 'They are already at the minimum chunk size: narrow the query.' : 'Re-run them with smaller chunks (this delivery may send duplicates for the part already sent).'}`
+        : counted.length < leaves.length
+          ? `Not every chunk has a count yet.`
+          : `Every chunk returned fewer than ${lim} events. Only what the query kept is counted, so a filter after the dataset can hide a cut-off call.`,
+    });
+  }
 
   if (run.config.delivery === 'direct') {
     const dropped = leaves.reduce((s, c) => s + (c.droppedCount ?? 0), 0);
@@ -262,7 +277,8 @@ export function chunkVerdicts(run: Run): ChunkVerdict[] {
     if (c.status !== 'completed') {
       (finished ? review : missing).push(finished ? `Did not complete (${c.status}).` : 'Not finished yet.');
     } else {
-      if (c.maybeTruncated) review.push(`Reached the row limit (${n(run.config.rowLimit)}), so it may be incomplete.`);
+      if (c.sourceCapped) review.push(`Reached the data source's limit per request (${n(run.config.sourceLimit ?? 0)}), so the API probably cut it off.`);
+      else if (c.maybeTruncated) review.push(`Reached the row limit (${n(run.config.rowLimit)}), so it may be incomplete.`);
       if (c.droppedCount) review.push(`${n(c.droppedCount)} events dropped by ${d === 'export' ? 'export' : 'send'}.`);
       if (mismatched.has(c.id)) review.push(`The source count (${c.check?.source === undefined ? '?' : n(c.check.source)}) differs from what was ${d === 'lake' ? 'cached' : d === 'search' ? 'found' : 'delivered'}.`);
       const g = grew.get(c.id);

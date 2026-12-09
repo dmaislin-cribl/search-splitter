@@ -86,6 +86,17 @@ describe('tool catalog', () => {
 });
 
 describe('plan_run and start_run', () => {
+  it('adds a Generic HTTP provider\'s missing time arguments to the query by itself', async () => {
+    const { ctx, api } = setup();
+    vi.spyOn(api, 'searchDatasets').mockResolvedValue([{ id: 'exa', type: 'api_http', provider: 'exabeam' } as never]);
+    vi.spyOn(api, 'httpProvider').mockResolvedValue({ id: 'exabeam', endpoints: [{ name: 'events', url: 'https://x.example/search/v2/events', body: '{"filter":"${exaFilter}","startTime":"${startTime}","endTime":"${endTime}"}' }] });
+    const out: any = await callTool(ctx, 'plan_run', { spec: { query: 'dataset="exa" exaFilter=\'a\'', earliest: '-1d', chunk: '1h' }, events: 1000 });
+    expect(out.status).toBe('ok');
+    const q = out.result.startRunArgs.spec.query;
+    expect(q).toBe(`dataset="exa" startTime='{{earliest}}' endTime='{{latest}}' exaFilter='a'`);
+    expect(out.result.warnings.join(' ')).toMatch(/Added the API's time arguments/);
+    expect(out.result.warnings.join(' ')).not.toMatch(/ask the user first/);
+  });
   it('plans without changing anything, using a given event count', async () => {
     const { ctx, store, cribl } = setup();
     const out = await callTool(ctx, 'plan_run', { spec: SPEC, events: 7_200_000 });

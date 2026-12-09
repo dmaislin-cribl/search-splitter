@@ -1,7 +1,7 @@
 // Export to Lake / Lakehouse: create the destination dataset and verify the export.
 import { leafChunks } from '../chunking.js';
 import { lakeNameConflict } from '../datasets.js';
-import { rowLimitApplies } from '../limits.js';
+import { rowLimitApplies, sourceCapped } from '../limits.js';
 import { exportCountQuery } from '../query.js';
 import type { Run } from '../types.js';
 import { finalize } from './cache.js';
@@ -94,7 +94,9 @@ export async function verifyExport(run: Run, deps: EngineDeps): Promise<void> {
     c.eventCount = counts.byTag.get(c.cacheTag) ?? 0;
     c.sentCount = c.eventCount; // the exact count replaces what the job reported (capped with tee=true)
     // Exact count from the dataset. Only a Lakehouse export with tee=true can have been capped.
-    c.maybeTruncated = limit > 0 && c.eventCount >= limit && rowLimitApplies(run.config);
+    c.sourceCapped = sourceCapped(run.config, c.eventCount) || undefined;
+    if (!c.sourceCapped) delete c.sourceCapped;
+    c.maybeTruncated = (limit > 0 && c.eventCount >= limit && rowLimitApplies(run.config)) || !!c.sourceCapped;
     delete c.countIsMinimum;
     kept += c.eventCount;
   }
