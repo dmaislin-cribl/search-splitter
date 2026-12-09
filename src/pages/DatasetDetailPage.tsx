@@ -152,7 +152,7 @@ export default function DatasetDetailPage() {
       />
       {del.modal}
       <div className="content">
-        <div className="span-3"><Metric help="Where the dataset lives: Lakehouse, Cribl Lake, S3 or another provider." label="Kind" value={ds ? kindOf(ds) : '—'} hint={ds?.type} /></div>
+        <div className="span-3"><Metric help="Where the dataset lives or what it calls: Lakehouse, Cribl Lake, Amazon S3, a Generic HTTP API, Snowflake and so on. Generic HTTP API datasets also name the provider they call." label="Kind" value={ds ? kindOf(ds) : '—'} hint={ds ? [ds.type, ds.type === 'api_http' && ds.provider ? `provider ${ds.provider}` : ''].filter(Boolean).join(' · ') : undefined} /></div>
         <div className="span-3"><Metric help="Fields seen in the sampled events. Change the sample window or size below." label="Fields found" value={sample ? fmtNum(sample.fields.length) : '—'} hint={sample ? `In ${fmtNum(sample.events)} sampled events` : undefined} /></div>
         <div className="span-3"><Metric help="A reference file Cribl AI writes so Search investigations can pick datasets and write queries." label="Dataset Intelligence" value={ds?.intelligenceEnabled === undefined ? 'Unknown' : ds.intelligenceEnabled ? 'On' : 'Off'} /></div>
         <div className="span-3"><Metric label="Description" value={ds?.description || '—'} /></div>

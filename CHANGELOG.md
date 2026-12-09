@@ -3,6 +3,19 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.29
+
+- **Dataset kinds by name.** The Datasets page and New run's Datasets picker name every kind instead of folding most into
+  "Federated": Amazon S3, Amazon Security Lake, Azure Blob Storage, Google Cloud Storage, Generic HTTP API, Snowflake,
+  ClickHouse, Cribl Edge, Cribl Leader, Okta API, Microsoft Graph API and so on. Types the app doesn't know yet get a
+  readable name from the type. The Datasets page filters by each kind you have.
+- **Generic HTTP API datasets show their provider**, in the picker (`Generic HTTP API · provider NIST`), on the Datasets
+  page and on the dataset's own page.
+- **The KQL way to pass the time range also works.** `let startISO = strftime(earliestTime(), '%Y-%m-%dT%H:%M:%SZ');`
+  before the dataset, then `| where startTime == startISO and endTime == endISO`. `earliestTime()` and `latestTime()`
+  follow each chunk's window (checked live), and the query works in Cribl Search too. New run recognizes it for Generic
+  HTTP API datasets, and Help, the README and Billy describe it next to the `{{earliest}}` and `{{latest}}` tokens.
+
 ## 1.3.28
 
 - **Time tokens for Generic HTTP API datasets.** Cribl doesn't pass the time range on to a Generic HTTP API

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CriblApi } from '../shared/api';
-import { checkQuery, fillTimeTokens, hasTimeTokens, searchTimeSeconds, withTimeTokens, httpTimeAdvice } from '../shared/query';
+import { config } from './helpers';
+import { checkQuery, fillTimeTokens, hasTimeTokens, searchTimeSeconds, withTimeTokens, httpTimeAdvice, chunkQuery, withDatasets } from '../shared/query';
 
 // The Generic HTTP API case: the dataset takes the range as query arguments (SEARCH-15283).
 const HTTP = `dataset="exabeam_newscale_events_us_east" startTime='{{earliest}}' endTime='{{latest}}' exaFilter='m_collector_type=="Webhook"' | limit 10`;
@@ -82,5 +83,33 @@ describe('withTimeTokens', () => {
   });
   it('fills the date format', () => {
     expect(fillTimeTokens('d={{earliest:date}}', E, L)).toBe('d=2026-11-09');
+  });
+});
+
+// The pure-KQL way (a user's working query): earliestTime()/latestTime() follow each search's window
+// (checked live: let + strftime(earliestTime()) returned the job's window, with Test query's stages too).
+const KQL = `let startISO = strftime(earliestTime(), '%Y-%m-%dT%H:%M:%SZ');
+let endISO = strftime(latestTime(), '%Y-%m-%dT%H:%M:%SZ');
+
+dataset="exabeam_newscale_events_us_east"
+exaFilter='m_collector_type=="Webhook" AND m_collector_name=="Cribl_code42_gen"'
+| where startTime == startISO and endTime == endISO
+| limit 100`;
+
+describe('earliestTime() and latestTime()', () => {
+  it('counts as handled for a Generic HTTP dataset', () => {
+    const a = httpTimeAdvice(KQL, [{ id: 'exabeam_newscale_events_us_east', type: 'api_http' }])!;
+    expect(a.level).toBe('info');
+    expect(a.message).toMatch(/earliestTime\(\) and latestTime\(\)/);
+    expect(a.fix).toBeUndefined();
+  });
+  it('is offered next to tokens', () => {
+    expect(httpTimeAdvice('dataset="x" | limit 1', [{ id: 'x', type: 'api_http' }])?.message).toMatch(/earliestTime\(\).*\{\{earliest\}\}/s);
+  });
+  it('survives the app\'s rewrites', () => {
+    expect(checkQuery(KQL, 'direct')).toEqual([]);
+    expect(withDatasets(KQL, ['a'])).toBe(KQL.replace('dataset="exabeam_newscale_events_us_east"', 'dataset="a"'));
+    expect(chunkQuery(config({ query: KQL, delivery: 'search', maxResults: 1000 }), 'r1')).toBe(`set max_results_per_search=1000; ${KQL}`);
+    expect(fillTimeTokens(KQL, E, L)).toBe(KQL);
   });
 });

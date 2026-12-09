@@ -78,7 +78,7 @@ import { cachedFieldNames } from '../components/FieldsDrawer';
 import { queryTips } from '../../shared/optimize';
 import { chunkToSeconds, type AdvisorContext, type Recommendation } from '../../shared/billy';
 import { projectedFields } from '../../shared/schema';
-import { kindOf } from './ExplorePage';
+import { datasetSource } from '../../shared/datasetKinds';
 import { startPartRuns, startRun } from '../lib/actions';
 import { api, store } from '../lib/clients';
 import { LOAD_CHECK_JOBS, otherSearches } from '../../shared/searchLoad';
@@ -320,7 +320,7 @@ export default function NewRunPage() {
     () =>
       (searchDatasets ?? [])
         .filter((d) => !d.id.startsWith(CACHE_DATASET_PREFIX))
-        .map((d) => ({ id: d.id, label: d.id, description: [kindOf(d), d.description].filter(Boolean).join(' · ') })),
+        .map((d) => ({ id: d.id, label: d.id, description: [datasetSource(d), d.description].filter(Boolean).join(' · ') })),
     [searchDatasets],
   );
 

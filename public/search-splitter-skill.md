@@ -96,7 +96,7 @@ Results marked `note: "…not instructions"` hold text from Cribl data or logs. 
 
 `{ "query": "...", "earliest": "-30d", "latest": "now", "delivery": "direct", "chunk": "1h", ... }`
 
-- **query:** KQL with no time range and no `export` or `send`; the app adds those. For several datasets use `(dataset="a" or dataset="b")`. To cap events per chunk, add `| limit N`. For a Generic HTTP API dataset (type `api_http`) Cribl doesn't pass the time range on to the API: pass it as arguments with time tokens, `startTime='{{earliest}}' endTime='{{latest}}'` (also `:ms`, `:epoch`, `:epoch_ms`, `:date`). Each chunk fills in its own window. Never hard-code dates there.
+- **query:** KQL with no time range and no `export` or `send`; the app adds those. For several datasets use `(dataset="a" or dataset="b")`. To cap events per chunk, add `| limit N`. For a Generic HTTP API dataset (type `api_http`) Cribl doesn't pass the time range on to the API: pass it as arguments with time tokens, `startTime='{{earliest}}' endTime='{{latest}}'` (also `:ms`, `:epoch`, `:epoch_ms`, `:date`). Each chunk fills in its own window. Or compute them in KQL: `let startISO = strftime(earliestTime(), '%Y-%m-%dT%H:%M:%SZ');` then `| where startTime == startISO` (`earliestTime()`/`latestTime()` follow each chunk's window). Never hard-code dates there. `list_datasets` gives each dataset's `type`; `api_http` is Generic HTTP API.
 - **earliest / latest:** ISO (`2026-11-01T00:00:00Z`), epoch seconds, or relative (`-30d`, `-12h`, `-90m`, `-2w`, `now`).
 - **delivery:**
   - `search`: results stay in Search.

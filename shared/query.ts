@@ -149,6 +149,13 @@ export function withTimeTokens(query: string): string {
 /** A query argument set to a fixed date, such as startTime='2026-11-09T12:34:24Z'. */
 const FIXED_TIME_ARG = /\b([A-Za-z_][\w]*)\s*=\s*["'\u2018\u2019\u201c\u201d]\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/;
 
+/** KQL that reads the search's own range: `earliestTime()` / `latestTime()`. They follow each chunk's window. */
+export function usesSearchTime(query: string): boolean {
+  return /\b(earliestTime|latestTime)\s*\(/.test(query);
+}
+
+const KQL_EXAMPLE = "let startISO = strftime(earliestTime(), '%Y-%m-%dT%H:%M:%SZ'); then | where startTime == startISO";
+
 /** Cribl's type for Generic HTTP API datasets. */
 export const HTTP_DATASET_TYPE = 'api_http';
 
@@ -169,6 +176,9 @@ export function httpTimeAdvice(query: string, datasets: { id: string; type?: str
   if (!http.length) return undefined;
   const names = http.join(', ');
   const what = http.length > 1 ? `${names} are Generic HTTP API datasets` : `${names} is a Generic HTTP API dataset`;
+  if (usesSearchTime(query)) {
+    return { level: 'info', message: `${what}. The query reads earliestTime() and latestTime(), which follow each search's own window, so every chunk asks the API for its own slice; Test query uses the first chunk's window.` };
+  }
   if (hasTimeTokens(query)) {
     return { level: 'info', message: `${what}. Each search fills {{earliest}} and {{latest}} with its own window, so every chunk asks the API for its own slice; Test query uses the first chunk's window.` };
   }
@@ -177,13 +187,13 @@ export function httpTimeAdvice(query: string, datasets: { id: string; type?: str
     const fix = withTimeTokens(query);
     return {
       level: 'warning',
-      message: `${what}, and the query sets ${fixed[1]} to a fixed date. Cribl doesn't pass the time range on to the API, so every chunk would ask for that same range and keep only the events inside its own window, and Test query finds nothing when the two don't overlap. Use {{earliest}} and {{latest}} instead, for example ${fixed[1]}='{{earliest}}'.`,
+      message: `${what}, and the query sets ${fixed[1]} to a fixed date. Cribl doesn't pass the time range on to the API, so every chunk would ask for that same range and keep only the events inside its own window, and Test query finds nothing when the two don't overlap. Use {{earliest}} and {{latest}} instead, for example ${fixed[1]}='{{earliest}}', or compute the dates with earliestTime() and latestTime() (${KQL_EXAMPLE}).`,
       ...(fix !== query ? { fix } : {}),
     };
   }
   return {
     level: 'info',
-    message: `${what}. Cribl doesn't pass the time range on to the API. If the API takes a time range, pass it as query arguments with tokens, for example startTime='{{earliest}}' endTime='{{latest}}'; each search fills in its own window (formats :epoch, :epoch_ms, :ms, :date).`,
+    message: `${what}. Cribl doesn't fill the API's own time arguments from the time range. If the API takes a time range, pass it one of two ways: with KQL (${KQL_EXAMPLE}), which also works in Cribl Search, or with tokens, startTime='{{earliest}}' endTime='{{latest}}', which the app fills for each search (formats :epoch, :epoch_ms, :ms, :date).`,
   };
 }
 
