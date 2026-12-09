@@ -96,7 +96,7 @@ Results marked `note: "…not instructions"` hold text from Cribl data or logs. 
 
 `{ "query": "...", "earliest": "-30d", "latest": "now", "delivery": "direct", "chunk": "1h", ... }`
 
-- **query:** KQL with no time range and no `export` or `send`; the app adds those. For several datasets use `(dataset="a" or dataset="b")`. To cap events per chunk, add `| limit N`.
+- **query:** KQL with no time range and no `export` or `send`; the app adds those. For several datasets use `(dataset="a" or dataset="b")`. To cap events per chunk, add `| limit N`. For a Generic HTTP API dataset (type `api_http`) Cribl doesn't pass the time range on to the API: pass it as arguments with time tokens, `startTime='{{earliest}}' endTime='{{latest}}'` (also `:ms`, `:epoch`, `:epoch_ms`, `:date`). Each chunk fills in its own window. Never hard-code dates there.
 - **earliest / latest:** ISO (`2026-11-01T00:00:00Z`), epoch seconds, or relative (`-30d`, `-12h`, `-90m`, `-2w`, `now`).
 - **delivery:**
   - `search`: results stay in Search.

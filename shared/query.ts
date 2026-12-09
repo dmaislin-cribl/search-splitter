@@ -74,6 +74,119 @@ export function endsWithSend(query: string): boolean {
   return /\|\s*send\b[^|]*$/i.test(query);
 }
 
+/**
+ * Time tokens: `{{earliest}}` and `{{latest}}` in a query become the search's own time range when it
+ * is created (every chunk, Test query, counts). For datasets that take the range as query arguments,
+ * such as Generic HTTP API datasets, where Cribl doesn't pass the time picker on (SEARCH-15283):
+ * `startTime='{{earliest}}' endTime='{{latest}}'`. Formats: `{{earliest}}` ISO 8601 in UTC to the
+ * second (2026-11-09T12:34:24Z), `{{earliest:ms}}` ISO with milliseconds, `{{earliest:epoch}}` Unix
+ * seconds, `{{earliest:epoch_ms}}` Unix milliseconds, `{{earliest:date}}` the UTC day (2026-11-09).
+ */
+const TIME_TOKEN = /\{\{\s*(earliest|latest)\s*(?::\s*(iso|ms|epoch|epoch_ms|date)\s*)?\}\}/gi;
+const ANY_TOKEN = /\{\{\s*(earliest|latest)\b[^}]*\}\}/i;
+
+export function hasTimeTokens(query: string): boolean {
+  return ANY_TOKEN.test(query);
+}
+
+/** A search time (Unix seconds, ISO, `now`, or relative like -24h or -7d) as Unix seconds. */
+export function searchTimeSeconds(t: number | string, nowMs = Date.now()): number {
+  if (typeof t === 'number') return t;
+  const s = t.trim();
+  if (/^now$/i.test(s)) return Math.floor(nowMs / 1000);
+  if (/^-?\d+(\.\d+)?$/.test(s)) return Number(s);
+  const rel = s.match(/^-(\d+)\s*(s|m|h|d|w)$/i);
+  if (rel) return Math.floor(nowMs / 1000) - Number(rel[1]) * { s: 1, m: 60, h: 3600, d: 86_400, w: 604_800 }[rel[2].toLowerCase() as 's']!;
+  const ms = Date.parse(s);
+  if (Number.isFinite(ms)) return Math.floor(ms / 1000);
+  throw new Error(`Can't fill {{earliest}} or {{latest}}: the time "${s}" isn't one the app reads. Use Unix seconds, ISO, now, or -24h.`);
+}
+
+function formatTime(sec: number, fmt: string | undefined): string {
+  switch ((fmt ?? 'iso').toLowerCase()) {
+    case 'epoch':
+      return String(Math.floor(sec));
+    case 'epoch_ms':
+      return String(Math.round(sec * 1000));
+    case 'ms':
+      return new Date(sec * 1000).toISOString();
+    case 'date':
+      return new Date(sec * 1000).toISOString().slice(0, 10);
+    default:
+      return new Date(Math.floor(sec) * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  }
+}
+
+/** Fills `{{earliest}}` and `{{latest}}` with the search's time range. A query without tokens is returned unchanged. */
+export function fillTimeTokens(query: string, earliest: number | string, latest: number | string, nowMs = Date.now()): string {
+  if (!hasTimeTokens(query)) return query;
+  const e = searchTimeSeconds(earliest, nowMs);
+  const l = searchTimeSeconds(latest, nowMs);
+  const out = query.replace(TIME_TOKEN, (_m, which: string, fmt?: string) => formatTime(which.toLowerCase() === 'earliest' ? e : l, fmt));
+  const left = out.match(ANY_TOKEN);
+  if (left) throw new Error(`Unknown time token ${left[0]}. Use {{earliest}}, {{latest}}, or add :ms, :epoch, :epoch_ms or :date.`);
+  return out;
+}
+
+const FIXED_TIME_ARG_ALL = /\b([A-Za-z_][\w]*)(\s*=\s*)(["'\u2018\u2019\u201c\u201d])\d{4}-\d{2}-\d{2}[T ][\d:.]+(?:Z|[+-]\d{2}:?\d{2})?(["'\u2018\u2019\u201c\u201d])/g;
+const START_NAME = /start|from|begin|since|after|earliest|min/i;
+const END_NAME = /end|to$|until|before|latest|max|stop/i;
+
+/**
+ * Replaces fixed date arguments with time tokens: startTime='2026-11-09T12:34:24Z' becomes
+ * startTime='{{earliest}}'. The name decides which end (start, from, since… or end, to, until…);
+ * otherwise the first date is the start and the next the end. Curly quotes become straight ones.
+ */
+export function withTimeTokens(query: string): string {
+  let n = 0;
+  return query.replace(FIXED_TIME_ARG_ALL, (_m, name: string, eq: string) => {
+    const which = END_NAME.test(name) && !START_NAME.test(name) ? 'latest' : START_NAME.test(name) ? 'earliest' : n === 0 ? 'earliest' : 'latest';
+    n++;
+    return `${name}${eq}'{{${which}}}'`;
+  });
+}
+
+/** A query argument set to a fixed date, such as startTime='2026-11-09T12:34:24Z'. */
+const FIXED_TIME_ARG = /\b([A-Za-z_][\w]*)\s*=\s*["'\u2018\u2019\u201c\u201d]\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/;
+
+/** Cribl's type for Generic HTTP API datasets. */
+export const HTTP_DATASET_TYPE = 'api_http';
+
+export interface TimeArgAdvice {
+  level: 'info' | 'warning';
+  message: string;
+  /** The query with fixed dates turned into tokens, when that rewrite applies. */
+  fix?: string;
+}
+
+/**
+ * Advice for Generic HTTP API datasets, the one case where the time range doesn't reach the data
+ * source (Cribl keeps earliest/latest for the time picker and doesn't substitute them into the
+ * request, SEARCH-15283). Other datasets (S3, Lake, Lakehouse…) get nothing: the job's range is enough.
+ */
+export function httpTimeAdvice(query: string, datasets: { id: string; type?: string }[]): TimeArgAdvice | undefined {
+  const http = datasets.filter((d) => d.type === HTTP_DATASET_TYPE).map((d) => d.id);
+  if (!http.length) return undefined;
+  const names = http.join(', ');
+  const what = http.length > 1 ? `${names} are Generic HTTP API datasets` : `${names} is a Generic HTTP API dataset`;
+  if (hasTimeTokens(query)) {
+    return { level: 'info', message: `${what}. Each search fills {{earliest}} and {{latest}} with its own window, so every chunk asks the API for its own slice; Test query uses the first chunk's window.` };
+  }
+  const fixed = query.match(FIXED_TIME_ARG);
+  if (fixed) {
+    const fix = withTimeTokens(query);
+    return {
+      level: 'warning',
+      message: `${what}, and the query sets ${fixed[1]} to a fixed date. Cribl doesn't pass the time range on to the API, so every chunk would ask for that same range and keep only the events inside its own window, and Test query finds nothing when the two don't overlap. Use {{earliest}} and {{latest}} instead, for example ${fixed[1]}='{{earliest}}'.`,
+      ...(fix !== query ? { fix } : {}),
+    };
+  }
+  return {
+    level: 'info',
+    message: `${what}. Cribl doesn't pass the time range on to the API. If the API takes a time range, pass it as query arguments with tokens, for example startTime='{{earliest}}' endTime='{{latest}}'; each search fills in its own window (formats :epoch, :epoch_ms, :ms, :date).`,
+  };
+}
+
 export interface QueryIssue {
   level: 'error' | 'warning';
   message: string;
@@ -92,6 +205,11 @@ export function checkQuery(query: string, delivery: RunConfig['delivery']): Quer
       level: 'warning',
       message: 'The query sets earliest or latest. Each chunk supplies its own time range, so remove these.',
     });
+  }
+  try {
+    fillTimeTokens(q, 0, 1);
+  } catch (e) {
+    issues.push({ level: 'error', message: (e as Error).message });
   }
   if (endsWithSend(q) && delivery !== 'search') {
     issues.push({

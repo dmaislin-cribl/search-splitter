@@ -31,7 +31,7 @@ export const TOUR_STEPS: TourStep[] = [
     body: [
       'New run walks through five steps: Data, Time and chunks, How it runs, Delivery and checks, and Notify and review. A preview above the steps draws your run with your dates and destinations and plays it as an animation; click any box to jump to its step. All on one page, at the top right, shows every setting at once.',
       'In the Data step, write the KQL query, or pick one or more datasets and the app sets dataset="…" for you. Pick several to send all their events to the same destination in one run. Open Fields to choose which fields to keep with | project.',
-      'Query tips suggest faster syntax with one-click fixes, Ask Billy writes a query from plain English, and Test query checks the results over a short window at the start of the range.',
+      'Query tips suggest faster syntax with one-click fixes, Ask Billy writes a query from plain English, and Test query checks the results over a short window at the start of the range. For a Generic HTTP API dataset, pass the range as arguments with {{earliest}} and {{latest}}: every search fills in its own window.',
     ],
   },
   {

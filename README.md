@@ -19,10 +19,10 @@ There are three ways to install. All three give you the same app, and upgrading 
 Choose **Import from URL** and paste:
 
 ```
-https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.27/search-splitter-1.3.27.tgz
+https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.28/search-splitter-1.3.28.tgz
 ```
 
-That link installs version 1.3.27. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
+That link installs version 1.3.28. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
 
 ### Option 2: Import from Git
 
@@ -37,10 +37,10 @@ Leave the branch or tag empty. [search-splitter-app](https://github.com/dmaislin
 ### Option 3: Download the release and import from file
 
 1. Open the [latest release](https://github.com/dmaislin-cribl/search-splitter/releases/latest).
-2. Under **Assets**, download `search-splitter-1.3.27.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
+2. Under **Assets**, download `search-splitter-1.3.28.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
 3. In Cribl, choose **Import from file** and select the downloaded `.tgz`.
 
-To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.27.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
+To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.28.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
 
 ### After installing
 
@@ -190,7 +190,7 @@ Open **Settings** in the app. Every setting is optional and has a safe default.
 ## How To Use
 
 1. Choose **New run**, or a goal under **Start** on the Runs page. New run opens step by step; the preview at the top updates as you go, and you can click any box in it to jump to that step.
-2. **Data.** Pick one or more **Datasets** from the list (it sets `dataset="…"` in the query), then finish the KQL query. Don't add a time range, because each chunk supplies its own, and don't add a `send` operator. Choose **Fields** to see what the dataset contains, and **Test query** to check the query returns what you expect (it runs over the first chunk's window with `| limit 20`, nothing sent).
+2. **Data.** Pick one or more **Datasets** from the list (it sets `dataset="…"` in the query), then finish the KQL query. Don't add a time range, because each chunk supplies its own, and don't add a `send` operator. Choose **Fields** to see what the dataset contains, and **Test query** to check the query returns what you expect (it runs over the first chunk's window with `| limit 20`, nothing sent, and shows the window and the query as it ran). For a **Generic HTTP API** dataset, Cribl doesn't pass the time range on to the API (`earliest` and `latest` are kept for the time picker), so pass it as query arguments with time tokens: `startTime='{{earliest}}' endTime='{{latest}}'`. Each search the app starts (every chunk, Test query, the estimate) fills in its own window: `{{earliest}}` is ISO 8601 in UTC (`2026-11-09T12:34:24Z`), and `:ms`, `:epoch`, `:epoch_ms` and `:date` give other formats (`{{latest:epoch}}`). New run spots a Generic HTTP dataset with fixed dates and offers **Use time tokens**. Other datasets (S3, Lake, Lakehouse) need nothing: the chunk's range already applies.
 3. **Time and chunks.** Set the start and end. **Recommended chunks** sizes the chunks for you; compare the other sizes in the options table and choose **Use** on one, or set the size yourself. The estimate box always describes the selected size, and the Chunk plan card shows every window.
 4. **How it runs.** Parallel searches at a time, how the run (or its parts) starts, and under **Limits, retries and extra fields** the retries, timeout, throughput tuning and stall restart.
 5. **Delivery and checks.** Choose **Direct to Stream**, **Cribl Lake cache**, an export, or **Search only**, and whether to verify counts against the source (a note says the check adds a count per chunk after the run, so the run takes longer). For Stream, check the Cribl HTTP Source status and choose **Route to Destinations** (pick them, and what happens to the Route afterwards) or **I'll set up Stream myself**. The Summary panel beside the steps shows the searches, destination and an estimate, plus anything still to fix.
@@ -495,6 +495,10 @@ None. The app makes no calls outside Cribl.
 
 ## Troubleshooting
 
+### Test query finds nothing on a Generic HTTP API dataset
+
+The query probably sets the API's time arguments to fixed dates (`startTime='2026-11-09T12:34:24Z'`). Search keeps only events inside the chunk's own window, so when those dates don't overlap the first chunk, Test query finds nothing, and every chunk of a run asks the API for the same range. Replace the dates with `{{earliest}}` and `{{latest}}` (New run's **Use time tokens** does it) so each search asks for its own window.
+
 ### Events routed to a Lake Destination aren't in the dataset yet
 Stream stages them for up to 300 seconds (the Destination's **Max file open time**) before writing to Lake. Search the dataset about 5 minutes after the chunk sent them, or wait for the run's **Events arrived in Lake** check, which counts them after at least 300 seconds. Lower **Max file open time** on the Destination if you need them sooner, at the cost of more, smaller files; the app's check still waits 300 seconds, because Stream's default is what most Destinations use. If the check says events are still missing after its 10 minutes, search the dataset again later, and check the Destination's Status in Stream and any Pipeline on the Route (dropping events, or removing `sc_route`).
 
@@ -672,7 +676,7 @@ npm run package    # build and pack build/search-splitter-<version>.tgz (bumps t
 |---|---|
 | App Name | Search Splitter |
 | App ID | search-splitter |
-| Version | 1.3.27 |
+| Version | 1.3.28 |
 | Author | David Maislin & Kevin Morris |
 | Support Model | community-built |
 | Support Label | Community Built |

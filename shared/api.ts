@@ -8,6 +8,7 @@ import type { UsageGroup } from './usageGroups.js';
 import type { LakeLayout, LakeSearchVersion } from './types.js';
 import type { GitStatus, RoutesTable } from './streamRouting.js';
 import { ALERT_SEARCH_PREFIX, assertAppId, CRIBL_HTTP_ID } from './ids.js';
+import { fillTimeTokens } from './query.js';
 import type { StoredNotification, SystemMessage } from './notify.js';
 import { agentRequest, cleanKql, kqlRequest, replyText, xContext, type ChatMessage } from './billy.js';
 export type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
@@ -268,7 +269,8 @@ export class CriblApi {
     const res = await this.call(this.jobs(), {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ query, earliest, latest }),
+      // {{earliest}} and {{latest}} in the query become this search's own range (query.ts fillTimeTokens).
+      body: JSON.stringify({ query: fillTimeTokens(query, earliest, latest), earliest, latest }),
     });
     if (!res.ok) return toError(res);
     const id = (await res.json())?.items?.[0]?.id;

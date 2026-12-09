@@ -3,6 +3,21 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.28
+
+- **Time tokens for Generic HTTP API datasets.** Cribl doesn't pass the time range on to a Generic HTTP API
+  request (it keeps `earliest` and `latest` for the time picker), so the API's own time arguments had to be fixed
+  dates. Test query then found nothing whenever those dates didn't overlap the first chunk, and every chunk of a run
+  asked the API for the same range. Now write `startTime='{{earliest}}' endTime='{{latest}}'`: each search the app
+  starts (every chunk, Test query, the estimate, counts) fills in its own window. `{{earliest}}` is ISO 8601 in UTC;
+  `:ms`, `:epoch`, `:epoch_ms` and `:date` give other formats.
+- New run notices a Generic HTTP API dataset in the query and says how to pass the range. With fixed dates it warns
+  and offers **Use time tokens**, which swaps them for tokens. Other datasets (S3, Lake, Lakehouse) get no notice.
+- **Test query** shows the window it searched and, with tokens, the query exactly as it ran.
+- Ask Billy, the skill, Help, the README, the Tour and the New run wizard explain the tokens.
+- Tested live: the tokens reach Cribl as the job's window, and in Chrome a Generic HTTP dataset's Test query sent the
+  first chunk's window.
+
 ## 1.3.27
 
 - **Ask Billy covers runs, search jobs, logs and health.** New tools (phase 2 of the agentic plan):

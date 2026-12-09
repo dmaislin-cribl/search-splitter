@@ -108,3 +108,20 @@ describe.skipIf(!live)(`live Cribl.Cloud: ${DATASET}`, () => {
     }
   }, 600_000);
 });
+
+describe.skipIf(!live)('live Cribl.Cloud: time tokens', () => {
+  it('fills {{earliest}} and {{latest}} with the search window, as Test query and every chunk do', async () => {
+    const { api } = await connect();
+    const latest = Math.floor(Date.now() / 1000 / 3600) * 3600 - 3600;
+    const earliest = latest - 600;
+    const q = `print s='{{earliest}}', e='{{latest}}', es='{{earliest:epoch}}', d='{{latest:date}}'`;
+    const { rows } = await api.runAndWait(q, earliest, latest, 5, 120_000, 1500);
+    log('time tokens row', JSON.stringify(rows[0]));
+    expect(rows[0]).toMatchObject({
+      s: new Date(earliest * 1000).toISOString().replace('.000Z', 'Z'),
+      e: new Date(latest * 1000).toISOString().replace('.000Z', 'Z'),
+      es: String(earliest),
+      d: new Date(latest * 1000).toISOString().slice(0, 10),
+    });
+  }, 180_000);
+});

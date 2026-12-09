@@ -31,7 +31,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { HISTORY_LIMITS_TEXT, asHistoryRun, historyChunks, historySummary } from '../../shared/historySource';
 import type { LakeDataset, LakehouseEngine, SearchDataset, WorkerGroup } from '../../shared/api';
 import { chunkLabel, countChunks, planChunks, toSeconds, type ChunkUnit } from '../../shared/chunking';
-import { CUSTOM_URL_GROUP, checkQuery, previewQuery, trimTrailingPipe, validateExportTarget, validateSendTarget, withDatasets, datasetsInQuery } from '../../shared/query';
+import { CUSTOM_URL_GROUP, checkQuery, fillTimeTokens, hasTimeTokens, httpTimeAdvice, previewQuery, trimTrailingPipe, validateExportTarget, validateSendTarget, withDatasets, datasetsInQuery } from '../../shared/query';
 import { DEFAULT_WRITE_FACTOR, FULL_COUNT_MAX_SECONDS, chunkOptions, chunkPresets, estimateFromSamples, fmtBytes, sizeForEvents, fmtEstimate, sampleWindows, sizeAdjective, stepChunkSize, suggestChunking, type Estimate, type PresetId, type Sample, type SuggestInput } from '../../shared/suggest';
 import { measureWindow } from '../lib/measure';
 import StreamChangesList from '../components/newrun/StreamChangesList';
@@ -135,6 +135,9 @@ interface TestResult {
   rows?: Record<string, unknown>[];
   total?: number;
   ms?: number;
+  /** The window searched and, with {{earliest}}/{{latest}}, the query as it ran. */
+  window?: string;
+  filled?: string;
 }
 
 type HistoryRow = { id: string; chunk: string; window: string; from: string; remove?: () => void };
@@ -528,6 +531,8 @@ export default function NewRunPage() {
   // How the source is partitioned (shared/partitions.ts): a day-partitioned source is offered Event
   // time once, and chunks are aligned to whole days. New Lake datasets are Parquet by default.
   const srcDataset = searchDatasets?.find((d) => d.id === queryDataset);
+  // Generic HTTP API datasets don't get the time range (SEARCH-15283); others need no advice.
+  const timeAdvice = hist ? undefined : httpTimeAdvice(query, queryDatasets.map((id) => ({ id, type: searchDatasets?.find((d) => d.id === id)?.type })));
   const srcAdvice = useMemo(() => (srcDataset ? partitionAdvice(srcDataset) : undefined), [srcDataset]);
   const prefilledFor = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -585,13 +590,15 @@ export default function NewRunPage() {
     try {
       const q = previewQuery(query, 'first', 20);
       const id = await api.createJob(q, first.earliest, first.latest);
-      await store.trackJob({ id, query: q, source: 'New run · Test query', at: Date.now(), earliest: first.earliest, latest: first.latest }).catch(() => undefined);
+      const filled = hasTimeTokens(q) ? fillTimeTokens(q, first.earliest, first.latest) : undefined;
+      const window = `${fmtTime(first.earliest, tz)} to ${fmtTime(first.latest, tz)} (${tzLabel(tz)})`;
+      await store.trackJob({ id, query: filled ?? q, source: 'New run · Test query', at: Date.now(), earliest: first.earliest, latest: first.latest }).catch(() => undefined);
       await api.waitForJob(id, {
         timeoutMs: 120_000,
         timeoutMessage: `The test search is taking longer than 2 minutes. It keeps running in the background as job ${id}; open it from Search jobs.`,
       });
       const res = await api.results(id, 20);
-      setTest({ state: 'done', rows: res.rows, total: res.total, ms: Date.now() - t0 });
+      setTest({ state: 'done', rows: res.rows, total: res.total, ms: Date.now() - t0, window, ...(filled ? { filled } : {}) });
     } catch (e) {
       setTest({ state: 'error', message: e instanceof Error ? e.message : String(e) });
     }
@@ -983,11 +990,17 @@ export default function NewRunPage() {
               onChange={setQuery}
               placeholder={'dataset="my_dataset" | where status >= 500'}
               appearance={showErr(!query.trim()) ? 'danger' : 'default'}
-              helperText="Don't add a time range (each chunk supplies its own) or a send operator (Delivery adds it)."
+              helperText="Don't add a time range (each chunk supplies its own) or a send operator (Delivery adds it). For a Generic HTTP API dataset, pass the range as arguments with startTime='{{earliest}}' endTime='{{latest}}': each search fills in its own window."
             />
             {issues.map((i) => (
               <Alert key={i.message} layout="inline" appearance={i.level === 'error' ? 'danger' : 'warning'}>{i.message}</Alert>
             ))}
+            {timeAdvice && (
+              <Alert layout="inline" appearance={timeAdvice.level}
+                {...(timeAdvice.fix ? { action: { label: 'Use time tokens', onClick: () => { setQuery(timeAdvice.fix!); Toast.success('Replaced the fixed dates with {{earliest}} and {{latest}}. Check it with Test query.'); } } } : {})}>
+                {timeAdvice.message}
+              </Alert>
+            )}
             {tips.length > 0 && (
               <QueryTips tips={allTips ? tips : tips.slice(0, 3)} more={allTips ? 0 : Math.max(0, tips.length - 3)} onMore={() => setAllTips(true)} onFix={(q) => setQuery(q)} />
             )}
@@ -999,7 +1012,7 @@ export default function NewRunPage() {
               <Button variant="secondary" leadingIcon={TableIcon} onClick={() => setFieldsOpen(true)} disabled={!queryDataset}>
                 {queryDataset ? (projected ? `Fields: ${projected.length} kept` : queryDatasets.length > 1 ? `Fields in ${queryDatasets.length} datasets` : `Fields in ${queryDataset}`) : 'Fields'}
               </Button>
-              <Text variant="body-sm-normal" color="subtle">Test query runs it with | limit 20 over a short window at the start of the range (the first chunk's window). Nothing is sent.</Text>
+              <Text variant="body-sm-normal" color="subtle">Test query runs it with | limit 20 over a short window at the start of the range (the first chunk's window), with {'{{earliest}}'} and {'{{latest}}'} filled from that window. Nothing is sent.</Text>
             </div>
             <FieldsDrawer datasetIds={queryDatasets} query={query} isOpen={fieldsOpen} onClose={() => setFieldsOpen(false)} onCountBy={countBy}
               onProject={(q) => setQuery(q)} />
@@ -1017,6 +1030,8 @@ export default function NewRunPage() {
                 <Text variant="body-sm-semibold">
                   {test.rows?.length ? `${test.rows.length} sample events` : 'No events matched in the test window'} · {fmtDuration(test.ms)}
                 </Text>
+                {test.window && <Text variant="body-sm-normal" color="subtle">Window: {test.window}</Text>}
+                {test.filled && <div className="mono">{test.filled}</div>}
                 {!!test.rows?.length && <div className="mono">{test.rows.slice(0, 3).map((r) => JSON.stringify(r)).join('\n')}</div>}
               </div>
             )}
@@ -1562,7 +1577,7 @@ export default function NewRunPage() {
 
   // ---- Step-by-step wizard (Capra Setup template: Stepper, then one section per step).
   const WIZARD: Array<{ title: string; flow: FlowStepId; intro: string }> = [
-    { title: 'Data', flow: 'data', intro: 'Choose the datasets and write the query each chunk runs. Check it with Test query before going on.' },
+    { title: 'Data', flow: 'data', intro: 'Choose the datasets and write the query each chunk runs. For a Generic HTTP API dataset, pass the time range with {{earliest}} and {{latest}}. Check it with Test query before going on.' },
     { title: 'Time and chunks', flow: 'plan', intro: 'Set the range, then how to split it. Recommended chunks measures your data and picks a size for you.' },
     { title: 'How it runs', flow: 'run', intro: 'How many searches run in parallel, when the run starts, and how it recovers from failures and slow searches.' },
     { title: 'Delivery and checks', flow: 'deliver', intro: 'Where the events go, and how the app proves they all arrived.' },
