@@ -17,6 +17,8 @@ export interface JobPlan {
   progress?: 'moving' | 'stuck';
   /** Status polls that report 'queued' (waiting in the Cribl Search queue) before it runs. */
   queuedPolls?: number;
+  /** Rows the job's results return (for example a Splunk sid or job status from a Generic HTTP dataset). */
+  rows?: Record<string, unknown>[];
 }
 
 export interface FakeJob {
@@ -571,6 +573,7 @@ export class FakeCribl {
   }
 
   private results(job: FakeJob): string {
+    if (job.plan.rows) return [JSON.stringify({ isFinished: true, job: {}, totalEventCount: job.plan.rows.length }), ...job.plan.rows.map((r) => JSON.stringify(r))].join('\n');
     if (job.plan.delivery && /\| export to /.test(job.query)) {
       const n = job.status === 'completed' ? job.plan.count ?? 0 : job.plan.partial ?? 0;
       return [JSON.stringify({ isFinished: true, job: {}, totalEventCount: 1 }), JSON.stringify({ status: 'Exporting complete', eventsOut: n })].join('\n');

@@ -93,6 +93,8 @@ import { TEMPLATES, choiceFor, templateRunState, type NewRunState, type Template
 import DeliveryExplainer, { DELIVERY_ICON } from '../components/DeliveryExplainer';
 import { DELIVERY_GUIDE } from '../../shared/deliveryGuide';
 import HelpTip, { HelpHeading, WithHelp } from '../components/HelpTip';
+import SplunkPanel, { draftFromConfig, draftQuery, draftToConfig, type SplunkDraft } from '../components/SplunkPanel';
+import { SPLUNK_ONESHOT_LIMIT, splunkSizeQuery, testPaged } from '../../shared/splunk';
 import DraftPreview from '../components/flow/DraftPreview';
 import type { FlowStepId } from '../../shared/flowModel';
 import StartOptions, { DEFAULT_START, REFRESH_SECONDS, runStartOf, startLine, type StartChoice } from '../components/newrun/StartOptions';
@@ -407,6 +409,18 @@ export default function NewRunPage() {
   const chunkSeconds = toSeconds(chunkAmount || 0, unit);
   const runIdPreview = useMemo(() => newRunId(), []);
 
+  // Migrate from Splunk: the goal's panel builds the query and RunConfig.splunk (components/SplunkPanel).
+  const [splunkDraft, setSplunkDraft] = useState<SplunkDraft>(() => draftFromConfig(from?.splunk));
+  const splunkOn = !hist && (goalId === 'splunk' || (goalId === undefined && !!from?.splunk));
+  const splunkCfg = splunkOn ? draftToConfig(splunkDraft) : undefined;
+  const splunkPaged = splunkCfg?.mode === 'paged';
+  useEffect(() => {
+    if (!splunkOn) return;
+    const q = draftQuery(splunkDraft);
+    if (q !== undefined) setQuery((old) => (old === q ? old : q));
+    if (splunkDraft.source === 'oneshot') setSourceLimit((v) => v || SPLUNK_ONESHOT_LIMIT);
+  }, [splunkOn, splunkDraft]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // A Generic HTTP API dataset in the query: its time arguments and limit per call need care (SEARCH-15283).
   const httpSource = !hist && datasetsInQuery(query).some((id) => searchDatasets?.find((d) => d.id === id)?.type === HTTP_DATASET_TYPE);
   const baseConfig: RunConfig = {
@@ -458,7 +472,8 @@ export default function NewRunPage() {
           }
         : undefined,
     rowLimit,
-    sourceLimit: httpSource && sourceLimit > 0 ? sourceLimit : undefined,
+    sourceLimit: httpSource && !splunkPaged && sourceLimit > 0 ? sourceLimit : undefined,
+    ...(splunkCfg ? { splunk: splunkCfg } : {}),
     autoSplit: autoSplit && delivery === 'search',
     minChunkSeconds: 60,
     retries,
@@ -486,9 +501,49 @@ export default function NewRunPage() {
     else if (lakeWait !== LAKE_ARRIVAL_MIN_SECONDS) config.lakeArrivalWaitSeconds = lakeWait;
   }
 
-  const issues = hist ? [] : checkQuery(query, delivery);
+  const issues = hist || (splunkCfg && !query.trim()) ? [] : checkQuery(query, delivery);
   // Each problem with the step it is fixed on, so Still needed can say where (no step: not yours to fix).
+  const queryDatasets = useMemo(() => datasetsInQuery(query), [query]);
+  const queryDataset = queryDatasets[0];
+  // How the source is partitioned (shared/partitions.ts): a day-partitioned source is offered Event
+  // time once, and chunks are aligned to whole days. New Lake datasets are Parquet by default.
+  const srcDataset = searchDatasets?.find((d) => d.id === queryDataset);
+  // Generic HTTP API datasets don't get the time range (SEARCH-15283); others need no advice.
+  const queryHttp = useMemo(() => (hist ? [] : (searchDatasets ?? []).filter((d) => d.type === HTTP_DATASET_TYPE && queryDatasets.includes(d.id))), [hist, searchDatasets, queryDatasets]);
+  // Generic HTTP providers' endpoints, read once each, so the advice can name the API's own arguments.
+  const [providers, setProviders] = useState<Record<string, HttpProvider | null>>({});
+  useEffect(() => {
+    for (const d of queryHttp) {
+      if (!d.provider || d.provider in providers) continue;
+      const id = d.provider;
+      setProviders((p) => ({ ...p, [id]: null }));
+      api.httpProvider(id).then((pv) => pv && setProviders((p) => ({ ...p, [id]: pv })), () => undefined);
+    }
+  }, [queryHttp]); // eslint-disable-line react-hooks/exhaustive-deps
+  const provAdvice = useMemo(() => {
+    for (const d of queryHttp) {
+      const pv = d.provider ? providers[d.provider] : undefined;
+      if (pv) return { ...providerAdvice(query, d, pv), datasetId: d.id };
+    }
+    return undefined;
+  }, [queryHttp, providers, query]);
+  // The provider takes time arguments the query doesn't pass: add them as {{earliest}}/{{latest}} by
+  // itself, once per dataset (removing them again is the user's call), with Undo in the advice.
+  const autoTimeArgs = useRef(new Set<string>());
+  const [timeArgsUndo, setTimeArgsUndo] = useState<{ before: string; after: string }>();
+  useEffect(() => {
+    if (!provAdvice?.fix || autoTimeArgs.current.has(provAdvice.datasetId)) return;
+    autoTimeArgs.current.add(provAdvice.datasetId);
+    setTimeArgsUndo({ before: query, after: provAdvice.fix });
+    setQuery(provAdvice.fix);
+  }, [provAdvice]); // eslint-disable-line react-hooks/exhaustive-deps
+  const undoable = timeArgsUndo && timeArgsUndo.after === query ? timeArgsUndo : undefined;
   const setupIssues: Array<Omit<SetupIssue, 'step'> & { step?: SetupIssue['step'] }> = validateSetup(config, settings);
+  // Every other variable the provider uses must be set in the query: Cribl fails the search otherwise
+  // ("must be set to exact values by Provider", live 2026-12-09). Only the user knows the value.
+  // (A Splunk job + pages run fills sid, offset and count itself.)
+  const unsetProviderArgs = provAdvice && !splunkPaged ? provAdvice.missing.filter((m) => !provAdvice.params.some((x) => x.name === m && x.time)) : [];
+  if (unsetProviderArgs.length) setupIssues.push({ step: 0, message: `Set ${unsetProviderArgs.join(' and ')} in the query (for example ${unsetProviderArgs.map((n) => `${n}='…'`).join(' ')}): the ${provAdvice?.datasetId} provider uses ${unsetProviderArgs.length > 1 ? 'them' : 'it'}, and Cribl fails the search without ${unsetProviderArgs.length > 1 ? 'them' : 'it'}.` });
   if (eventTimeOn && !eventField.trim()) setupIssues.push({ step: 3, message: 'Partition time: choose the event\'s time field (Load an example event lists them), or use _time.' });
   if (earliest === undefined && !hist) setupIssues.unshift({ step: 1, message: 'Enter a valid start date and time.' });
   if (latest === undefined && !hist) setupIssues.unshift({ step: 1, message: 'Enter a valid end date and time.' });
@@ -534,42 +589,7 @@ export default function NewRunPage() {
         : delivery === 'lake'
           ? !validateDestinations(config.lake?.destinations ?? []).length
           : !!config.send && !validateSendTarget(config.send);
-  const queryDatasets = useMemo(() => datasetsInQuery(query), [query]);
-  const queryDataset = queryDatasets[0];
-  // How the source is partitioned (shared/partitions.ts): a day-partitioned source is offered Event
-  // time once, and chunks are aligned to whole days. New Lake datasets are Parquet by default.
-  const srcDataset = searchDatasets?.find((d) => d.id === queryDataset);
-  // Generic HTTP API datasets don't get the time range (SEARCH-15283); others need no advice.
-  const queryHttp = useMemo(() => (hist ? [] : (searchDatasets ?? []).filter((d) => d.type === HTTP_DATASET_TYPE && queryDatasets.includes(d.id))), [hist, searchDatasets, queryDatasets]);
-  // Generic HTTP providers' endpoints, read once each, so the advice can name the API's own arguments.
-  const [providers, setProviders] = useState<Record<string, HttpProvider | null>>({});
-  useEffect(() => {
-    for (const d of queryHttp) {
-      if (!d.provider || d.provider in providers) continue;
-      const id = d.provider;
-      setProviders((p) => ({ ...p, [id]: null }));
-      api.httpProvider(id).then((pv) => pv && setProviders((p) => ({ ...p, [id]: pv })), () => undefined);
-    }
-  }, [queryHttp]); // eslint-disable-line react-hooks/exhaustive-deps
-  const provAdvice = useMemo(() => {
-    for (const d of queryHttp) {
-      const pv = d.provider ? providers[d.provider] : undefined;
-      if (pv) return { ...providerAdvice(query, d, pv), datasetId: d.id };
-    }
-    return undefined;
-  }, [queryHttp, providers, query]);
-  // The provider takes time arguments the query doesn't pass: add them as {{earliest}}/{{latest}} by
-  // itself, once per dataset (removing them again is the user's call), with Undo in the advice.
-  const autoTimeArgs = useRef(new Set<string>());
-  const [timeArgsUndo, setTimeArgsUndo] = useState<{ before: string; after: string }>();
-  useEffect(() => {
-    if (!provAdvice?.fix || autoTimeArgs.current.has(provAdvice.datasetId)) return;
-    autoTimeArgs.current.add(provAdvice.datasetId);
-    setTimeArgsUndo({ before: query, after: provAdvice.fix });
-    setQuery(provAdvice.fix);
-  }, [provAdvice]); // eslint-disable-line react-hooks/exhaustive-deps
-  const undoable = timeArgsUndo && timeArgsUndo.after === query ? timeArgsUndo : undefined;
-  const timeAdvice = hist ? undefined : (provAdvice ?? httpTimeAdvice(query, queryDatasets.map((id) => ({ id, type: searchDatasets?.find((d) => d.id === id)?.type }))));
+  const timeAdvice = hist || splunkPaged ? undefined : (provAdvice ?? httpTimeAdvice(query, queryDatasets.map((id) => ({ id, type: searchDatasets?.find((d) => d.id === id)?.type }))));
   const srcAdvice = useMemo(() => (srcDataset ? partitionAdvice(srcDataset) : undefined), [srcDataset]);
   const prefilledFor = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -625,6 +645,13 @@ export default function NewRunPage() {
     setTest({ state: 'running' });
     const t0 = Date.now();
     try {
+      if (splunkCfg?.mode === 'paged') {
+        // Job + pages: start the Splunk job for the first window, wait for it, read the first 20 events.
+        const window = `${fmtTime(first.earliest, tz)} to ${fmtTime(first.latest, tz)} (${tzLabel(tz)})`;
+        const r = await testPaged(api, splunkCfg, first.earliest, first.latest, 20);
+        setTest({ state: 'done', rows: r.rows, total: r.expected ?? r.rows.length, ms: Date.now() - t0, window: `${window}; Splunk job ${r.sid}${r.expected !== undefined ? `, ${r.expected.toLocaleString()} events in this window` : ''}` });
+        return;
+      }
       const q = previewQuery(query, 'first', 20);
       const id = await api.createJob(q, first.earliest, first.latest);
       const filled = hasTimeTokens(q) ? fillTimeTokens(q, first.earliest, first.latest) : undefined;
@@ -641,7 +668,8 @@ export default function NewRunPage() {
     }
   }
 
-  const measure = (e: number, l: number, my: number): Promise<Sample> => measureWindow(api, query, e, l, () => my === sizeGen.current);
+  // Migrate from Splunk, oneshot: Splunk counts the window (a oneshot call stops at 50,000).
+  const measure = (e: number, l: number, my: number): Promise<Sample> => measureWindow(api, query, e, l, () => my === sizeGen.current, splunkCfg?.mode === 'oneshot' ? splunkSizeQuery(splunkCfg) : undefined);
 
   /**
    * Estimates the data cheaply. Ranges up to a day are counted in full (one search). Longer ranges are
@@ -653,7 +681,8 @@ export default function NewRunPage() {
     if (earliest === undefined || latest === undefined || latest <= earliest) return;
     const my = ++sizeGen.current;
     const key = `${query}|${earliest}|${latest}`;
-    if (!query.trim() || checkQuery(query, delivery).some((i) => i.level === 'error')) {
+    // Job + pages: a results page needs a Splunk job first, so nothing can be counted up front.
+    if (!query.trim() || splunkPaged || checkQuery(query, delivery).some((i) => i.level === 'error')) {
       setSuggesting(false);
       return setEstimate({ sampled: false, key });
     }
@@ -661,7 +690,7 @@ export default function NewRunPage() {
     const range = latest - earliest;
     const sampled = range > FULL_COUNT_MAX_SECONDS;
     // Storage objects (Lake, S3 and other object stores): a listing, no data read, so run it alongside.
-    const dsIds = datasetsInQuery(query).filter((d) => !d.includes('*'));
+    const dsIds = splunkCfg ? [] : datasetsInQuery(query).filter((d) => !d.includes('*'));
     if (dsIds.length) {
       setStorage({ key });
       api
@@ -1002,10 +1031,12 @@ export default function NewRunPage() {
   // Sections of the page. The step-by-step wizard and the one-page form show the same blocks, so
   // both edit one draft and follow the same rules.
   const searchPanel = (
+        <>
+          {splunkOn && <SplunkPanel draft={splunkDraft} onChange={setSplunkDraft} datasets={searchDatasets} showErrors={submitted || triedStep === 0} />}
           <div className="panel stack-md">
             <HelpHeading help="The KQL query each chunk runs. Pick a dataset to set dataset=, open Fields to keep only some fields, and Test query to check results before starting. Don't add export or send yourself; Delivery adds them.">Search</HelpHeading>
             <TextField label="Run name" value={name} onChange={setName} placeholder="Backfill firewall logs" helperText="Shown in the Runs list and in the cache dataset description." />
-            <SelectField
+            {!splunkCfg && <SelectField
               label="Datasets"
               selectionMode="multiple"
               canSearch
@@ -1021,21 +1052,24 @@ export default function NewRunPage() {
                     ? `Reads ${queryDatasets.length} datasets in one search with (dataset="…" or dataset="…"), so every chunk sends events from all of them to the same destination.`
                     : 'Sets dataset="…" in the query. Pick more than one to send events from several datasets to one destination.'
               }
-            />
+            />}
             <TextArea
               label="KQL query"
               required
               autoSize={{ minRows: 4, maxRows: 14 }}
               value={query}
               onChange={setQuery}
-              placeholder={'dataset="my_dataset" | where status >= 500'}
-              appearance={showErr(!query.trim()) ? 'danger' : 'default'}
-              helperText="Don't add a time range (each chunk supplies its own) or a send operator (Delivery adds it). For a Generic HTTP API dataset, pass the range as arguments with startTime='{{earliest}}' endTime='{{latest}}': each search fills in its own window."
+              readOnly={!!splunkCfg}
+              placeholder={splunkCfg ? 'Built from the Splunk settings above' : 'dataset="my_dataset" | where status >= 500'}
+              appearance={showErr(!query.trim()) && !splunkCfg ? 'danger' : 'default'}
+              helperText={splunkCfg
+                ? 'Built from the Splunk settings above (change them there). It passes your SPL to Splunk, gives each event its own time and drops Splunk\'s internal fields.'
+                : "Don't add a time range (each chunk supplies its own) or a send operator (Delivery adds it). For a Generic HTTP API dataset, pass the range as arguments with startTime='{{earliest}}' endTime='{{latest}}': each search fills in its own window."}
             />
             {issues.map((i) => (
               <Alert key={i.message} layout="inline" appearance={i.level === 'error' ? 'danger' : 'warning'}>{i.message}</Alert>
             ))}
-            {httpSource && (
+            {httpSource && !splunkPaged && (
               <div className="field-pair">
                 <NumberField label="API limit per request (optional)" min={0} value={sourceLimit}
                   onChange={(v) => setSourceLimit(Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0)}
@@ -1089,6 +1123,7 @@ export default function NewRunPage() {
               </div>
             )}
           </div>
+        </>
   );
   const timeA = (
     <>
@@ -1818,17 +1853,7 @@ export default function NewRunPage() {
           {from && <Alert appearance="info" layout="inline">{`Settings copied from "${from.name.replace(/ \(again\)$/, '')}". Change anything before starting.`}</Alert>}
         </div>
 
-        <div className="span-12 panel" ref={wizardTop}>
-          {view === 'wizard' ? (
-            <DraftPreview config={config} eventsPerChunk={perChunkNow} selected={WIZARD[wstep].flow} onSelect={onPreviewSelect} />
-          ) : (
-            <Collapse title="Preview how this run moves the data" headingLevel={2}>
-              <DraftPreview config={config} eventsPerChunk={perChunkNow} />
-            </Collapse>
-          )}
-        </div>
-
-        <div className="span-8 stack-lg">
+        <div className="span-8 stack-lg" ref={wizardTop}>
           {view === 'form' ? (
             <>
               {hist ? historyPanel : searchPanel}
@@ -1983,6 +2008,17 @@ export default function NewRunPage() {
               </div>
             </Card.Content>
           </Card>
+        </div>
+
+        {/* The run preview, under the step: it matters most once the run starts. */}
+        <div className="span-12 panel">
+          {view === 'wizard' ? (
+            <DraftPreview config={config} eventsPerChunk={perChunkNow} selected={WIZARD[wstep].flow} onSelect={onPreviewSelect} />
+          ) : (
+            <Collapse title="Preview how this run moves the data" headingLevel={2}>
+              <DraftPreview config={config} eventsPerChunk={perChunkNow} />
+            </Collapse>
+          )}
         </div>
       </div>
     </PendingEntries.Provider>

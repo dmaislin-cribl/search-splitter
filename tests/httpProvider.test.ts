@@ -65,3 +65,40 @@ describe('stampedWithWindowEnd', () => {
     expect(stampedWithWindowEnd([], 3600)).toBe(false);
   });
 });
+
+describe('unset provider variables', () => {
+  it('reads the reason Cribl puts in errorStateConfig (live shape) and says what to set', async () => {
+    const { jobError } = await import('../shared/api');
+    const item = { status: 'failed', errorStateConfig: { coordinated: false, errors: [{ message: 'Error running search: The following parameters must be set to exact values by Provider exabeam_newscale_us_east_provider: exaFilter', category: 'user_config_error' }] } };
+    const m = jobError(item)!;
+    expect(m).toMatch(/^The following parameters must be set to exact values by Provider exabeam_newscale_us_east_provider: exaFilter\. /);
+    expect(m).toMatch(/must set exaFilter for provider exabeam_newscale_us_east_provider, for example exaFilter='…'/);
+    expect(jobError({ completionInfo: 'boom' })).toBe('boom');
+    expect(jobError({ status: 'failed' })).toBeUndefined();
+  });
+  it('the notice says Cribl fails the search when a provider variable is unset', () => {
+    const a = providerAdvice(`dataset="x" startTime='{{earliest}}' endTime='{{latest}}'`, { id: 'x' }, exabeam);
+    expect(a.level).toBe('warning');
+    expect(a.missing).toEqual(['exaFilter']);
+    expect(a.message).toMatch(/doesn't set exaFilter, so Cribl fails the search.*Add exaFilter='…'/);
+  });
+});
+
+describe('a provider body written as a JS expression (the real Exabeam provider)', () => {
+  const real = readProvider({ id: 'exabeam_newscale_us_east_provider', type: 'api_http', availableEndpoints: [{ name: 'events', method: 'POST_BODY', url: 'https://api.us-east.exabeam.cloud/search/v2/events', body: 'JSON.stringify({fields:["*"],startTime:`${startTime}`,endTime:`${endTime}`,filter:`${exaFilter}`,limit:3000})' }] })!;
+  it('finds startTime, endTime and exaFilter', () => {
+    expect(endpointParams(real)).toEqual([{ name: 'startTime', time: 'start' }, { name: 'endTime', time: 'end' }, { name: 'exaFilter' }]);
+  });
+  it('adds the time arguments, and still asks for exaFilter until the query sets it', () => {
+    const a = providerAdvice('dataset="exabeam_newscale_events_us_east"', { id: 'exabeam_newscale_events_us_east' }, real);
+    expect(a.fix).toBe(`dataset="exabeam_newscale_events_us_east" startTime='{{earliest}}' endTime='{{latest}}'`);
+    const b = providerAdvice(a.fix!, { id: 'exabeam_newscale_events_us_east' }, real);
+    expect(b.missing).toEqual(['exaFilter']);
+    expect(b.message).toMatch(/Cribl fails the search/);
+    const ok = providerAdvice(`${a.fix} exaFilter='m_collector_type=="Webhook" AND m_collector_name=="Cribl_code42_gen"'`, { id: 'x' }, real);
+    expect(ok).toMatchObject({ level: 'info', missing: [] });
+    // The user's KQL way sets all three too.
+    const kql = providerAdvice(`let startISO = strftime(earliestTime(), '%Y-%m-%dT%H:%M:%SZ');\nlet endISO = strftime(latestTime(), '%Y-%m-%dT%H:%M:%SZ');\ndataset="exabeam_newscale_events_us_east"\nexaFilter='m_collector_type=="Webhook"'\n| where startTime == startISO and endTime == endISO`, { id: 'x' }, real);
+    expect(kql).toMatchObject({ level: 'info', missing: [] });
+  });
+});

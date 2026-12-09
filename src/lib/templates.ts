@@ -4,7 +4,7 @@ import { kqlString } from '../../shared/query';
 import { defaultRange, type RunTemplate } from '../../shared/templates';
 import type { ExportKind, HistorySource, Run, RunConfig } from '../../shared/types';
 
-export type TemplateId = 'backfill' | 'stage' | 'migrate' | 'repartition' | 'export-lake' | 'summarize' | 'search';
+export type TemplateId = 'backfill' | 'stage' | 'migrate' | 'splunk' | 'repartition' | 'export-lake' | 'summarize' | 'search';
 
 export interface Template {
   id: TemplateId;
@@ -19,6 +19,7 @@ export const TEMPLATES: Template[] = [
   { id: 'backfill', title: 'Backfill to Stream', description: 'Replay a long time range into a Stream Worker Group, a few searches at a time.', delivery: 'direct' },
   { id: 'stage', title: 'Collect, check, then deliver', description: 'Stage every chunk in Cribl Lake, verify the totals, then deliver once to one or more destinations. No duplicates.', delivery: 'lake' },
   { id: 'migrate', title: 'Migrate to Lakehouse', description: 'Copy a Cribl Lake or S3 dataset into a Lakehouse dataset, chunk by chunk.', delivery: 'export-search' },
+  { id: 'splunk', title: 'Migrate from Splunk', description: 'Copy data out of Splunk, chunk by chunk: straight from the search head (hot, warm, cold and restored DDAA data) through Splunk\'s search API, or from a DDSS or SmartStore archive on S3. Search head runs are checked against Splunk\'s own counts.', delivery: 'export-lake' },
   { id: 'repartition', title: 'Re-partition by hour', description: 'Rewrite a source partitioned by day (such as Amazon Security Lake) into a Lake dataset partitioned by hour, with each event filed under its own time, so later searches read only the hours they ask for.', delivery: 'export-lake' },
   { id: 'export-lake', title: 'Export to a Lake dataset', description: 'Write search results into a Cribl Lake dataset you keep.', delivery: 'export-lake' },
   { id: 'summarize', title: 'Summarize a long range', description: 'Run an aggregation over months of data without hitting result limits.', delivery: 'search', query: 'dataset="my_dataset" | summarize count() by bin(_time, 1h)' },

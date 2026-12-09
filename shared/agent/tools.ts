@@ -50,6 +50,7 @@ import { datasetKind } from '../datasetKinds.js';
 import { httpDatasetCheck, httpDatasets } from './httpCheck.js';
 import { engineSizingGuide, recommendEngineSize } from '../engineSizing.js';
 import { ENGINE_ID } from '../query.js';
+import { SPLUNK_ONESHOT_LIMIT, splunkRunQuery } from '../splunk.js';
 import { ENGINE_SIZES, ENGINE_SIZE_INFO, type EngineSize } from '../types.js';
 import type { CommandType, EngineKind, Run, RunConfig, Settings } from '../types.js';
 import { configFromSpec, parseChunk, parseTime, SPEC_DELIVERIES, type RunSpec } from './spec.js';
@@ -135,8 +136,8 @@ function configSummary(c: RunConfig) {
 
 const SPEC_SCHEMA: Json = {
   type: 'object',
-  description: 'The run. Only query and earliest are required; everything else has the same default as New run.',
-  required: ['query', 'earliest'],
+  description: 'The run. Give query (or splunk) and earliest; everything else has the same default as New run.',
+  required: ['earliest'],
   properties: {
     name: { type: 'string' },
     query: { type: 'string', description: 'KQL, e.g. dataset="cribl_logs" | where level=="error". No time range, export or send: the app adds those.' },
@@ -199,6 +200,19 @@ const SPEC_SCHEMA: Json = {
     autoSend: { type: 'boolean', description: 'lake: send without waiting for send_cache.' },
     rowLimit: { type: 'number' },
     maxResults: { type: 'number', description: 'set max_results_per_search for each chunk.' },
+    splunk: {
+      type: 'object',
+      description: 'Migrate from Splunk (search head through Generic HTTP API datasets). Give this instead of query: the app builds the query. mode oneshot = one dataset, at most 50,000 events per chunk; paged = job dataset (returns sid), optional status dataset (isDone, resultCount), results dataset (sid, offset, count). Archived DDSS/SmartStore buckets on S3 are an ordinary dataset: use query instead.',
+      properties: {
+        mode: { type: 'string', enum: ['oneshot', 'paged'] },
+        spl: { type: 'string', description: 'SPL without earliest=/latest=, e.g. index=fw sourcetype=pan:traffic.' },
+        dataset: { type: 'string', description: 'oneshot: the Splunk dataset. paged: the dataset that creates the job.' },
+        statusDataset: { type: 'string' },
+        resultsDataset: { type: 'string' },
+        pageSize: { type: 'number', description: 'paged: events per page, up to 50000. Default 10000.' },
+      },
+      required: ['mode', 'spl', 'dataset'],
+    },
     sourceLimit: { type: 'number', description: 'Generic HTTP API sources only: most events the API returns per call when it cannot page (Exabeam Search API: 3000). Chunks are sized under it; a chunk returning that many is marked cut off.' },
     retries: { type: 'number' },
     timeoutMinutes: { type: 'number' },
@@ -300,10 +314,16 @@ async function estimateRange(ctx: ToolContext, query: string, earliest: number, 
 
 async function planRun(ctx: ToolContext, args: Json): Promise<Plan | ToolOutcome> {
   let spec = args.spec as RunSpec | undefined;
+  if (spec && typeof spec === 'object' && spec.splunk) {
+    // Migrate from Splunk: the query comes from the SPL; oneshot calls stop at 50,000 events.
+    const s = spec.splunk;
+    if (s.mode !== 'oneshot' && s.mode !== 'paged') return fail('spec.splunk.mode must be oneshot or paged.');
+    spec = { ...spec, query: splunkRunQuery(s), sourceLimit: s.mode === 'oneshot' ? spec.sourceLimit || SPLUNK_ONESHOT_LIMIT : undefined };
+  }
   if (!spec || typeof spec !== 'object' || typeof spec.query !== 'string') return fail('Give spec with at least query and earliest.');
   // Generic HTTP API sources: Cribl doesn't fill the API's time arguments, so add the provider's
   // missing ones as {{earliest}}/{{latest}} before anything measures (each chunk then asks for its own window).
-  const http = await httpDatasets(ctx, spec.query);
+  const http = spec.splunk ? [] : await httpDatasets(ctx, spec.query);
   let timeArgsAdded: string | undefined;
   for (const d of http) {
     const a = await httpDatasetCheck(ctx, d, spec.query);
@@ -326,6 +346,10 @@ async function planRun(ctx: ToolContext, args: Json): Promise<Plan | ToolOutcome
     if (typeof args.events === 'number' && args.events >= 0) {
       est = { rate: args.events / range, events: args.events, bytes: typeof args.bytes === 'number' ? args.bytes : undefined, peak: 1, coverage: 1 };
       estimateNote = 'Using the event count you gave.';
+    } else if (spec.splunk) {
+      estimateNote = spec.splunk.mode === 'oneshot'
+        ? 'Not estimated (a oneshot call stops at 50,000 events). Chunks that return 50,000 are marked cut off. Give events (from Splunk: | tstats count where index=…) to size chunks under the limit.'
+        : 'Not estimated: give events (from Splunk: | tstats count where index=…) to size chunks; each chunk is checked against Splunk\'s own count.';
     } else if (args.estimate !== false && (!spec.chunk || ctx.where === 'browser')) {
       ({ est, note: estimateNote } = await estimateRange(ctx, spec.query, earliest, latest));
     }
@@ -335,7 +359,7 @@ async function planRun(ctx: ToolContext, args: Json): Promise<Plan | ToolOutcome
   const exportKind = delivery === 'export-lake' ? 'lake' : delivery === 'export-search' ? 'search' : undefined;
   // Generic HTTP API sources: no time estimate from the window (a call's time follows what it returns),
   // and chunks sized under the API's limit per request when the spec gives one.
-  const sourceLimit = http.length && spec.sourceLimit && spec.sourceLimit > 0 ? spec.sourceLimit : undefined;
+  const sourceLimit = (http.length || spec.splunk) && spec.sourceLimit && spec.sourceLimit > 0 ? spec.sourceLimit : undefined;
   let recommendation: string | undefined;
   let size = parseChunk(spec.chunk);
   if (!size && earliest !== undefined && latest !== undefined && latest > earliest) {
@@ -390,6 +414,11 @@ async function planRun(ctx: ToolContext, args: Json): Promise<Plan | ToolOutcome
     plan.warnings.push(sourceLimit
       ? `Chunks are sized so the busiest stays at half of the API's ${num(sourceLimit)} events per request; a chunk that returns ${num(sourceLimit)} is marked as cut off by the API${built.config && retrySafe({ config: built.config }) ? ' and split' : ''}.`
       : `${http.map((d) => d.id).join(', ')} ${http.length > 1 ? 'are Generic HTTP API datasets' : 'is a Generic HTTP API dataset'}. If the API returns at most N events per call and can't page (Exabeam's Search API: 3,000), give spec.sourceLimit so chunks stay under it; otherwise the API silently cuts chunks off. Search time isn't estimated for HTTP APIs.`);
+  }
+  if (spec.splunk) {
+    plan.warnings.push(spec.splunk.mode === 'oneshot'
+      ? `Migrate from Splunk, oneshot: each chunk is one call to ${spec.splunk.dataset}, at most ${num(SPLUNK_ONESHOT_LIMIT)} events; Verify counts asks Splunk to count each window.`
+      : `Migrate from Splunk, job and pages: each chunk starts a Splunk search job on ${spec.splunk.dataset}, waits for it${spec.splunk.statusDataset ? ` (${spec.splunk.statusDataset})` : ''}, then reads ${spec.splunk.resultsDataset} a page at a time. Keep parallel searches at a time within the Splunk role's search quota (srchJobsQuota).`);
   }
   return plan;
 }
@@ -897,7 +926,7 @@ export const AGENT_TOOLS: AgentTool[] = [
       const query = str(args.query) ?? `dataset=${JSON.stringify(id)}`;
       const a = await httpDatasetCheck(ctx, d, query);
       if (!a) return ok({ datasetId: id, provider: d.provider, http: true, note: 'Could not read the provider; pass its time arguments with {{earliest}}/{{latest}} or earliestTime()/latestTime().' });
-      return ok({ datasetId: id, provider: d.provider, params: a.params, missing: a.missing, level: a.level, advice: a.message, ...(a.fix ? { fixedQuery: a.fix } : {}) });
+      return ok({ datasetId: id, provider: d.provider, params: a.params, missing: a.missing, level: a.level, advice: a.message, ...(a.fix ? { fixedQuery: a.fix } : {}), ...(a.splunk ? { splunk: 'This provider calls Splunk\'s search API. To migrate Splunk data, plan with spec.splunk instead of a query (mode oneshot for one call per chunk, at most 50,000 events; paged for a search job read a page at a time), with the SPL and the dataset ids.' } : {}) });
     },
   },
   {

@@ -10,6 +10,7 @@ import { chunkLabel, type ChunkUnit } from '../chunking.js';
 import { CUSTOM_URL_GROUP, lakeOutputId } from '../query.js';
 import { cacheDatasetId } from '../runs.js';
 import { DEFAULT_TAG_FIELD } from '../tags.js';
+import { splunkRunQuery, type SplunkConfig } from '../splunk.js';
 import { ENGINE_SIZES, type CacheDestination, type EngineSize, type EventTimeUnit, type ExtraField, type LakeFormat, type LakeSearchVersion, type RunConfig, type Settings, type StreamRouting, type TimeZoneMode } from '../types.js';
 
 export type SpecDelivery = 'search' | 'direct' | 'lake' | 'export-lake' | 'export-search';
@@ -161,6 +162,8 @@ export interface RunSpec {
   maxResults?: number;
   /** Generic HTTP API sources: the API's most events per request (RunConfig.sourceLimit). */
   sourceLimit?: number;
+  /** Migrate from Splunk (search head): SPL and the Generic HTTP datasets that call Splunk. The query is built from it. */
+  splunk?: SplunkConfig;
   retries?: number;
   timeoutMinutes?: number;
   adaptive?: boolean;
@@ -277,7 +280,8 @@ export function configFromSpec(spec: RunSpec, settings: Settings, opts: { runId:
 
   const config: RunConfig = {
     name: spec.name?.trim() || `Run ${new Date(opts.nowSec * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`,
-    query: spec.query ?? '',
+    query: spec.splunk ? splunkRunQuery(spec.splunk) : spec.query ?? '',
+    ...(spec.splunk ? { splunk: spec.splunk } : {}),
     earliest: earliest!,
     latest: latest!,
     chunkSeconds: size!.seconds,
@@ -324,7 +328,7 @@ export function configFromSpec(spec: RunSpec, settings: Settings, opts: { runId:
     tags: spec.tags?.length ? { field: DEFAULT_TAG_FIELD, templates: spec.tags, values: [] } : undefined,
     eventTime: spec.eventTimeField?.trim() ? { field: spec.eventTimeField.trim(), unit: spec.eventTimeUnit ?? 'auto' } : undefined,
     maxResults: spec.maxResults,
-    ...(spec.sourceLimit && spec.sourceLimit > 0 ? { sourceLimit: Math.round(spec.sourceLimit) } : {}),
+    ...(spec.sourceLimit && spec.sourceLimit > 0 && spec.splunk?.mode !== 'paged' ? { sourceLimit: Math.round(spec.sourceLimit) } : {}),
     targetEvents: spec.chunk ? undefined : spec.targetEvents,
     adaptive: spec.adaptive ?? true,
     stallMinutes: (spec.stallMinutes ?? DEFAULT_STALL_MINUTES) || undefined,

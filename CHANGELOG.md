@@ -3,6 +3,29 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.32
+
+- **Failed searches say why.** Cribl puts some failures only in the job's `errorStateConfig` (not `completionInfo`),
+  so Test query showed "The search failed." and the job viewer "Cribl Search did not report a reason." The app now
+  reads both, everywhere it reports a failed job (Test query, chunk errors, the job viewer, Billy).
+- **Generic HTTP API: a provider variable the query doesn't set fails the search** (checked live:
+  "The following parameters must be set to exact values by Provider exabeam_…: exaFilter"). The failure now says
+  which arguments to add (`exaFilter='…'`), and New run's notice says so before you test, instead of "may fail".
+  New run's Data step now stays put until the query sets them: **Still needed** names each one. Provider bodies
+  written as a JavaScript expression (`JSON.stringify({…filter:`${exaFilter}`…})`) are read the same way.
+
+- **Migrate from Splunk** (new goal in New run → Start from a goal). Copies Splunk data chunk by chunk, so moving off
+  Splunk doesn't need Splunk Professional Services: from the search head (hot, warm, cold and restored DDAA data)
+  through Splunk's REST search API, or from a DDSS or SmartStore archive on S3. Search head modes: **one call per
+  chunk** (oneshot; at most 50,000 events a call, so API limit per request is 50,000, chunks are sized from Splunk's
+  own `| stats count`, and Verify counts asks Splunk too) and **job and pages** (each chunk creates a Splunk search job,
+  waits for it, reads its results a page at a time as separate Cribl searches, and is checked against Splunk's
+  `resultCount`; a failed page starts a new job where that can't duplicate data, or reads the same page again for
+  Direct to Stream). You write SPL; the app builds the query, keeps each event's own time and drops Splunk's internal
+  fields. The panel lists the four provider endpoints to create, Test query runs job, status and first page, and
+  Billy plans these runs with `spec.splunk`. Not yet run against a live Splunk search head.
+- New run's preview diagram moved below the step, since it matters most once a run starts.
+
 ## 1.3.31
 
 - Docs catch up with 1.3.30: the Tour says New run adds a Generic HTTP API's time arguments for you, Welcome's

@@ -89,6 +89,11 @@ export interface ProviderAdvice {
   missing: string[];
 }
 
+/** Cribl fails the search outright when the query leaves a provider variable unset (live, 2026-12-09). */
+function unsetText(names: string[]): string {
+  return `The query doesn't set ${names.join(' and ')}, so Cribl fails the search ("must be set to exact values by Provider"). Add ${names.map((n) => `${n}='…'`).join(' ')} with the value the API needs.`;
+}
+
 /** Adds `name='{{earliest}}'`-style arguments right after the dataset term. */
 export function withTimeArgs(query: string, datasetId: string, params: HttpParam[]): string {
   const args = params.map((p) => `${p.name}='{{${p.time === 'end' ? 'latest' : 'earliest'}}}'`).join(' ');
@@ -117,7 +122,7 @@ export function providerAdvice(query: string, ds: { id: string; enabledEndpoints
   if (!time.length) {
     return {
       level: 'warning', params, missing,
-      message: `${head}${params.length ? ' None of them is a time range, so' : ''} every chunk calls the API the same way and gets the same events. Events without a time of their own are stamped with their chunk's end, so each chunk delivers another copy. Use one chunk for the whole range, or add time parameters to the provider.${missing.length ? ` The query doesn't set ${missing.join(', ')}.` : ''}`,
+      message: `${head}${params.length ? ' None of them is a time range, so' : ''} every chunk calls the API the same way and gets the same events. Events without a time of their own are stamped with their chunk's end, so each chunk delivers another copy. Use one chunk for the whole range, or add time parameters to the provider.${missing.length ? ` ${unsetText(missing)}` : ''}`,
     };
   }
   const missingTime = time.filter((x) => missing.includes(x.name));
@@ -125,12 +130,12 @@ export function providerAdvice(query: string, ds: { id: string; enabledEndpoints
     const fix = withTimeArgs(query, ds.id, missingTime);
     return {
       level: 'warning', params, missing, fix,
-      message: `${head} The query doesn't pass ${missingTime.map((x) => x.name).join(' and ')}, so every chunk asks the API for the same range: events without a time of their own come back once per chunk, and events with one are dropped outside each window. Pass ${missingTime.map((x) => `${x.name}='{{${x.time === 'end' ? 'latest' : 'earliest'}}}'`).join(' ')}, or compute them with earliestTime() and latestTime().${missing.length > missingTime.length ? ` It also doesn't set ${missing.filter((m) => !missingTime.some((t) => t.name === m)).join(', ')}.` : ''}`,
+      message: `${head} The query doesn't pass ${missingTime.map((x) => x.name).join(' and ')}, so every chunk asks the API for the same range: events without a time of their own come back once per chunk, and events with one are dropped outside each window. Pass ${missingTime.map((x) => `${x.name}='{{${x.time === 'end' ? 'latest' : 'earliest'}}}'`).join(' ')}, or compute them with earliestTime() and latestTime().${missing.length > missingTime.length ? ` ${unsetText(missing.filter((m) => !missingTime.some((t) => t.name === m)))}` : ''}`,
     };
   }
   return {
     level: missing.length ? 'warning' : 'info', params, missing,
-    message: `${head} The query passes the time range (${time.map((x) => x.name).join(', ')}), so each chunk asks for its own window.${missing.length ? ` It doesn't set ${missing.join(', ')}; the request may fail or return everything.` : ''}`,
+    message: `${head} The query passes the time range (${time.map((x) => x.name).join(', ')}), so each chunk asks for its own window.${missing.length ? ` ${unsetText(missing)}` : ''}`,
   };
 }
 

@@ -9,6 +9,7 @@
 // Cribl docs: $vt_results reads completed jobs only, within Search history TTL (7 days by default),
 // and Users and Editors only see searches they ran or that were shared with them. Pure, for tests.
 
+import { pagedSourceQuery } from './splunk.js';
 import type { Chunk, HistoryJob, HistorySource, RunConfig } from './types.js';
 
 /** What a picked search offers (shared/resultsExport.ts ExportCandidate, plus Search history's own window). */
@@ -61,7 +62,9 @@ export function historyQuery(jobId: string): string {
 }
 
 /** What one chunk searches before the run's own stages: the run's query, or its job's stored results. */
-export function chunkSourceQuery(config: Pick<RunConfig, 'query' | 'source'>, chunk?: Pick<Chunk, 'sourceJobId'>): string {
+export function chunkSourceQuery(config: Pick<RunConfig, 'query' | 'source'> & Partial<Pick<RunConfig, 'splunk' | 'delivery' | 'export' | 'rowLimit'>>, chunk?: Pick<Chunk, 'sourceJobId' | 'splunk'>): string {
+  // Migrate from Splunk, paged: the chunk's current page of its Splunk job.
+  if (config.splunk?.mode === 'paged' && chunk?.splunk?.phase === 'page') return pagedSourceQuery(config as RunConfig, chunk);
   if (!isHistoryRun(config)) return config.query;
   if (!chunk?.sourceJobId) throw new Error('A history run chunk needs the search job it reads.');
   return historyQuery(chunk.sourceJobId);

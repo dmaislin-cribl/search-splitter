@@ -1,6 +1,7 @@
 // Shared engine plumbing: EngineDeps, the run log, error helpers, transient-error waits.
 import { ApiError, type CriblApi } from '../api.js';
 import type { Chunk, EngineKind, LakeLayout, LakeSearchVersion, LogEntry, Run } from '../types.js';
+import { retrySafe } from '../limits.js';
 
 export interface EngineDeps {
   api: CriblApi;
@@ -66,7 +67,7 @@ export function resetChunk(c: Chunk): void {
   c.attempts = 0;
   for (const k of [
     'notBefore', 'jobId', 'jobStatus', 'cacheTag', 'eventCount', 'sentCount', 'droppedCount',
-    'maybeTruncated', 'sourceCapped', 'countIsMinimum', 'error', 'startedAt', 'completedAt', 'launchedAt', 'pollErrors', 'throttles', 'check', 'writtenCount', 'progress', 'bytesRead', 'eventsScanned',
+    'maybeTruncated', 'sourceCapped', 'splunk', 'countIsMinimum', 'error', 'startedAt', 'completedAt', 'launchedAt', 'pollErrors', 'throttles', 'check', 'writtenCount', 'progress', 'bytesRead', 'eventsScanned',
   ] as const) {
     delete (c as PollErrors)[k];
   }
@@ -79,6 +80,12 @@ export function failAttempt(run: Run, c: Chunk, now: number, reason: string, ret
   delete c.jobId;
   delete (c as PollErrors).pollErrors;
   if (retryable && c.attempts < maxAttempts) {
+    // Migrate from Splunk, paged: a retry starts a new Splunk job, except after pages a delivery
+    // can't take back (Direct to Stream, untagged exports): then it reads the same page again.
+    if (c.splunk) {
+      if (c.splunk.phase === 'page' && (c.splunk.pages ?? 0) > 0 && !retrySafe(run)) c.splunk.retry = true;
+      else delete c.splunk;
+    }
     c.status = 'pending';
     c.notBefore = now + backoffMs(c.attempts, 2_000, 60_000);
     c.error = clip(`Attempt ${c.attempts} failed: ${reason} Retrying.`);

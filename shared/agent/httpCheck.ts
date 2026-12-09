@@ -1,6 +1,7 @@
 // Generic HTTP API datasets in a query and their provider's arguments, for plan_run, check_http_dataset and run_search.
 import { datasetsInQuery, HTTP_DATASET_TYPE } from '../query.js';
 import { providerAdvice } from '../httpProvider.js';
+import { isSplunkUrl } from '../splunk.js';
 import type { SearchDataset } from '../api.js';
 import type { ToolContext } from './tools.js';
 
@@ -16,5 +17,8 @@ export async function httpDatasets(ctx: ToolContext, query: string): Promise<Sea
 export async function httpDatasetCheck(ctx: ToolContext, d: SearchDataset, query: string) {
   if (!d.provider) return undefined;
   const pv = await ctx.api.httpProvider(d.provider).catch(() => undefined);
-  return pv ? providerAdvice(query, d, pv) : undefined;
+  if (!pv) return undefined;
+  const a = providerAdvice(query, d, pv);
+  // A provider that calls Splunk's search API: the Migrate from Splunk goal builds the query.
+  return a ? { ...a, splunk: pv.endpoints.some((e) => isSplunkUrl(e.url)) } : undefined;
 }

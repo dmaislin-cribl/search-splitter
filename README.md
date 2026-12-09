@@ -19,10 +19,10 @@ There are three ways to install. All three give you the same app, and upgrading 
 Choose **Import from URL** and paste:
 
 ```
-https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.31/search-splitter-1.3.31.tgz
+https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.32/search-splitter-1.3.32.tgz
 ```
 
-That link installs version 1.3.31. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
+That link installs version 1.3.32. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
 
 ### Option 2: Import from Git
 
@@ -37,10 +37,10 @@ Leave the branch or tag empty. [search-splitter-app](https://github.com/dmaislin
 ### Option 3: Download the release and import from file
 
 1. Open the [latest release](https://github.com/dmaislin-cribl/search-splitter/releases/latest).
-2. Under **Assets**, download `search-splitter-1.3.31.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
+2. Under **Assets**, download `search-splitter-1.3.32.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
 3. In Cribl, choose **Import from file** and select the downloaded `.tgz`.
 
-To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.31.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
+To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.32.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
 
 ### After installing
 
@@ -81,7 +81,7 @@ Search Splitter is a Cribl app for pulling back more data than a single search m
 
 * Primary purpose: Run a KQL search over a long time range as many smaller searches, so each stays under a data source's row limit, and deliver the results reliably.
 * Key capabilities:
-  * Step-by-step New run. New run is a five-step wizard (Data, Time and chunks, How it runs, Delivery and checks, Notify and review) with **Previous** and **Next**, so only one section shows at a time. Above it, a preview draws the run you are setting up (your datasets, chunk dates, parallel searches at a time, check and destinations) and plays it as an animation, labelled Preview because nothing runs until you start it; click any box to jump to that step. The last step lists every choice with **Change** links before **Start run** or **Schedule…**. **Still needed** in the Summary groups what blocks Start by the step it is fixed on, with the step's number and a **Go to step** link: the current step's first, then later steps ("Nothing more on this step. Later steps still need:"). **Next** is blocked until the step on screen is complete; it then says **Finish this step before going on** and lists what is missing. A Lake dataset or Stream destination you picked but didn't add (**Add Lake dataset**, **Add Stream destination**, **Add Lakehouse dataset**) counts as missing, so it isn't silently left out. **All on one page** shows every setting at once; both layouts edit the same run.
+  * Step-by-step New run. New run is a five-step wizard (Data, Time and chunks, How it runs, Delivery and checks, Notify and review) with **Previous** and **Next**, so only one section shows at a time. Below the step, a preview draws the run you are setting up (your datasets, chunk dates, parallel searches at a time, check and destinations) and plays it as an animation, labelled Preview because nothing runs until you start it; click any box to jump to that step. The last step lists every choice with **Change** links before **Start run** or **Schedule…**. **Still needed** in the Summary groups what blocks Start by the step it is fixed on, with the step's number and a **Go to step** link: the current step's first, then later steps ("Nothing more on this step. Later steps still need:"). **Next** is blocked until the step on screen is complete; it then says **Finish this step before going on** and lists what is missing. A Lake dataset or Stream destination you picked but didn't add (**Add Lake dataset**, **Add Stream destination**, **Add Lakehouse dataset**) counts as missing, so it isn't silently left out. **All on one page** shows every setting at once; both layouts edit the same run.
   * Live flow on every run. A run's page shows the same diagram live: running chunks pulse, data moves into the step that is working, the count check and each destination fill, and a progress bar under each step shows how far it has got, next to events, events a minute, parallel searches at a time and time left. Click a step to open its detail. The Notify box names each alert target and what it gets, for example "email someuser@co.com via system_email; a Slack message via slack_soc" (hover it for the full list when they don't all fit).
   * Background execution. Runs always execute on Cribl: a backend function advances them every minute with no browser open. New runs can't start until backend functions are available.
   * True parallelism. Run 1 to 8 parallel searches at a time (configurable), with automatic back-off when Cribl Search throttles new searches. Parallel searches at a time warns when it is above your Usage Group's concurrent-search limit. The server-side engine has 25 Cribl calls a minute, so it starts every free slot in one step with one save (1.3.21; before, a run set to 3 at a time could run only 1 when its searches took about a minute). On **How it runs**, **Room to start now** shows what running runs are set to use and how many searches are running right now; it updates every 15 seconds while the step is open, and **Refresh** reads it at once.
@@ -124,6 +124,7 @@ Search Splitter is a Cribl app for pulling back more data than a single search m
   * Scheduled runs. From New run, choose **Schedule…** to start the run once at a set time, or repeat it every N hours, days or weeks over the period that just ended (with an optional wait for late data), so repeated runs leave no gaps or overlaps. Keep as many schedules as you need on the **Schedules** page; missed starts catch up one a minute. **Edit** changes a schedule's name, timing and alert in place; **Edit run settings** opens it in New run, where **Update schedule…** saves into the same schedule.
   * Chunk plan preview before you start. Windows never overlap and never leave a gap.
   * Test the query (Test query: `| limit 20` over the first window, nothing sent) before starting.
+  * Migrate from Splunk. A **Start from a goal** tile that copies data out of Splunk, chunk by chunk, without Splunk Professional Services: straight from the search head (hot, warm and cold buckets, and DDAA data restored to it) through Splunk's REST search API, or from a DDSS or SmartStore archive on S3. Two search head modes: **one call per chunk** (oneshot, at most 50,000 events a call, so chunks are sized under it from Splunk's own count, and a chunk that hits it is flagged) and **job and pages** for large volumes (each chunk starts a Splunk search job, waits for it, and reads its results a page at a time; every chunk is checked against Splunk's own result count). You write SPL; the app builds the query, keeps each event's own time and drops Splunk's internal fields.
   * Generic HTTP API datasets. The app reads the dataset's provider and adds the API's time arguments as `{{earliest}}` and `{{latest}}`, so each chunk asks the API for its own window. It warns when an endpoint takes no time range (every chunk would return the same events), and **API limit per request** keeps chunks under an API's cap per call (Exabeam: 3,000) and flags chunks it cut off.
   * Automatic retries with growing delays. Throttling does not use up a retry.
   * Auto-split. A Search only chunk that reaches the row limit is halved and re-run, down to one-minute windows. Lake exports and the Lake cache write every event whatever the row limit, so they aren't split.
@@ -268,6 +269,25 @@ Each chunk is one Cribl Search search, and a search keeps at most its Usage Grou
 3. Set the time range to the data you want to copy, let **Recommended chunks** size it, and start the run.
 
 Lake exports include `_raw`. Add `| project-away _raw` to the query if the target should not keep it.
+
+### Migrating from Splunk
+
+Customers leaving Splunk can copy their data with Cribl instead of paying for a Splunk migration service. Choose **New run** → **Start from a goal** → **Migrate from Splunk** (it uses **Export to Lake**; any delivery works), then pick where the data is:
+
+* **Splunk search head, one call per chunk.** For data still in Splunk: hot, warm and cold buckets, and Dynamic Data Active Archive (DDAA) data restored to the search head. One Generic HTTP API dataset calls `POST /services/search/jobs` with `exec_mode=oneshot`. Splunk returns at most `maxresultrows` (50,000 by default) per call, so **API limit per request** is set to 50,000: Recommended chunks sizes from Splunk's own count (`| stats count` through the same dataset) so the busiest chunk stays under it, and a chunk that returns 50,000 is marked as cut off (split and re-run where that can't duplicate data).
+* **Splunk search head, job and pages.** For large volumes. Three datasets on one provider: the **job dataset** creates a Splunk search job for the chunk's window and returns its `sid`; the **status dataset** (recommended) reads `isDone` and `resultCount`; the **results dataset** reads one page (`offset`, `count`, up to 50,000; 10,000 by default). Each chunk creates the job, waits for it (checked every 10 seconds, up to the chunk timeout), then reads every page, each as its own Cribl search. The chunk is checked against Splunk's `resultCount` and flagged when fewer events came through. Pages don't use up retries. If a page fails, Search only, Lake cache and tagged exports start a new Splunk job; Direct to Stream and untagged exports read the same page again, since earlier pages were already sent. Recommended chunks can't measure in this mode (there is no job yet), so pick the chunk size yourself. Test query creates a job for the first chunk, waits for it, and shows its first 20 events, the `sid` and Splunk's count. Without a status dataset, create the job with `exec_mode=blocking`; pages are read until one comes back short, and Verify counts is off.
+* **DDSS or SmartStore archive on S3.** Buckets Splunk archived to S3 (Dynamic Data Self Storage) or SmartStore's remote store, read through an S3 dataset with the Splunk partitioning type. No search head involved. Optionally limit it to one index.
+
+Write the **SPL** without `earliest=` or `latest=` (each chunk passes its own window as `earliest_time` and `latest_time`, start included, end excluded, like every chunk). The app adds `search`, copies each event's time (`| eval _splunk_time=_time`) so it keeps its own `_time` in Cribl, and drops Splunk's internal fields (`_bkt`, `_cd`, `_si`, `_serial`, `_indextime`, `splunk_server`, `punct`, `linecount`, `date_*` and so on). `&`, `+`, `%` and `'` in the SPL are encoded for the form body. **Set up the Splunk datasets in Cribl** shows each endpoint to create (fill in your search head to get the URLs):
+
+| Dataset | Method and URL | POST body | Data field |
+|---|---|---|---|
+| `splunk_oneshot` | POST `https://<search-head>:8089/services/search/jobs` | `` `search=${query}&exec_mode=oneshot&output_mode=json&count=0&earliest_time=${startTime}&latest_time=${endTime}` `` | `results` |
+| `splunk_job` | POST `…/services/search/jobs` | `` `search=${query}&exec_mode=normal&output_mode=json&earliest_time=${startTime}&latest_time=${endTime}&timeout=86400` `` | (empty) |
+| `splunk_status` | GET `…/services/search/v2/jobs/${sid}?output_mode=json` | | `entry` |
+| `splunk_results` | GET `…/services/search/v2/jobs/${sid}/results?output_mode=json&offset=${offset}&count=${count}` | | `results` |
+
+Use `Content-Type: application/x-www-form-urlencoded` for the POSTs and a Splunk token (Bearer) or Basic authentication. Splunk Cloud needs REST API access turned on and Cribl Cloud's addresses allowed on port 8089. Splunk limits searches per role (`srchJobsQuota`), so keep **Parallel searches at a time** at or under it. Ask Billy plans the same runs (`spec.splunk`).
 
 ### Re-partitioning by hour
 
@@ -457,6 +477,7 @@ None. The app makes no calls outside Cribl.
 
 ## Known Limitations
 
+* Migrate from Splunk is built and tested against an in-memory Cribl, not yet against a live Splunk search head. Job and pages depends on Cribl's Generic HTTP provider taking `${sid}`, `${offset}` and `${count}` in a GET URL. Splunk jobs left by a run expire on their own (`timeout`); the app doesn't delete them.
 * Retrying a Direct to Stream chunk that failed part-way can deliver some of its events twice. The Lake cache avoids this.
 * Cribl Search does not always report a result count, for example for send-only queries. Those chunks can't be flagged for the row limit.
 * The Lake cache works on Cribl.Cloud only.
@@ -500,6 +521,18 @@ None. The app makes no calls outside Cribl.
 ### Test query finds nothing on a Generic HTTP API dataset
 
 The query probably sets the API's time arguments to fixed dates (`startTime='2026-11-09T12:34:24Z'`). Search keeps only events inside the chunk's own window, so when those dates don't overlap the first chunk, Test query finds nothing, and every chunk of a run asks the API for the same range. Replace the dates with `{{earliest}}` and `{{latest}}` (New run's **Use time tokens** does it), or compute them with `earliestTime()` and `latestTime()`, so each search asks for its own window.
+
+### Test query or a chunk fails with "must be set to exact values by Provider"
+
+The dataset's Generic HTTP provider uses a variable the query doesn't set, so Cribl refuses the search. The message names it (for Exabeam, usually `exaFilter`). Add it to the query with the value the API needs, for example `exaFilter='m_collector_type=="Webhook"'`. New run's notice lists the provider's arguments the query doesn't set, and the Data step won't move on (**Still needed** names them) until the query sets them. The time arguments (`startTime`, `endTime`) are added for you.
+
+### Migrate from Splunk: "Splunk didn't return a search job id (sid)"
+
+The job dataset's endpoint didn't answer with a job. Check it is `POST /services/search/jobs` with `output_mode=json` and an empty data field, and that the token can run searches. Test query shows the error before a run starts.
+
+### Migrate from Splunk: chunks are flagged "Splunk found N events; M came through"
+
+Fewer events came through the pages than Splunk's job found. Check the results dataset's endpoint uses `offset` and `count`, and that the page size is at most the search head's `maxresultrows`. Re-run the flagged chunks from Validation.
 
 ### A Generic HTTP API run delivers the same events in every chunk
 
@@ -598,6 +631,7 @@ shared/       TypeScript shared by the UI, the backend and the tests
   suggest.ts    Recommended chunk sizing, sampling and chunk options
   limits.ts     Which deliveries the row limit cuts off, the API limit per request, which re-runs are safe
   httpProvider.ts  Generic HTTP providers: endpoint arguments, missing time arguments, the window-end stamp check
+  splunk.ts     Migrate from Splunk: SPL, the oneshot and job-and-pages queries, sid and status readers, the provider recipe
   datasetKinds.ts  Dataset kinds by type, and the provider label
   optimize.ts   Query tips from syntax and the size scan
   billy.ts      Billy (Cribl AI Copilot) requests, briefing and reply parsing
@@ -625,7 +659,7 @@ shared/       TypeScript shared by the UI, the backend and the tests
   datasets.ts   Delete rules and Lake name conflicts
 src/          React UI built with the Capra design system
   pages/        Runs, New run, Run detail, Schedules, Datasets, Search jobs, Cleanup, Settings, Help
-  components/   Job viewer, timeline, Tour, HelpTip and other shared pieces; flow/ has the animated diagrams
+  components/   Job viewer, timeline, Tour, HelpTip, SplunkPanel (Migrate from Splunk) and other shared pieces; flow/ has the animated diagrams
   lib/          API clients, app state, background searches, Cribl links
 tests/        Vitest suites, an in-memory Cribl (fakeCribl.ts), real Cribl responses (fixtures/), live tests (live/)
 scripts/      check-auth-mode.mjs (keeps the app's auth mode at legacy), check-leaks.mjs (no tokens, org hosts or home
@@ -684,7 +718,7 @@ npm run package    # build and pack build/search-splitter-<version>.tgz (bumps t
 |---|---|
 | App Name | Search Splitter |
 | App ID | search-splitter |
-| Version | 1.3.31 |
+| Version | 1.3.32 |
 | Author | David Maislin & Kevin Morris |
 | Support Model | community-built |
 | Support Label | Community Built |

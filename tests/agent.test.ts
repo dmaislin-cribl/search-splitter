@@ -97,6 +97,19 @@ describe('plan_run and start_run', () => {
     expect(out.result.warnings.join(' ')).toMatch(/Added the API's time arguments/);
     expect(out.result.warnings.join(' ')).not.toMatch(/ask the user first/);
   });
+  it('plans a Splunk migration from spec.splunk (paged: no API limit; oneshot: 50,000)', async () => {
+    const { ctx } = setup();
+    const paged = { mode: 'paged', spl: 'index=fw', dataset: 'splunk_job', statusDataset: 'splunk_status', resultsDataset: 'splunk_results' };
+    const out: any = await callTool(ctx, 'plan_run', { spec: { earliest: '-1d', chunk: '1h', delivery: 'export-lake', lakeDataset: 'fw_copy', splunk: paged } });
+    expect(out.status).toBe('ok');
+    const spec = out.result.startRunArgs.spec;
+    expect(spec.query).toMatch(/^dataset="splunk_results" \| extend _time=/);
+    expect(spec.sourceLimit).toBeUndefined();
+    expect(out.result.warnings.join(' ')).toMatch(/job and pages/);
+    const one: any = await callTool(ctx, 'plan_run', { spec: { earliest: '-1d', chunk: '1h', splunk: { mode: 'oneshot', spl: 'index=fw', dataset: 'splunkds' } } });
+    expect(one.result.startRunArgs.spec).toMatchObject({ sourceLimit: 50_000 });
+    expect(one.result.startRunArgs.spec.query).toMatch(/^dataset="splunkds" query='search index=fw/);
+  });
   it('plans without changing anything, using a given event count', async () => {
     const { ctx, store, cribl } = setup();
     const out = await callTool(ctx, 'plan_run', { spec: SPEC, events: 7_200_000 });

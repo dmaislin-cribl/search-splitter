@@ -1,6 +1,8 @@
 // Shared domain types. Imported by the UI (src/), the backend endpoints (backend/) and the tests,
 // so the browser and the server-side engine always agree on the shape of a run.
 
+import type { SplunkChunk, SplunkConfig } from './splunk.js';
+
 /** Where a run's engine executes. */
 export type EngineKind = 'backend' | 'browser';
 
@@ -65,6 +67,8 @@ export interface Chunk {
   maybeTruncated?: boolean;
   /** maybeTruncated because it reached the source's limit per request (config.sourceLimit), not Cribl's row limit. */
   sourceCapped?: boolean;
+  /** Migrate from Splunk, paged: the chunk's Splunk job and the pages read so far. */
+  splunk?: SplunkChunk;
   /** The count came from results the job kept, which stop at the row limit, so the real number is at
    * least this (export to lake with tee=true). The events themselves were all written. */
   countIsMinimum?: boolean;
@@ -490,6 +494,9 @@ export interface RunConfig {
    * Generic HTTP API such as Exabeam's Search API, 3,000 by default). A chunk that returns this many
    * was probably cut off by the API, whatever the delivery (shared/limits.ts `sourceCapped`). */
   sourceLimit?: number;
+  /** Migrate from Splunk (shared/splunk.ts): the SPL and the Generic HTTP datasets that read Splunk.
+   * oneshot runs use `query` as built from it; paged runs read each chunk's Splunk job a page at a time. */
+  splunk?: SplunkConfig;
   autoSplit: boolean;
   /** Smallest chunk auto-split may create, in seconds. */
   minChunkSeconds: number;

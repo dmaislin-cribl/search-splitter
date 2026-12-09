@@ -4,6 +4,7 @@ import { isUnstarted, launchOrder, leafChunks, splitChunk } from '../chunking.js
 import { isStalled, launchAllowance, progressDue, recordProgress, tuneFlow } from '../flow.js';
 import { keptResultsCapCount, retrySafe, rowLimitApplies, sourceCapped } from '../limits.js';
 import { chunkQuery, newCacheTag, writesAsItRuns } from '../query.js';
+import { readSid, readStatus, runPageSize } from '../splunk.js';
 import type { Chunk, Run, RunStatus } from '../types.js';
 import { type EngineDeps, LAUNCH_GRACE_MS, MAX_POLL_ERRORS, type PollErrors, backoffMs, errMessage, failAttempt, isQueryError, log, permissionFailure, permissionHint, queryErrorText } from './core.js';
 
@@ -14,7 +15,7 @@ export async function pollChunks(run: Run, deps: EngineDeps): Promise<void> {
     if (c.status === 'launching' && !c.jobId) {
       // Intent recorded but the job id never came back: the engine died during the launch.
       if ((c.launchedAt ?? 0) + LAUNCH_GRACE_MS > now) continue;
-      if (writesAsItRuns(run.config.delivery)) {
+      if (writesAsItRuns(run.config.delivery) && !(c.splunk && c.splunk.phase !== 'page')) {
         c.status = 'failed';
         c.completedAt = now;
         c.error = `The engine stopped while launching this chunk, so it may or may not have run and ${run.config.delivery === 'export' ? 'written events to the dataset' : 'sent events'}. Check the destination, then use Retry if needed.`;
@@ -86,6 +87,8 @@ export async function pollChunks(run: Run, deps: EngineDeps): Promise<void> {
         // Cribl canceled the job because its search queue was full: it never ran, so this is
         // throttling, not a failure of the chunk.
         delete c.jobId;
+        // A Splunk status or page search is part of an attempt already counted: don't give one back.
+        if (c.splunk && c.splunk.phase !== 'job') { c.attempts += 1; c.tries = (c.tries ?? 0) + 1; }
         throttle(run, c, now, run.chunks.filter((x) => x.status === 'running' || x.status === 'launching').length, reason);
       } else if (status === 'canceled') {
         failAttempt(run, c, now, reason, false);
@@ -141,6 +144,14 @@ async function handleStall(run: Run, c: PollErrors, now: number, deps: EngineDep
 async function completeChunk(run: Run, c: Chunk, deps: EngineDeps): Promise<void> {
   const now = deps.now();
   const { delivery, rowLimit } = run.config;
+  // Migrate from Splunk, paged: the job and status phases only move the chunk on to its next phase.
+  const paged = run.config.splunk?.mode === 'paged';
+  if (paged && c.splunk && c.splunk.phase !== 'page') {
+    await splunkControlDone(run, c, deps);
+    return;
+  }
+  // A page: count this page alone, then add it to the chunk's total (splunkPageDone).
+  if (paged && c.splunk) for (const k of PAGE_FIELDS) delete c[k];
   if (delivery === 'direct') {
     const m = await deps.api.sendMetrics(c.jobId!);
     if (m?.bytesIn !== undefined) c.bytesRead = m.bytesIn;
@@ -178,11 +189,14 @@ async function completeChunk(run: Run, c: Chunk, deps: EngineDeps): Promise<void
     if (read.bytes !== undefined) c.bytesRead = read.bytes; else delete c.bytesRead;
     if (read.events !== undefined) c.eventsScanned = read.events; else delete c.eventsScanned;
   }
+  if (paged && c.splunk && splunkPageDone(run, c, now)) return;
+  const shortOfSplunk = paged && c.maybeTruncated === true;
   // Lake: counts come from the verify step, which reads the cache itself.
-  // The row limit caps what a job keeps, not what export writes (shared/limits.ts).
-  const atLimit = rowLimit > 0 && c.eventCount !== undefined && c.eventCount >= rowLimit;
+  // The row limit caps what a job keeps, not what export writes (shared/limits.ts). Splunk pages are
+  // sized under it, so their total can pass it.
+  const atLimit = !paged && rowLimit > 0 && c.eventCount !== undefined && c.eventCount >= rowLimit;
   const bySource = sourceCapped(run.config, c.eventCount ?? c.sentCount);
-  c.maybeTruncated = (atLimit && rowLimitApplies(run.config)) || bySource;
+  c.maybeTruncated = (atLimit && rowLimitApplies(run.config)) || bySource || shortOfSplunk;
   if (bySource) c.sourceCapped = true; else delete c.sourceCapped;
   c.countIsMinimum = atLimit && keptResultsCapCount(run.config);
   if (!c.countIsMinimum) delete c.countIsMinimum;
@@ -206,6 +220,107 @@ async function completeChunk(run: Run, c: Chunk, deps: EngineDeps): Promise<void
   if (c.countIsMinimum) {
     log(run, now, 'info', `The search job kept only the first ${c.eventCount?.toLocaleString()} results (tee=true), so at least that many events were exported. The export itself wrote every event${run.config.export?.tag ? '; the exact count follows when the run finishes' : ''}.`, c.id);
   }
+}
+
+const PAGE_FIELDS = ['eventCount', 'sentCount', 'droppedCount', 'writtenCount', 'bytesRead', 'eventsScanned'] as const;
+
+/** Migrate from Splunk, paged: the job phase gave the sid, or the status phase says whether Splunk is done. */
+async function splunkControlDone(run: Run, c: Chunk, deps: EngineDeps): Promise<void> {
+  const now = deps.now();
+  const st = c.splunk!;
+  const s = run.config.splunk!;
+  let rows: Record<string, unknown>[] = [];
+  try {
+    rows = (await deps.api.results(c.jobId!, 5)).rows;
+  } catch (e) {
+    failAttempt(run, c, now, `Could not read the Splunk ${st.phase === 'job' ? 'search job id' : 'job status'}: ${errMessage(e)}`, true);
+    return;
+  }
+  const next = (phase: 'wait' | 'page', notBefore?: number) => {
+    st.phase = phase;
+    c.status = 'pending';
+    c.jobStatus = phase === 'wait' ? 'waiting for Splunk' : 'reading pages';
+    delete c.jobId;
+    if (notBefore) c.notBefore = notBefore; else delete c.notBefore;
+  };
+  if (st.phase === 'job') {
+    const sid = readSid(rows);
+    if (!sid) {
+      failAttempt(run, c, now, `Splunk didn't return a search job id (sid). Check that ${s.dataset} creates a job (POST /services/search/jobs with output_mode=json and no data field).`, true);
+      return;
+    }
+    Object.assign(st, { sid, offset: 0, pages: 0, total: {}, jobs: [], since: now });
+    log(run, now, 'info', `Splunk search job ${sid} started.`, c.id);
+    next(s.statusDataset ? 'wait' : 'page');
+    return;
+  }
+  const status = readStatus(rows);
+  if (!status) {
+    failAttempt(run, c, now, `Could not read the Splunk job's status from ${s.statusDataset}. It should return the job's entry (isDone, resultCount): GET /services/search/v2/jobs/\${sid}?output_mode=json with data field entry.`, true);
+    return;
+  }
+  if (status.failed) {
+    failAttempt(run, c, now, `Splunk: ${status.failed}`, true);
+    return;
+  }
+  if (!status.done) {
+    if (now - (st.since ?? now) > run.config.jobTimeoutMinutes * 60_000) {
+      failAttempt(run, c, now, `Splunk's search job ${st.sid} didn't finish within ${run.config.jobTimeoutMinutes} minutes.`, true);
+      return;
+    }
+    next('wait', now + SPLUNK_WAIT_MS);
+    return;
+  }
+  if (status.resultCount !== undefined) st.expected = status.resultCount;
+  log(run, now, 'info', `Splunk finished the search${st.expected !== undefined ? `: ${st.expected.toLocaleString()} events` : ''}; reading them ${runPageSize(run.config).toLocaleString()} at a time.`, c.id);
+  next('page');
+}
+
+/** How long to wait between Splunk job status checks. */
+const SPLUNK_WAIT_MS = 10_000;
+
+/**
+ * Migrate from Splunk, paged: adds the finished page to the chunk's total. Returns true when another
+ * page follows (the chunk goes back to pending), false on the last page (the chunk completes).
+ */
+function splunkPageDone(run: Run, c: Chunk, now: number): boolean {
+  const st = c.splunk!;
+  const t = (st.total ??= {});
+  const page = { events: c.eventCount, sent: c.sentCount, dropped: c.droppedCount, written: c.writtenCount, bytes: c.bytesRead, scanned: c.eventsScanned };
+  for (const [k, v] of Object.entries(page) as Array<[keyof typeof page, number | undefined]>) if (v !== undefined) t[k] = (t[k] ?? 0) + v;
+  st.pages = (st.pages ?? 0) + 1;
+  st.jobs = [...(st.jobs ?? []), c.jobId!].slice(-50);
+  const d = run.config.delivery;
+  const got = d === 'lake' ? page.written : d === 'direct' ? (page.sent === undefined ? undefined : page.sent + (page.dropped ?? 0)) : page.events;
+  const size = runPageSize(run.config);
+  const offset = st.offset ?? 0;
+  // The chunk shows what all its pages delivered so far.
+  c.eventCount = t.events; c.sentCount = t.sent; c.droppedCount = t.dropped; c.writtenCount = t.written; c.bytesRead = t.bytes; c.eventsScanned = t.scanned;
+  for (const k of PAGE_FIELDS) if (c[k] === undefined) delete c[k];
+  let more: boolean;
+  if (st.expected !== undefined) more = offset + size < st.expected;
+  else if (got === undefined) {
+    failAttempt(run, c, now, 'Could not tell how many events the Splunk page had, so the next page is unknown.', retrySafe(run));
+    return true;
+  } else more = got >= size;
+  if (more) {
+    st.offset = offset + size;
+    c.status = 'pending';
+    c.jobStatus = 'reading pages';
+    delete c.jobId;
+    if (st.pages % 10 === 0) log(run, now, 'info', `Read ${st.pages} pages from Splunk (${(st.offset).toLocaleString()} events so far).`, c.id);
+    return true;
+  }
+  const delivered = d === 'lake' ? t.written : d === 'direct' ? t.sent : t.events;
+  if (st.expected !== undefined) {
+    c.check = { ...c.check, source: st.expected };
+    if (delivered !== undefined && delivered < st.expected) {
+      c.maybeTruncated = true;
+      log(run, now, 'warn', `Splunk found ${st.expected.toLocaleString()} events; ${delivered.toLocaleString()} came through its ${st.pages} pages.`, c.id);
+    }
+  }
+  log(run, now, 'info', `Read all ${st.pages} ${st.pages === 1 ? 'page' : 'pages'} of Splunk job ${st.sid}${delivered !== undefined ? ` (${delivered.toLocaleString()} events)` : ''}.`, c.id);
+  return false;
 }
 
 /** Replaces `c` with two halves. Returns false when the chunk is already at the minimum size. */
@@ -304,23 +419,37 @@ export async function launchChunks(run: Run, deps: EngineDeps): Promise<void> {
     batch.push(c);
   }
   if (!batch.length) return;
+  // Migrate from Splunk, paged: the next phase of a chunk's Splunk job (status, next page) is part of
+  // the same attempt, with the same Lake tag; a new attempt starts at the job phase.
+  const paged = run.config.splunk?.mode === 'paged';
+  const continuing = new Set<Chunk>();
   for (const c of batch) {
-    c.attempts += 1;
-    c.tries = Math.max((c.tries ?? 0) + 1, c.attempts);
+    if (paged && c.splunk && !c.splunk.retry) continuing.add(c);
+    else {
+      c.attempts += 1;
+      c.tries = Math.max((c.tries ?? 0) + 1, c.attempts);
+      if (run.config.delivery === 'lake' || (run.config.delivery === 'export' && run.config.export?.tag)) c.cacheTag = newCacheTag(run.id, c.id, c.tries);
+      if (paged) {
+        if (c.splunk) delete c.splunk.retry;
+        else c.splunk = { phase: 'job' };
+      }
+    }
     c.status = 'launching';
     c.launchedAt = now0;
     delete c.jobId;
     delete c.error;
-    if (run.config.delivery === 'lake' || (run.config.delivery === 'export' && run.config.export?.tag)) c.cacheTag = newCacheTag(run.id, c.id, c.tries);
   }
   /** Gives a picked chunk back, unlaunched. */
   const unpick = (c: PollErrors, notBefore?: number) => {
     if (c.status !== 'launching' || c.jobId) return;
-    c.attempts -= 1;
-    if (c.tries) c.tries -= 1;
+    if (!continuing.has(c)) {
+      c.attempts -= 1;
+      if (c.tries) c.tries -= 1;
+      delete c.cacheTag;
+      if (c.splunk?.phase === 'job') delete c.splunk;
+    }
     c.status = 'pending';
     delete c.launchedAt;
-    delete c.cacheTag;
     if (notBefore) c.notBefore = notBefore;
   };
   if (deps.checkpoint) {
@@ -352,6 +481,7 @@ export async function launchChunks(run: Run, deps: EngineDeps): Promise<void> {
       if (e instanceof ApiError && (e.status === 429 || e.status === 503)) {
         // Cribl Search is limiting new searches. Not the chunk's fault: give the attempt back.
         giveBack(i + 1);
+        if (continuing.has(c)) { c.attempts += 1; c.tries = (c.tries ?? 0) + 1; } // throttle gives back an attempt this launch didn't take
         throttle(run, c, now, inFlight, undefined, e.retryAfterMs);
         return; // don't hammer the API with more launches this step
       }

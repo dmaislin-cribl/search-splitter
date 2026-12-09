@@ -7,8 +7,9 @@ import type { Sample } from '../../shared/suggest';
  * Cribl spent searching. Falls back to a plain count when adding up _raw lengths fails (some sources
  * have no _raw). Throws when the search fails, times out, or `isCurrent` turns false (superseded).
  */
-export async function measureWindow(api: CriblApi, query: string, earliest: number, latest: number, isCurrent: () => boolean): Promise<Sample> {
-  let q = sizeQuery(query);
+export async function measureWindow(api: CriblApi, query: string, earliest: number, latest: number, isCurrent: () => boolean, exact?: string): Promise<Sample> {
+  // `exact`: a count query that already returns `events` (Migrate from Splunk counts with Splunk).
+  let q = exact ?? sizeQuery(query);
   for (let attempt = 0; ; attempt++) {
     const t0 = Date.now();
     const id = await api.createJob(q, earliest, latest);
@@ -29,7 +30,7 @@ export async function measureWindow(api: CriblApi, query: string, earliest: numb
       };
     } catch (err) {
       await api.cancelJob(id).catch(() => undefined);
-      if (attempt === 0 && isCurrent() && q !== countQuery(query) && !/longer than/.test(String(err))) {
+      if (attempt === 0 && !exact && isCurrent() && q !== countQuery(query) && !/longer than/.test(String(err))) {
         q = countQuery(query);
         continue;
       }

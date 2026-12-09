@@ -9,12 +9,27 @@
 //   direct          what the send operator reported delivering
 //   search          the results the chunk's job kept
 
+import { chunkSourceQuery } from './historySource.js';
 import { trimTrailingPipe } from './query.js';
+import { splunkCountQuery } from './splunk.js';
 import type { Chunk, CountCheck, LateCheck, Run } from './types.js';
 
 /** Counting one chunk's window. The user's query as written, without export/send, tags or fields. */
 export function sourceCountQuery(query: string): string {
   return `${trimTrailingPipe(query)} | summarize n=count()`;
+}
+
+/**
+ * The count search for one chunk's window. Migrate from Splunk counts with Splunk (`| stats count`),
+ * since a oneshot call stops at maxresultrows; paged runs take Splunk's resultCount from the job
+ * instead (Chunk.check.source), so they never get here when the status dataset is set.
+ */
+export function chunkCountQuery(config: Run['config'], c: Chunk): string {
+  if (config.splunk) {
+    if (config.splunk.mode === 'paged') throw new Error('Counting a Splunk job + pages run needs its status dataset, which reports Splunk\'s own count.');
+    return splunkCountQuery(config.splunk);
+  }
+  return sourceCountQuery(chunkSourceQuery(config, c));
 }
 
 /** How many times a count search is tried before the chunk's check gives up. */

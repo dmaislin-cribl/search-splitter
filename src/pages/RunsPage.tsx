@@ -62,6 +62,7 @@ const ICONS: Record<TemplateId, ReactNode> = {
   backfill: <Stream />,
   stage: <Database />,
   migrate: <Lakehouse />,
+  splunk: <Upload />,
   repartition: <PartitionOutlined />,
   'export-lake': <Upload />,
   summarize: <Search />,

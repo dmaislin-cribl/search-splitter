@@ -23,7 +23,7 @@ export const WELCOME_WHY: Array<{ title: string; body: string }> = [
 ];
 
 export const WELCOME_STEPS: Array<{ title: string; body: string }> = [
-  { title: 'Pick the data', body: 'Write one query, or pick one or more datasets: Lake, Lakehouse, S3, a Generic HTTP API (the app passes each chunk\'s time range to the API) or any federated source Cribl Search can read.' },
+  { title: 'Pick the data', body: 'Write one query, or pick one or more datasets: Lake, Lakehouse, S3, a Generic HTTP API (the app passes each chunk\'s time range to the API), Splunk (its search head or a DDSS or SmartStore archive) or any federated source Cribl Search can read.' },
   { title: 'Plan the chunks', body: 'Recommended chunks measures the data and picks a size, or you set a time window or a target number of results.' },
   { title: 'Run the searches', body: 'Chunks run in parallel on Cribl Search, now or on a schedule, with retries, pause, resume and resize.' },
   { title: 'Validate', body: 'Optionally collect everything in a temporary Lake cache and compare its totals with the source before anything is delivered.' },

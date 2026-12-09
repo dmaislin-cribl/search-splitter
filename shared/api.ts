@@ -222,8 +222,26 @@ export interface SearchJobInfo {
 
 const ms = (v: unknown): number | undefined => (typeof v === 'number' && v > 0 ? v : undefined);
 
+/**
+ * Why a job failed: `completionInfo`, else `errorStateConfig.errors[].message`, where Cribl puts errors
+ * it raises before the search runs (live 2026-12-09: a Generic HTTP provider variable the query doesn't
+ * set, "The following parameters must be set to exact values by Provider X: city").
+ */
+export function jobError(item: Record<string, unknown> | undefined): string | undefined {
+  const info = item?.completionInfo;
+  if (info !== undefined && info !== null && info !== '') return typeof info === 'string' ? info : JSON.stringify(info);
+  const errs = (item?.errorStateConfig as { errors?: Array<{ message?: unknown }> } | undefined)?.errors;
+  const msgs = Array.isArray(errs) ? errs.map((e) => (typeof e?.message === 'string' ? e.message.replace(/^Error running search:\s*/, '') : '')).filter(Boolean) : [];
+  if (!msgs.length) return undefined;
+  return [...new Set(msgs)].map((m) => {
+    const unset = m.match(/must be set to exact values by Provider\s+(\S+):\s*(.+)$/);
+    if (!unset) return m;
+    const names = unset[2].split(/\s*,\s*/).filter(Boolean);
+    return `${m}. The query must set ${names.join(' and ')} for provider ${unset[1]}, for example ${names.map((n) => `${n}='…'`).join(' ')}.`;
+  }).join(' ');
+}
+
 export function toJobInfo(item: Record<string, unknown>): SearchJobInfo {
-  const info = item.completionInfo;
   return {
     id: String(item.id ?? ''),
     query: String(item.query ?? ''),
@@ -237,7 +255,7 @@ export function toJobInfo(item: Record<string, unknown>): SearchJobInfo {
     created: ms(item.timeCreated),
     started: ms(item.timeStarted),
     completed: ms(item.timeCompleted),
-    completionInfo: info === undefined || info === null ? undefined : typeof info === 'string' ? info : JSON.stringify(info),
+    completionInfo: jobError(item),
     raw: item,
   };
 }
@@ -293,9 +311,8 @@ export class CriblApi {
     try {
       const res = await this.call(this.job(id));
       if (!res.ok) return undefined;
-      const info = (await res.json())?.items?.[0]?.completionInfo;
-      if (!info) return undefined;
-      return typeof info === 'string' ? info : JSON.stringify(info).slice(0, 400);
+      const info = jobError((await res.json())?.items?.[0]);
+      return info?.slice(0, 400);
     } catch {
       return undefined;
     }

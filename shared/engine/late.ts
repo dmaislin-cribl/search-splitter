@@ -1,10 +1,9 @@
 // Late recount: some minutes after a run finishes, count each completed chunk's window again and
 // report the chunks that gained events (data indexed after the run read it). Reports only: the run
 // never resends, because a chunk can't be re-run without delivering its events a second time.
-import { chunkSourceQuery } from '../historySource.js';
 import { ApiError, isTerminalJobStatus } from '../api.js';
 import { leafChunks } from '../chunking.js';
-import { chunksToRecount, describeLate, lateBaseline, LATE_RECOUNT_MAX_MINUTES, sourceCountQuery } from '../countCheck.js';
+import { chunksToRecount, describeLate, lateBaseline, LATE_RECOUNT_MAX_MINUTES, chunkCountQuery } from '../countCheck.js';
 import type { Run, RunStatus } from '../types.js';
 import { isQueueFull } from './chunks.js';
 import { type EngineDeps, errMessage, log } from './core.js';
@@ -75,7 +74,7 @@ export async function runLateRecount(run: Run, deps: EngineDeps): Promise<void> 
     const k = (c.late ??= {});
     k.tries = (k.tries ?? 0) + 1;
     try {
-      k.jobId = await deps.api.createJob(sourceCountQuery(chunkSourceQuery(run.config, c)), c.earliest, c.latest);
+      k.jobId = await deps.api.createJob(chunkCountQuery(run.config, c), c.earliest, c.latest);
       inFlight++;
     } catch (e) {
       k.error = errMessage(e);
