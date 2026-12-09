@@ -89,8 +89,8 @@ describe('native stream (recorded from cribl_copilot)', () => {
     }
     expect(tools.find((x) => x.id === 'start_run')!.schema.required).toEqual(['planId']);
     expect(tools.find((x) => x.id === 'pause_run')!.description).toMatch(/approval card/);
-    expect(json.length).toBeLessThan(30_000); // 69 KB before planId
-    expect(JSON.stringify(nativeRequest([], 's', 't')).length).toBeLessThan(31_000);
+    expect(json.length).toBeLessThan(40_000); // 72 KB before planId (1.3.26); toolsets bring it under 20 KB in phase 5
+    expect(JSON.stringify(nativeRequest([], "s", "t")).length).toBeLessThan(41_000);
   });
 
   it('cuts long results to what Billy keeps', () => {

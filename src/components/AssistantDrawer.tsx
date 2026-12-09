@@ -13,6 +13,9 @@ import { newRunId } from '../../shared/runs';
 import { toolContext } from '../lib/actions';
 import { api, store } from '../lib/clients';
 import { pageNote } from '../lib/pageNote';
+import { savePref } from '../lib/collapse';
+import { currentUserKey } from '../lib/env';
+import { fmtAgo } from '../lib/format';
 import { friendlyError, ReplyText } from './BillyDrawer';
 
 const APP_ID = window.CRIBL_APP_ID ?? 'search-splitter';
@@ -30,8 +33,12 @@ type Turn =
   | { kind: 'approval'; approval: Approval; state: ApprovalState; error?: string; links: AppLink[] }
   | { kind: 'error'; text: string };
 
+/** "What happened since" is offered when the user was away at least this long. */
+const AWAY_MS = 30 * 60_000;
+
 const STARTERS = [
   { label: 'What is running right now?', prompt: 'What runs are going right now, and how far along are they?' },
+  { label: 'Is everything healthy?', prompt: 'Is the app healthy? Check the engine, API errors, runs waiting on someone and the search queue.' },
   { label: 'Backfill to Stream', prompt: 'Help me backfill the last 30 days of a dataset to a Stream Worker Group.' },
   { label: 'Migrate to Lakehouse', prompt: 'Help me migrate a Lake dataset into a new Lakehouse dataset. Which engine size do I need?' },
   { label: 'Schedule a daily run', prompt: 'Set up a schedule that sends yesterday\'s data to Stream every day.' },
@@ -94,6 +101,22 @@ export default function AssistantDrawer({ isOpen, onClose }: { isOpen: boolean; 
 
   useEffect(() => () => abort.current?.abort(), []);
 
+  // "While you were away": when the drawer opens, the last time this user opened it.
+  const [awaySince, setAwaySince] = useState<number>();
+  useEffect(() => {
+    if (!isOpen) return;
+    let live = true;
+    void (async () => {
+      const prefs = await store.userPrefs(await currentUserKey()).catch(() => undefined);
+      const seen = prefs?.billySeenAt;
+      if (live && seen && Date.now() - seen >= AWAY_MS) setAwaySince((s) => s ?? seen);
+      await savePref((p) => ({ ...p, billySeenAt: Date.now() })).catch(() => undefined);
+    })();
+    return () => {
+      live = false;
+    };
+  }, [isOpen]);
+
   function newLoop(): AgentLoop {
     const session = newUuid();
     const native = new CriblCopilotTransport((body, signal) => api.billyAgent('cribl_copilot', body, APP_ID, signal), session, newUuid);
@@ -101,7 +124,7 @@ export default function AssistantDrawer({ isOpen, onClose }: { isOpen: boolean; 
     return new AgentLoop({
       transport: new FallbackTransport(native, text),
       readOnly: (name) => findTool(name)?.readOnly ?? true,
-      runTool: async (name, args, confirm) => callTool({ ...(await toolContext()), plans: plans.current }, name, args, confirm),
+      runTool: async (name, args, confirm) => callTool({ ...(await toolContext()), plans: plans.current, appId: APP_ID }, name, args, confirm),
       onEvent: (e) => {
         if (e.type === 'status') setBusy(e.text);
         else if (e.type === 'turn' && e.calls.length) setBusy(`Running ${[...new Set(e.calls.map((c) => titleOf(c.name)))].join(', ')}…`);
@@ -204,10 +227,17 @@ export default function AssistantDrawer({ isOpen, onClose }: { isOpen: boolean; 
           {turns.length === 0 && (
             <div className="stack-md">
               <Text as="p">
-                Billy can use everything in Search Splitter: list and explain runs, plan a run with an estimate and the right chunk size, start it,
-                pause, resume, resize, retry or stop it, send a Lake cache, size and create a Lakehouse engine, and create or change schedules and
-                settings. He knows which page you are on. Every change is a card you approve first, and he cannot delete anything.
+                Billy can use everything in Search Splitter: list and explain runs, their chunks, logs and validation; plan a run, start it or run
+                one again; pause, resume, resize, retry, re-run chunks or stop it; send a Lake cache and clean up Stream Routes; look at search
+                jobs and their results, run a quick search, cancel a job; read the app&apos;s logs and health, and sum up what happened while you
+                were away; size and create a Lakehouse engine; and create or change schedules and settings. He knows which page you are on. Every
+                change is a card you approve first, and he cannot delete anything.
               </Text>
+              {awaySince && (
+                <RecommendedAction leadingIcon={Lightbulb} onClick={() => void send(`What happened since ${new Date(awaySince).toISOString()} (my last visit, ${fmtAgo(awaySince)})? Summarize what finished, failed or is waiting on me.`)}>
+                  {`What happened since your last visit (${fmtAgo(awaySince)})?`}
+                </RecommendedAction>
+              )}
               {STARTERS.map((s) => (
                 <RecommendedAction key={s.label} leadingIcon={Lightbulb} onClick={() => void send(s.prompt)}>
                   {s.label}

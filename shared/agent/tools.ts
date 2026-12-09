@@ -21,9 +21,9 @@ import { alertEvents, NOTIFY_TYPES, pickableTargets } from '../notify.js';
 import { describeTargetForm, TARGET_TYPE_INFO, targetBody, validateTargetForm, type TargetForm } from '../notifyTargets.js';
 import type { CriblApi } from '../api.js';
 import { countChunks, isUnstarted, leafChunks, chunkLabel } from '../chunking.js';
-import { issueCommand, saveNewPartRuns, saveNewRun, type CommandDeps } from '../commands.js';
+import { issueCommand, saveNewPartRuns, saveNewRun } from '../commands.js';
 import { approvalReasons, costPreview, fmtHours, fmtTB, streamCopies } from '../cost.js';
-import { configFromTemplate, defaultRange } from '../templates.js';
+import { configFromTemplate, defaultRange, templateFromConfig, type RunTemplate } from '../templates.js';
 import { checkQuery, countQuery, sizeQuery } from '../query.js';
 import { chunkQueries, runReport } from '../report.js';
 import { findOverlaps, newRunId, splitIntoParts, validateConfig } from '../runs.js';
@@ -51,6 +51,8 @@ import { ENGINE_ID } from '../query.js';
 import { ENGINE_SIZES, ENGINE_SIZE_INFO, type EngineSize } from '../types.js';
 import type { CommandType, EngineKind, Run, RunConfig, Settings } from '../types.js';
 import { configFromSpec, parseChunk, parseTime, SPEC_DELIVERIES, type RunSpec } from './spec.js';
+import { OPS_TOOLS } from './opsTools.js';
+import { confirmFirst, deps, fail, isOutcome, iso, loadRun, nowMs, num, ok, str } from './kit.js';
 
 export interface ToolContext {
   api: CriblApi;
@@ -66,6 +68,8 @@ export interface ToolContext {
    * whole spec, so Billy's tool list doesn't repeat the spec schema four times.
    */
   plans?: Map<string, RunSpec>;
+  /** The app's id as the platform gives it (window.CRIBL_APP_ID), to tell this app's search jobs apart. */
+  appId?: string;
 }
 
 export type ToolOutcome =
@@ -84,31 +88,6 @@ export interface AgentTool {
   run(ctx: ToolContext, args: Json, opts: { confirm: boolean }): Promise<ToolOutcome>;
 }
 
-const ok = (result: unknown, message?: string): ToolOutcome => ({ status: 'ok', result, message });
-const fail = (error: string, details?: unknown): ToolOutcome => ({ status: 'error', error, details });
-const confirmFirst = (summary: string[], proposal?: unknown): ToolOutcome => ({
-  status: 'needs_confirmation',
-  summary,
-  proposal,
-  hint: 'Nothing has changed yet. Show these lines to the user, and call the same tool again with the same arguments and confirm: true only after they agree.',
-});
-
-const nowMs = (ctx: ToolContext) => ctx.now?.() ?? Date.now();
-const iso = (sec: number) => new Date(sec * 1000).toISOString().replace('.000Z', 'Z');
-const num = (n: number | undefined) => (n === undefined ? undefined : Math.round(n).toLocaleString('en-US'));
-const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
-
-function deps(ctx: ToolContext): CommandDeps {
-  return { api: ctx.api, store: ctx.store, now: ctx.now, user: ctx.user, wake: ctx.wake };
-}
-
-async function loadRun(ctx: ToolContext, args: Json): Promise<Run | ToolOutcome> {
-  const id = str(args.runId);
-  if (!id) return fail('Give runId. Use list_runs to find it.');
-  const run = await ctx.store.getRun(id);
-  return run ?? fail(`No run with id ${id}. Use list_runs to find it.`);
-}
-const isOutcome = (x: unknown): x is ToolOutcome => !!x && typeof x === 'object' && 'status' in x && !('v' in x);
 
 function destination(c: RunConfig): string {
   switch (c.delivery) {
@@ -438,9 +417,21 @@ async function planTemplate(ctx: ToolContext, args: Json): Promise<Plan | ToolOu
   const id = str(args.templateId);
   const t = id ? await ctx.store.getTemplate(id) : undefined;
   if (!t) return fail(`No template ${id ?? ''}. Use list_templates.`);
+  return planFromTemplate(ctx, t, args);
+}
+
+/** run_again: an earlier run's settings as a template, over the same range unless earliest/latest are given. */
+async function planRunAgain(ctx: ToolContext, args: Json): Promise<Plan | ToolOutcome> {
+  const run = await loadRun(ctx, args);
+  if (isOutcome(run)) return run;
+  const t = templateFromConfig(run.config, { name: run.config.name, now: nowMs(ctx) });
+  return planFromTemplate(ctx, t, args, { earliest: run.config.earliest, latest: run.config.latest });
+}
+
+async function planFromTemplate(ctx: ToolContext, t: RunTemplate, args: Json, fixed?: { earliest: number; latest: number }): Promise<Plan | ToolOutcome> {
   const settings = await ctx.store.settings();
   const nowSec = Math.floor(nowMs(ctx) / 1000);
-  const range = defaultRange(t, floorHour(nowSec));
+  const range = fixed ?? defaultRange(t, floorHour(nowSec));
   const earliest = args.earliest !== undefined ? parseTime(args.earliest as string, nowSec) : range.earliest;
   const latest = args.latest !== undefined ? parseTime(args.latest as string, nowSec) : range.latest;
   const errors: string[] = [];
@@ -1218,6 +1209,33 @@ export const AGENT_TOOLS: AgentTool[] = [
       return ok({ changed: lines, ignored }, 'Settings saved.');
     },
   },
+  {
+    name: 'run_again',
+    title: 'Run again',
+    description: 'Start a new run with an earlier run\'s settings (query, delivery, destinations, chunk size, alerts), over the same range unless earliest/latest are given, and optionally a new name. Same checks as start_run; delivering the same range again needs acknowledgeOverlap.',
+    readOnly: false,
+    inputSchema: {
+      type: 'object',
+      required: ['runId'],
+      properties: {
+        runId: { type: 'string' },
+        earliest: { type: 'string' },
+        latest: { type: 'string' },
+        name: { type: 'string' },
+        splitParts: { type: 'boolean' },
+        approve: { type: 'boolean' },
+        acknowledgeOverlap: { type: 'boolean' },
+        acknowledgeSecrets: { type: 'boolean' },
+      },
+    },
+    async run(ctx, args, { confirm }) {
+      const p = await planRunAgain(ctx, args);
+      if (isOutcome(p)) return p;
+      const { confirm: _c, ...again } = args;
+      return startPlanned(ctx, args, confirm, p, { runAgainArgs: again });
+    },
+  },
+  ...OPS_TOOLS,
 ];
 
 export function findTool(name: string): AgentTool | undefined {

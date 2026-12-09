@@ -309,7 +309,7 @@ export class FakeCribl {
         return json({ metrics: { sendMetrics: { eventsOut: job.plan.sent, droppedEvents: job.plan.dropped ?? 0 } } });
       }
       if (sub === '/results') return new Response(this.results(job));
-      if (sub === '') return json({ items: [{ id: job.id, completionInfo: job.plan.reason }] });
+      if (sub === '') return json({ items: [{ id: job.id, query: job.query, status: job.status, user: 'search-splitter', appId: 'search-splitter', completionInfo: job.plan.reason }] });
     }
 
     // ---- Lake datasets

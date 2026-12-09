@@ -3,6 +3,24 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.27
+
+- **Ask Billy covers runs, search jobs, logs and health.** New tools (phase 2 of the agentic plan):
+  - **Runs:** one chunk (`get_chunk`), a run's log by level, chunk or text (`get_run_logs`), the Validation checks
+    (`validate_run`), re-run chosen chunks (`rerun_chunks`; the card says when that sends duplicates), refresh counts,
+    clean up a finished run's Stream Routes (`stream_cleanup`), and run an earlier run again (`run_again`).
+  - **Search jobs:** Search history, this app's searches or everyone's (`list_search_jobs`); one job with its counts and the
+    run it belongs to; a page of a job's results; a quick read-only search (`run_search`, export and send removed); and
+    cancel a job.
+  - **Logs and health:** the Logs page (`search_logs`), the Health page (`get_health`), and a digest of what happened since
+    a time (`get_activity`).
+- **While you were away.** Open Ask Billy after 30 minutes or more and it offers **What happened since your last visit**.
+  There's also an **Is everything healthy?** starter.
+- Text that comes from Cribl data or logs is marked as data in tool results, so Billy doesn't take instructions from it.
+- The same tools are on the agent endpoint for outside AI clients, except `run_search` and the Cribl part of `search_logs`,
+  which need the app's chat.
+- Tested live: `npm run eval:billy` passes 11 of 11 prompts (4 to 21 seconds each).
+
 ## 1.3.26
 
 - **Ask Billy uses Cribl's native tool calling.** Billy (the `cribl_copilot` agent) now gets the app's tools as real tools

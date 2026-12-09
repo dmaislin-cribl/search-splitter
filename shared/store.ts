@@ -231,6 +231,8 @@ export interface UserPrefs {
   collapsed?: Record<string, boolean>;
   /** Diagram sizes this user picked, by place: "small", "medium", "large", "full", or a slider width in pixels ("1080"). */
   sizes?: Record<string, string>;
+  /** When this user last opened Ask Billy (epoch ms), for "What happened since". */
+  billySeenAt?: number;
 }
 
 /** Whether the welcome page opens by itself: the first time, then only if the user asked for it. */

@@ -6,7 +6,7 @@ import type { UserPrefs } from '../../shared/store';
 import { parseSize, type PanelSize } from './panelSize';
 export * from './panelSize';
 
-async function savePref(change: (p: UserPrefs) => UserPrefs): Promise<void> {
+export async function savePref(change: (p: UserPrefs) => UserPrefs): Promise<void> {
   const u = await currentUserKey();
   const p = await store.userPrefs(u).catch(() => ({}) as UserPrefs);
   await store.saveUserPrefs(u, change(p));

@@ -988,9 +988,17 @@ export default function DocsPage() {
           <strong>Ask Billy</strong> (in the navigation) can use everything in the app from a prompt. It can:
         </p>
         <ul>
-          <li>list and explain runs, and read their reports and chunk queries;</li>
-          <li>plan a run with an estimate and the recommended chunk size, then start it;</li>
-          <li>pause, resume, resize, retry or stop a run, and deliver a Lake cache (or redeliver only its failed batches);</li>
+          <li>list and explain runs, and read their reports, chunk queries, single chunks, logs and Validation checks;</li>
+          <li>plan a run with an estimate and the recommended chunk size, then start it, or run an earlier run again;</li>
+          <li>
+            pause, resume, resize, retry or stop a run, re-run chosen chunks (the card says when that sends duplicates), refresh counts, clean
+            up a finished run&apos;s Stream Routes, and deliver a Lake cache (or redeliver only its failed batches);
+          </li>
+          <li>list Search history (this app&apos;s searches or everyone&apos;s), open a job and page through its results, run a quick read-only search, and cancel a job;</li>
+          <li>
+            search the app&apos;s logs, check its health, and sum up what happened while you were away. When you open Ask Billy after 30 minutes
+            or more, it offers <strong>What happened since your last visit</strong>.
+          </li>
           <li>size and create Lakehouse engines;</li>
           <li>create, change, or turn schedules and settings on and off.</li>
         </ul>

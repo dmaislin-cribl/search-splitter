@@ -46,6 +46,12 @@ const PAGE_LINKS: Record<string, AppLink> = {
   update_settings: { label: 'Settings', to: '/settings' },
   list_datasets: { label: 'Explore', to: '/explore' },
   create_notification_target: { label: 'Settings', to: '/settings' },
+  list_search_jobs: { label: 'Search jobs', to: '/jobs' },
+  get_search_job: { label: 'Search jobs', to: '/jobs' },
+  cancel_search_job: { label: 'Search jobs', to: '/jobs' },
+  search_logs: { label: 'Logs', to: '/logs' },
+  get_health: { label: 'Health', to: '/health' },
+  stream_cleanup: { label: 'Cleanup', to: '/cleanup/stream' },
 };
 
 /** Runs named in a tool's arguments or result, up to `max`, each as a link to its run page. */

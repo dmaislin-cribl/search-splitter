@@ -19,10 +19,10 @@ There are three ways to install. All three give you the same app, and upgrading 
 Choose **Import from URL** and paste:
 
 ```
-https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.26/search-splitter-1.3.26.tgz
+https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.27/search-splitter-1.3.27.tgz
 ```
 
-That link installs version 1.3.26. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
+That link installs version 1.3.27. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
 
 ### Option 2: Import from Git
 
@@ -37,10 +37,10 @@ Leave the branch or tag empty. [search-splitter-app](https://github.com/dmaislin
 ### Option 3: Download the release and import from file
 
 1. Open the [latest release](https://github.com/dmaislin-cribl/search-splitter/releases/latest).
-2. Under **Assets**, download `search-splitter-1.3.26.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
+2. Under **Assets**, download `search-splitter-1.3.27.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
 3. In Cribl, choose **Import from file** and select the downloaded `.tgz`.
 
-To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.26.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
+To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.27.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
 
 ### After installing
 
@@ -234,9 +234,11 @@ An export run creates the engine when it starts, waits for it to be Ready (up to
 ### Ask Billy and AI clients
 
 * **Ask Billy** in the menu runs the whole app from a prompt. Billy can:
-  * list and explain runs;
-  * plan a run with an estimate and a recommended chunk size, then start it;
-  * pause, resume, resize, retry or stop a run, and deliver a Lake cache (or redeliver only its failed batches);
+  * list and explain runs, down to one chunk, the run's log and its Validation checks;
+  * plan a run with an estimate and a recommended chunk size, then start it, or run an earlier run again;
+  * pause, resume, resize, retry or stop a run, re-run chosen chunks (the card says when that sends duplicates), refresh counts, clean up a finished run's Stream Routes, and deliver a Lake cache (or redeliver only its failed batches);
+  * list Search history (this app's searches or everyone's), open a job and page through its results, run a quick read-only search, and cancel a job;
+  * search the app's logs, check its health, and sum up what happened while you were away (the drawer offers it when you come back after 30 minutes or more);
   * size and create Lakehouse engines;
   * manage schedules and settings.
 * Billy looks things up on his own, and can run several lookups at once. His answer streams in as he writes it.
@@ -670,7 +672,7 @@ npm run package    # build and pack build/search-splitter-<version>.tgz (bumps t
 |---|---|
 | App Name | Search Splitter |
 | App ID | search-splitter |
-| Version | 1.3.26 |
+| Version | 1.3.27 |
 | Author | David Maislin & Kevin Morris |
 | Support Model | community-built |
 | Support Label | Community Built |
