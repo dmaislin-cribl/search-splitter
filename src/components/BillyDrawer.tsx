@@ -1,6 +1,7 @@
 import { AgentPrompt, Alert, Bubble, Button, Conversation, Drawer, GeneratedObject, RecommendedAction, Text } from '@capra/core';
 import { Lightbulb, Search } from '@capra/icons';
 import { useEffect, useRef, useState } from 'react';
+import { blocks, type Inline } from '../lib/miniMarkdown';
 import { ApiError, newUuid } from '../../shared/api';
 import { advisorBriefing, agentMessages, CHAT_AGENTS, parseRecommendation, replyProse, type AdvisorContext, type ChatMessage, type Recommendation } from '../../shared/billy';
 import { queryTips } from '../../shared/optimize';
@@ -71,18 +72,38 @@ export function friendlyError(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-/** Lines of Billy's reply, with ``` blocks shown as code. */
+function InlineText({ parts }: { parts: Inline[] }) {
+  return (
+    <>
+      {parts.map((x, i) =>
+        x.kind === 'link' ? <a key={i} href={x.href} target="_blank" rel="noreferrer">{x.text}</a> : x.kind === 'bold' ? <strong key={i}>{x.text}</strong> : x.kind === 'italic' ? <em key={i}>{x.text}</em> : x.kind === 'code' ? <code key={i} className="billy-inline-code">{x.text}</code> : x.text,
+      )}
+    </>
+  );
+}
+
+/** Billy's reply with its Markdown (headings, lists, code, bold) shown as text, never as HTML. */
 export function ReplyText({ text }: { text: string }) {
-  const parts = text.split(/```(?:\w+)?\n?/);
   return (
     <div className="stack-sm">
-      {parts.map((p, i) =>
-        i % 2 ? (
-          <pre key={i} className="billy-code">{p.trim()}</pre>
-        ) : (
-          p.trim() && <Text key={i} as="p" FORCE__className="billy-text">{p.trim()}</Text>
-        ),
-      )}
+      {blocks(text).map((b, i) => {
+        switch (b.kind) {
+          case 'code':
+            return <pre key={i} className="billy-code">{b.text.trim()}</pre>;
+          case 'h':
+            return <Text key={i} as="p" FORCE__className="billy-text"><strong><InlineText parts={b.parts} /></strong></Text>;
+          case 'p':
+            return <Text key={i} as="p" FORCE__className="billy-text"><InlineText parts={b.parts} /></Text>;
+          default: {
+            const List = b.kind;
+            return (
+              <List key={i} className="billy-list">
+                {b.items.map((item, j) => <li key={j}><Text FORCE__className="billy-text"><InlineText parts={item} /></Text></li>)}
+              </List>
+            );
+          }
+        }
+      })}
     </div>
   );
 }

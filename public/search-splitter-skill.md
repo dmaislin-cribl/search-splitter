@@ -7,7 +7,7 @@ description: Operate the Search Splitter Cribl App from a prompt — plan, start
 
 Search Splitter is a Cribl App. It runs one Cribl Search KQL query over a long time range as many back-to-back chunks, one search per chunk, a few at a time, with retries. It runs on Cribl's side, so runs keep going with no browser open.
 
-This skill drives the app through its **agent endpoint**. The same tools power **Ask Billy** inside the app.
+This skill drives the app through its **agent endpoint**. The same tools power **Ask Billy** inside the app. There, Billy calls them as native tools and the app shows each change as a card for the user to approve. Through the endpoint, you ask the user yourself and pass `confirm: true` (below). `planId` works only in the app's own chat; through the endpoint, always pass `spec`.
 
 ## Connect
 
@@ -55,7 +55,7 @@ Tools with `annotations.readOnlyHint: false` answer `needs_confirmation` first. 
 3. Only after a clear yes, send the **same** call again with `"confirm": true`.
 
 Never send `confirm: true` on your own initiative. Never add these flags unless the user explicitly agreed to what each one means:
-- `approve`: the run's cost passed the approval threshold.
+- `approve`: the run's cost passed the approval threshold. When the plan says `needsApproval`, `start_run` without `approve: true` answers with an error (not a summary). Tell the user why, and only if they approve the cost, call again with `approve: true` to get the summary.
 - `acknowledgeOverlap`: earlier runs already delivered this range to the same destination.
 - `acknowledgeSecrets`: the settings may contain secrets or personal data.
 - `splitParts`: the run needs more chunks than one run allows.

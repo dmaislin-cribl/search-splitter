@@ -994,11 +994,25 @@ export default function DocsPage() {
           <li>size and create Lakehouse engines;</li>
           <li>create, change, or turn schedules and settings on and off.</li>
         </ul>
-        <p>
-          Billy looks things up on its own. Anything that changes something is shown as a card with exactly what will happen, and it runs
-          only when you choose <strong>Confirm</strong>. Billy cannot delete runs, datasets, caches or schedules, or change Usage Group limits;
-          those stay on their own pages.
-        </p>
+        <ul>
+          <li>Billy looks things up on his own, several at once when he needs to. His answer appears as he writes it.</li>
+          <li>
+            Anything that changes something is shown as a card with exactly what will happen. It runs only when you choose{' '}
+            <strong>Approve</strong>, and it runs exactly what the card shows. If Billy changes anything, a new card appears. Billy can&apos;t
+            approve his own change, and text inside runs, logs or search results can&apos;t make him.
+          </li>
+          <li>Billy knows the page you&apos;re on: the run and tab you have open, or your New run draft.</li>
+          <li>Each lookup and each finished change has <strong>Open</strong> links to the run, Schedules, Templates or Settings.</li>
+          <li>
+            For one message Billy takes up to 12 steps, then the app stops and asks you to say &quot;go on&quot;. Writing a new message
+            while a card is open leaves that change undone.
+          </li>
+          <li>
+            Billy uses Cribl&apos;s native tool calling. Where Cribl refuses it, the app switches on its own to the older way, where Billy
+            asks for tools in his text.
+          </li>
+          <li>Billy cannot delete runs, datasets, caches or schedules, or change Usage Group limits; those stay on their own pages.</li>
+        </ul>
         <h3>Claude, Cursor and other AI clients</h3>
         <p>
           The same tools are available to AI clients outside Cribl through the app&apos;s agent endpoint,{' '}

@@ -95,6 +95,7 @@ import HelpTip, { HelpHeading, WithHelp } from '../components/HelpTip';
 import DraftPreview from '../components/flow/DraftPreview';
 import type { FlowStepId } from '../../shared/flowModel';
 import StartOptions, { DEFAULT_START, REFRESH_SECONDS, runStartOf, startLine, type StartChoice } from '../components/newrun/StartOptions';
+import { usePageNote } from '../lib/pageNote';
 import { PlanRow, EstimateSummary, ChunkOptionsTable, destinationText, LakeVersionField, QueryTips, DELIVERY_LABEL, type DeliveryChoice } from '../components/newrun/parts';
 
 const nowSec = () => Math.floor(Date.now() / 1000);
@@ -741,6 +742,10 @@ export default function NewRunPage() {
     estimate: estimate?.est,
     tips,
   };
+
+  usePageNote(
+    `Their New run draft (not started): query ${query.trim() ? `\`${query.trim().slice(0, 300)}\`` : '(empty)'}; ${advisorContext.earliestIso && advisorContext.latestIso ? `${advisorContext.earliestIso} to ${advisorContext.latestIso}` : 'no time range yet'}; ${DELIVERY_LABEL[choice] ?? choice} (${advisorContext.destination}); ${n} chunks of ${config.chunkLabel}, ${concurrency} at a time.`,
+  );
 
   /** Applies settings Billy recommended. Each change is one the user could make by hand. */
   function applyRecommendation(rec: Recommendation) {

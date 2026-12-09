@@ -135,12 +135,14 @@ describe('plan_run and start_run', () => {
     expect(await store.summaries()).toEqual([]);
   });
 
-  it('needs approve when the cost passes the approval threshold', async () => {
+  it('needs approve when the cost passes the approval threshold, before the confirmation card', async () => {
     const { ctx, store } = setup();
     const args = { spec: SPEC, events: 1e9, bytes: 5e12 };
-    const ask: any = await callTool(ctx, 'start_run', args);
-    expect(ask.summary.join(' ')).toMatch(/Needs approval/);
+    expect(await callTool(ctx, 'start_run', args)).toMatchObject({ status: 'error', error: expect.stringMatching(/needs approval/), details: { needsApproval: expect.any(Array) } });
     expect(await callTool(ctx, 'start_run', args, true)).toMatchObject({ status: 'error', error: expect.stringMatching(/approval/) });
+    const ask: any = await callTool(ctx, 'start_run', { ...args, approve: true });
+    expect(ask.summary.join(' ')).toMatch(/Needs approval/);
+    expect(await store.summaries()).toEqual([]);
     const ok: any = await callTool(ctx, 'start_run', { ...args, approve: true }, true);
     expect(ok.status).toBe('ok');
     expect((await store.getRun(ok.result.runId))!.approval).toMatchObject({ by: 'tester' });

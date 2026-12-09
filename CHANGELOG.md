@@ -3,6 +3,26 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.26
+
+- **Ask Billy uses Cribl's native tool calling.** Billy (the `cribl_copilot` agent) now gets the app's tools as real tools
+  instead of reading them from a text briefing, and his answer streams in as he writes it. He can run several lookups at
+  once, and takes up to 12 steps for one message. Where Cribl refuses native tools, the app falls back to the older text
+  protocol on its own. Tested live: five prompts (why a run failed, pause a run by name, plan and start a run, list
+  datasets, a run name holding instructions) pass in 4 to 9 seconds each.
+- **The app approves changes, not Billy.** Every change is a card with the exact settings; **Approve** runs exactly what it
+  shows, and if Billy changes anything a new card appears. Billy can no longer approve his own change: before, a `confirm`
+  he wrote into a tool call was honoured. One change at a time; writing a new message leaves an open card undone.
+- **Billy knows where you are**: the page, the run and tab you have open, or your New run draft.
+- **Open links** under each lookup and finished change go to the run, Schedules, Templates or Settings.
+- **Billy's answers show their formatting**: headings, lists, bold, code and links to the Cribl docs.
+- **A smaller tool list**: `plan_run` returns a `planId` that `start_run` and schedules take in the app's chat, so the run
+  spec is sent once. Billy's tool list went from 72 KB to 28 KB per step. The agent endpoint for outside AI clients still
+  takes `spec`.
+- `start_run` asks for the cost approval (`approve: true`) before its confirmation, so an approved card never fails for
+  want of it.
+- `npm run eval:billy` runs the live Billy eval.
+
 ## 1.3.25
 
 - **Change parallel searches while a run goes.** **Parallel searches: N** at the top of a running or paused run sets a

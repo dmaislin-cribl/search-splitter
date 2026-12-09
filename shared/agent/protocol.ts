@@ -1,7 +1,8 @@
-// How Billy (Cribl's chat agent, called with no tools of its own) uses the app's tools: the
-// briefing lists them, and Billy asks for one by ending its reply with a ```tool block. The app
+// The fallback protocol (since 1.3.26 Ask Billy uses native tool calls, shared/agent/native.ts and
+// loop.ts; this is TextProtocolTransport): the briefing lists the tools, and Billy asks for one by
+// ending its reply with a ```tool block. The app
 // runs read-only tools itself and feeds the result back; anything that changes something is shown
-// to the user as a card first (src/components/AssistantDrawer.tsx).
+// to the user as a card first (AgentLoop, src/components/AssistantDrawer.tsx).
 
 import type { ChatMessage } from '../billy.js';
 import { AGENT_TOOLS, type ToolOutcome } from './tools.js';

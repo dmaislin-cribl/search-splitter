@@ -1,26 +1,33 @@
 import { AgentPrompt, Alert, Bubble, Button, Conversation, Drawer, GeneratedObject, RecommendedAction, Text } from '@capra/core';
 import { Lightbulb, Plus } from '@capra/icons';
 import { useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { ApiError, newUuid } from '../../shared/api';
-import { CHAT_AGENTS, type ChatMessage } from '../../shared/billy';
-import { MAX_TOOL_STEPS, operatorBriefing, operatorMessages, parseToolCall, proseWithoutTool, resultMessage, type ToolCall } from '../../shared/agent/protocol';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { newUuid } from '../../shared/api';
+import { CHAT_AGENTS } from '../../shared/billy';
+import { pageContext, toolLinks, type AppLink } from '../../shared/agent/context';
+import { AgentLoop, CriblCopilotTransport, FallbackTransport, MAX_AGENT_STEPS, TextProtocolTransport, type Approval, type LoopEnd, type LoopEvent } from '../../shared/agent/loop';
+import type { ToolRequest } from '../../shared/agent/native';
 import { configFromSpec, type RunSpec } from '../../shared/agent/spec';
 import { callTool, findTool, type ToolOutcome } from '../../shared/agent/tools';
 import { newRunId } from '../../shared/runs';
 import { toolContext } from '../lib/actions';
 import { api, store } from '../lib/clients';
+import { pageNote } from '../lib/pageNote';
 import { friendlyError, ReplyText } from './BillyDrawer';
 
 const APP_ID = window.CRIBL_APP_ID ?? 'search-splitter';
+/** The longest one message may keep Billy busy, tool steps included. */
+const LOOP_TIMEOUT_MS = 5 * 60_000;
+
+type ApprovalState = 'pending' | 'running' | 'approved' | 'declined' | 'failed';
 
 type Turn =
   | { kind: 'user'; text: string }
-  | { kind: 'assistant'; text: string; raw: string }
-  /** A tool the app ran; `raw` goes back to Billy as the next message. */
-  | { kind: 'tool'; call: ToolCall; outcome: ToolOutcome; raw: string }
-  /** A change waiting for the user. */
-  | { kind: 'proposal'; call: ToolCall; summary: string[]; state: 'pending' | 'confirmed' | 'declined' | 'running'; proposal?: unknown }
+  | { kind: 'assistant'; text: string; streaming?: boolean }
+  /** A tool the app ran. */
+  | { kind: 'tool'; call: ToolRequest; outcome: ToolOutcome; links: AppLink[] }
+  /** A change waiting for the user, bound to the exact arguments shown. */
+  | { kind: 'approval'; approval: Approval; state: ApprovalState; error?: string; links: AppLink[] }
   | { kind: 'error'; text: string };
 
 const STARTERS = [
@@ -31,101 +38,95 @@ const STARTERS = [
   { label: 'Why did a run fail?', prompt: 'Look at my most recent failed run and tell me why it failed and what to do.' },
 ];
 
-/** Messages for Billy: user text, Billy's replies and tool results (as user messages). */
-function conversation(turns: Turn[]): ChatMessage[] {
-  const out: ChatMessage[] = [];
-  for (const t of turns) {
-    if (t.kind === 'user') out.push({ role: 'user', content: t.text });
-    else if (t.kind === 'assistant') out.push({ role: 'assistant', content: t.raw });
-    else if (t.kind === 'tool') out.push({ role: 'user', content: t.raw });
-  }
-  // Agents expect alternating turns: merge consecutive messages from the same side.
-  return out.reduce<ChatMessage[]>((a, m) => {
-    const last = a[a.length - 1];
-    if (last && last.role === m.role) last.content += `\n\n${m.content}`;
-    else a.push({ ...m });
-    return a;
-  }, []);
-}
+const titleOf = (name: string) => findTool(name)?.title ?? name;
 
-function toolLabel(call: ToolCall, o: ToolOutcome): string {
-  const title = findTool(call.tool)?.title ?? call.tool;
+function toolLabel(call: ToolRequest, o: ToolOutcome): string {
+  const title = titleOf(call.name);
   if (o.status === 'error') return `${title}: ${o.error}`;
   if (o.status === 'ok') return o.message ? `${title}: ${o.message}` : `Looked up: ${title}`;
   return title;
 }
 
+/** Applies one loop event to the conversation. */
+function applyEvent(turns: Turn[], e: LoopEvent): Turn[] {
+  const last = turns[turns.length - 1];
+  switch (e.type) {
+    case 'text':
+      return last?.kind === 'assistant' && last.streaming ? [...turns.slice(0, -1), { ...last, text: last.text + e.text }] : [...turns, { kind: 'assistant', text: e.text, streaming: true }];
+    case 'turn': {
+      const rest = last?.kind === 'assistant' && last.streaming ? turns.slice(0, -1) : turns;
+      return e.text.trim() ? [...rest, { kind: 'assistant', text: e.text }] : rest;
+    }
+    case 'tool': {
+      const i = turns.findIndex((t) => t.kind === 'approval' && t.approval.callId === e.call.id);
+      if (i >= 0) {
+        const t = turns[i] as Extract<Turn, { kind: 'approval' }>;
+        const state: ApprovalState = t.state === 'declined' ? 'declined' : e.outcome.status === 'ok' ? 'approved' : 'failed';
+        const links = toolLinks(e.call.name, e.call.args, e.outcome);
+        return turns.map((x, j) => (j === i ? { ...t, state, error: e.outcome.status === 'error' && state === 'failed' ? e.outcome.error : undefined, links } : x));
+      }
+      return [...turns, { kind: 'tool', call: e.call, outcome: e.outcome, links: toolLinks(e.call.name, e.call.args, e.outcome) }];
+    }
+    case 'approval':
+      return [...turns, { kind: 'approval', approval: e.approval, state: 'pending', links: toolLinks(e.approval.name, e.approval.args) }];
+    default:
+      return turns;
+  }
+}
+
 /**
- * Billy with the app's tools (shared/agent/tools.ts). Billy asks for a tool with a ```tool block;
- * read-only tools run straight away and their results go back to Billy. A tool that changes
- * something is shown as a card and runs only when the user chooses Confirm.
+ * Billy with the app's tools (shared/agent/tools.ts) through the app's own loop
+ * (shared/agent/loop.ts): native tool calls over cribl_copilot, streamed, with the older ```tool
+ * text protocol as the fallback. Read-only tools run straight away; a change is an approval card
+ * with the exact arguments, and the app runs exactly those only when the user approves.
  */
-export default function AssistantDrawer({ isOpen, onClose, page }: { isOpen: boolean; onClose: () => void; page?: string }) {
+export default function AssistantDrawer({ isOpen, onClose }: { isOpen: boolean; onClose: () => void; page?: string }) {
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   const [turns, setTurns] = useState<Turn[]>([]);
   const [prompt, setPrompt] = useState('');
   const [busy, setBusy] = useState<string>();
-  const session = useRef(newUuid());
-  const agent = useRef<string | undefined>(undefined);
+  const plans = useRef(new Map<string, RunSpec>());
+  const loopRef = useRef<AgentLoop | undefined>(undefined);
   const abort = useRef<AbortController | undefined>(undefined);
   const latest = useRef<Turn[]>([]);
   latest.current = turns;
 
   useEffect(() => () => abort.current?.abort(), []);
 
-  async function ask(history: Turn[], signal: AbortSignal): Promise<string> {
-    const messages = operatorMessages(operatorBriefing(page), conversation(history));
-    const tryAgents = agent.current ? [agent.current] : [...CHAT_AGENTS];
-    let last: unknown;
-    for (const a of tryAgents) {
-      try {
-        const reply = await api.billyChat(a, messages, session.current, APP_ID, signal);
-        agent.current = a;
-        return reply;
-      } catch (e) {
-        last = e;
-        if (!(e instanceof ApiError) || (e.status !== 404 && e.status !== 400)) throw e;
-      }
-    }
-    throw last;
+  function newLoop(): AgentLoop {
+    const session = newUuid();
+    const native = new CriblCopilotTransport((body, signal) => api.billyAgent('cribl_copilot', body, APP_ID, signal), session, newUuid);
+    const text = new TextProtocolTransport((agent, messages, signal) => api.billyChat(agent, messages, session, APP_ID, signal), CHAT_AGENTS);
+    return new AgentLoop({
+      transport: new FallbackTransport(native, text),
+      readOnly: (name) => findTool(name)?.readOnly ?? true,
+      runTool: async (name, args, confirm) => callTool({ ...(await toolContext()), plans: plans.current }, name, args, confirm),
+      onEvent: (e) => {
+        if (e.type === 'status') setBusy(e.text);
+        else if (e.type === 'turn' && e.calls.length) setBusy(`Running ${[...new Set(e.calls.map((c) => titleOf(c.name)))].join(', ')}…`);
+        else if (e.type === 'turn') setBusy(undefined);
+        setTurns((t) => applyEvent(t, e));
+      },
+    });
   }
 
-  /** Asks Billy, runs the read-only tools it asks for, and stops at a change or a plain answer. */
-  async function loop(start: Turn[]) {
-    let history = start;
-    const set = (t: Turn[]) => {
-      history = t;
-      setTurns(t);
-    };
+  /** Runs one step of the conversation (a message or an answer to a card) until Billy answers or waits. */
+  async function drive(step: (loop: AgentLoop, signal: AbortSignal) => Promise<LoopEnd>) {
+    const loop = (loopRef.current ??= newLoop());
     const ctl = new AbortController();
     abort.current = ctl;
+    const timer = setTimeout(() => ctl.abort(), LOOP_TIMEOUT_MS);
+    setBusy('Billy is thinking…');
     try {
-      for (let step = 0; step < MAX_TOOL_STEPS; step++) {
-        setBusy('Billy is thinking. This usually takes 5 to 30 seconds.');
-        const timer = setTimeout(() => ctl.abort(), 90_000);
-        let reply: string;
-        try {
-          reply = await ask(history, ctl.signal);
-        } finally {
-          clearTimeout(timer);
-        }
-        if (ctl.signal.aborted) return;
-        const call = parseToolCall(reply);
-        const prose = proseWithoutTool(reply);
-        set([...history, { kind: 'assistant', text: prose || (call ? '' : reply), raw: reply }]);
-        if (!call) return;
-        setBusy(`Running ${findTool(call.tool)?.title ?? call.tool}…`);
-        const outcome = await callTool(await toolContext(), call.tool, call.args, false);
-        if (outcome.status === 'needs_confirmation') {
-          set([...history, { kind: 'proposal', call, summary: outcome.summary, state: 'pending', proposal: outcome.proposal }]);
-          return;
-        }
-        set([...history, { kind: 'tool', call, outcome, raw: resultMessage(call, outcome) }]);
-      }
-      set([...history, { kind: 'error', text: `Billy used ${MAX_TOOL_STEPS} tools in a row, so the app paused here. Say "go on" to let it continue.` }]);
+      const end = await step(loop, ctl.signal);
+      if (end === 'budget') setTurns((t) => [...t, { kind: 'error', text: `Billy took ${MAX_AGENT_STEPS} steps for this message, so the app paused here. Say "go on" to let it continue.` }]);
     } catch (e) {
-      if (!ctl.signal.aborted || !(e instanceof DOMException)) set([...history, { kind: 'error', text: friendlyError(e) }]);
+      loop.stop();
+      const stopped = ctl.signal.aborted && e instanceof DOMException;
+      setTurns((t) => [...t.map((x) => (x.kind === 'assistant' && x.streaming ? { ...x, streaming: false } : x)), { kind: 'error', text: stopped ? 'Stopped. Nothing else runs until you write again.' : friendlyError(e) }]);
     } finally {
+      clearTimeout(timer);
       setBusy(undefined);
     }
   }
@@ -133,28 +134,20 @@ export default function AssistantDrawer({ isOpen, onClose, page }: { isOpen: boo
   async function send(text: string) {
     if (!text.trim() || busy) return;
     setPrompt('');
-    await loop([...turns, { kind: 'user', text: text.trim() }]);
+    setTurns((t) => [...t.map((x) => (x.kind === 'approval' && x.state === 'pending' ? { ...x, state: 'declined' as const } : x)), { kind: 'user', text: text.trim() }]);
+    await drive((loop, signal) => loop.send(text.trim(), pageContext(pathname, pageNote()), signal));
   }
 
-  async function decide(index: number, confirm: boolean) {
+  async function decide(index: number, approve: boolean) {
     const t = latest.current[index];
-    if (t?.kind !== 'proposal' || t.state !== 'pending' || busy) return;
-    if (!confirm) {
-      const next = latest.current.map((x, i) => (i === index ? { ...t, state: 'declined' as const } : x));
-      const declined: ToolOutcome = { status: 'error', error: 'The user chose Cancel; nothing changed.' };
-      await loop([...next, { kind: 'tool', call: t.call, outcome: declined, raw: resultMessage(t.call, declined) }]);
-      return;
-    }
-    setTurns(latest.current.map((x, i) => (i === index ? { ...t, state: 'running' as const } : x)));
-    setBusy('Making the change…');
-    const outcome = await callTool(await toolContext(), t.call.tool, t.call.args, true);
-    const next = latest.current.map((x, i) => (i === index ? { ...t, state: outcome.status === 'ok' ? ('confirmed' as const) : ('pending' as const) } : x));
-    await loop([...next, { kind: 'tool', call: t.call, outcome, raw: resultMessage(t.call, outcome) }]);
+    if (t?.kind !== 'approval' || t.state !== 'pending' || busy) return;
+    setTurns((all) => all.map((x, i) => (i === index ? { ...t, state: approve ? ('running' as const) : ('declined' as const) } : x)));
+    await drive((loop, signal) => loop.decide(t.approval.key, approve, signal));
   }
 
-  /** start_run proposals: open the same run in New run instead, to adjust it there. */
-  async function openInNewRun(call: ToolCall) {
-    const spec = call.args.spec as RunSpec | undefined;
+  /** start_run cards: open the same run in New run instead, to adjust it there. */
+  async function openInNewRun(a: Approval) {
+    const spec = (typeof a.args.planId === 'string' ? plans.current.get(a.args.planId) : undefined) ?? (a.args.spec as RunSpec | undefined);
     if (!spec) return;
     const built = configFromSpec(spec, await store.settings(), { runId: newRunId(), nowSec: Math.floor(Date.now() / 1000) });
     if (!built.config) return;
@@ -162,12 +155,27 @@ export default function AssistantDrawer({ isOpen, onClose, page }: { isOpen: boo
     navigate('/runs/new', { state: { from: built.config } });
   }
 
+  function go(to: string) {
+    onClose();
+    navigate(to);
+  }
+
   function reset() {
     abort.current?.abort();
+    loopRef.current = undefined;
+    plans.current = new Map();
     setTurns([]);
     setBusy(undefined);
-    session.current = newUuid();
   }
+
+  const linkRow = (links: AppLink[]) =>
+    links.length > 0 && (
+      <div className="row-tight">
+        {links.map((l) => (
+          <Button key={l.to + l.label} size="sm" variant="tertiary" onClick={() => go(l.to)}>{l.label}</Button>
+        ))}
+      </div>
+    );
 
   return (
     <Drawer isOpen={isOpen} onClose={onClose} width={600} mode="overlay" title="Ask Billy">
@@ -180,14 +188,14 @@ export default function AssistantDrawer({ isOpen, onClose, page }: { isOpen: boo
                 aria-label="Message to Billy"
                 autoFocus
                 layout="multiline"
-                placeholder="Ask Billy to plan, start, pause, resize or schedule runs, or to explain one"
+                placeholder="Ask about runs, schedules, templates, datasets and settings, or ask Billy to plan, start, pause, resize or schedule a run"
                 state={busy ? 'processing' : 'default'}
                 value={prompt}
                 onChange={setPrompt}
                 onSubmit={(v) => (busy ? abort.current?.abort() : void send(v))}
               />
               <div className="row-between">
-                <Text variant="body-sm-normal" color="subtle">Billy can look things up on its own. It changes nothing until you choose Confirm.</Text>
+                <Text variant="body-sm-normal" color="subtle">Billy looks things up on his own. He changes nothing until you approve the card.</Text>
                 {turns.length > 0 && <Button size="sm" variant="tertiary" onClick={reset}>New conversation</Button>}
               </div>
             </div>
@@ -198,7 +206,7 @@ export default function AssistantDrawer({ isOpen, onClose, page }: { isOpen: boo
               <Text as="p">
                 Billy can use everything in Search Splitter: list and explain runs, plan a run with an estimate and the right chunk size, start it,
                 pause, resume, resize, retry or stop it, send a Lake cache, size and create a Lakehouse engine, and create or change schedules and
-                settings. It cannot delete anything.
+                settings. He knows which page you are on. Every change is a card you approve first, and he cannot delete anything.
               </Text>
               {STARTERS.map((s) => (
                 <RecommendedAction key={s.label} leadingIcon={Lightbulb} onClick={() => void send(s.prompt)}>
@@ -215,34 +223,36 @@ export default function AssistantDrawer({ isOpen, onClose, page }: { isOpen: boo
                 return t.text ? <ReplyText key={i} text={t.text} /> : null;
               case 'tool':
                 return (
-                  <Text key={i} variant="body-sm-normal" color={t.outcome.status === 'error' ? 'warning' : 'subtle'}>
-                    {toolLabel(t.call, t.outcome)}
-                  </Text>
+                  <div key={i} className="stack-xs">
+                    <Text variant="body-sm-normal" color={t.outcome.status === 'error' ? 'warning' : 'subtle'}>{toolLabel(t.call, t.outcome)}</Text>
+                    {linkRow(t.links)}
+                  </div>
                 );
               case 'error':
                 return <Alert key={i} appearance="warning" layout="inline" title="Billy couldn't go on">{t.text}</Alert>;
-              case 'proposal':
+              case 'approval': {
+                const title = titleOf(t.approval.name);
+                const heading = { pending: `Approve: ${title}`, running: `Running: ${title}`, approved: `Done: ${title}`, declined: `Not done: ${title}`, failed: `Didn't work: ${title}` }[t.state];
                 return (
                   <div key={i} className="stack-sm">
-                    <GeneratedObject
-                      leadingIcon={Plus}
-                      title={t.state === 'confirmed' ? `Done: ${findTool(t.call.tool)?.title ?? t.call.tool}` : t.state === 'declined' ? `Canceled: ${findTool(t.call.tool)?.title ?? t.call.tool}` : `Confirm: ${findTool(t.call.tool)?.title ?? t.call.tool}`}
-                      description={t.summary[0]}
-                    />
-                    {t.summary.length > 1 && (
+                    <GeneratedObject leadingIcon={Plus} title={heading} description={t.approval.summary[0]} />
+                    {t.approval.summary.length > 1 && (
                       <ul className="tight-list">
-                        {t.summary.slice(1).map((l) => <li key={l}><Text variant="body-sm-normal">{l}</Text></li>)}
+                        {t.approval.summary.slice(1).map((l) => <li key={l}><Text variant="body-sm-normal">{l}</Text></li>)}
                       </ul>
                     )}
+                    {t.error && <Text variant="body-sm-normal" color="warning">{t.error}</Text>}
                     {(t.state === 'pending' || t.state === 'running') && (
                       <div className="row-tight">
-                        <Button size="sm" variant="primary" pending={t.state === 'running'} disabled={!!busy && t.state !== 'running'} onClick={() => void decide(i, true)}>Confirm</Button>
-                        <Button size="sm" variant="secondary" disabled={!!busy} onClick={() => void decide(i, false)}>Cancel</Button>
-                        {t.call.tool === 'start_run' && <Button size="sm" variant="tertiary" disabled={!!busy} onClick={() => void openInNewRun(t.call)}>Open in New run</Button>}
+                        <Button size="sm" variant="primary" pending={t.state === 'running'} disabled={!!busy && t.state !== 'running'} onClick={() => void decide(i, true)}>Approve</Button>
+                        <Button size="sm" variant="secondary" disabled={!!busy} onClick={() => void decide(i, false)}>Decline</Button>
+                        {t.approval.name === 'start_run' && <Button size="sm" variant="tertiary" disabled={!!busy} onClick={() => void openInNewRun(t.approval)}>Open in New run</Button>}
                       </div>
                     )}
+                    {t.state !== 'pending' && t.state !== 'running' && linkRow(t.links)}
                   </div>
                 );
+              }
             }
           })}
           {busy && <Text color="subtle">{busy}</Text>}

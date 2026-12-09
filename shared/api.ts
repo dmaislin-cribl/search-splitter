@@ -974,6 +974,21 @@ export class CriblApi {
     return replyText(await res.text());
   }
 
+  /**
+   * Billy with the app's tools as native tools (shared/agent/native.ts): posts the request and
+   * returns the open NDJSON response, so the caller can read it as it streams.
+   */
+  async billyAgent(agent: string, body: unknown, appId: string, signal?: AbortSignal): Promise<Response> {
+    const res = await this.call(`/ai/q/agents/${encodeURIComponent(agent)}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/x-ndjson, application/json', 'x-context': xContext(appId) },
+      body: JSON.stringify(body),
+      signal,
+    });
+    if (!res.ok) return toError(res);
+    return res;
+  }
+
   private intelligence(datasetId: string): string {
     return `/ai/settings/dataset-intelligence/${encodeURIComponent(datasetId)}`;
   }

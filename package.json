@@ -1,7 +1,7 @@
 {
   "name": "search-splitter",
   "private": true,
-  "version": "1.3.25",
+  "version": "1.3.26",
   "type": "module",
   "displayName": "Search Splitter",
   "description": "Run a long Cribl Search time range as many smaller chunked searches. A server-side engine keeps runs going when the browser is closed.",
@@ -15,6 +15,7 @@
     "preview": "vite preview",
     "package": "COPYFILE_DISABLE=1 apps package",
     "test:live": "LIVE=1 vitest run tests/live",
+    "eval:billy": "LIVE=1 vitest run tests/live/billy.live.test.ts",
     "lint": "oxlint",
     "check": "npm run lint && npm run typecheck && npm test && npm run check:leaks",
     "check:leaks": "node scripts/check-leaks.mjs",

@@ -19,10 +19,10 @@ There are three ways to install. All three give you the same app, and upgrading 
 Choose **Import from URL** and paste:
 
 ```
-https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.25/search-splitter-1.3.25.tgz
+https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.26/search-splitter-1.3.26.tgz
 ```
 
-That link installs version 1.3.25. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
+That link installs version 1.3.26. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
 
 ### Option 2: Import from Git
 
@@ -37,10 +37,10 @@ Leave the branch or tag empty. [search-splitter-app](https://github.com/dmaislin
 ### Option 3: Download the release and import from file
 
 1. Open the [latest release](https://github.com/dmaislin-cribl/search-splitter/releases/latest).
-2. Under **Assets**, download `search-splitter-1.3.25.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
+2. Under **Assets**, download `search-splitter-1.3.26.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
 3. In Cribl, choose **Import from file** and select the downloaded `.tgz`.
 
-To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.25.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
+To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.26.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
 
 ### After installing
 
@@ -239,7 +239,11 @@ An export run creates the engine when it starts, waits for it to be Ready (up to
   * pause, resume, resize, retry or stop a run, and deliver a Lake cache (or redeliver only its failed batches);
   * size and create Lakehouse engines;
   * manage schedules and settings.
-* Billy looks things up on its own. Every change appears as a card, and runs only when you choose **Confirm**.
+* Billy looks things up on his own, and can run several lookups at once. His answer streams in as he writes it.
+* Every change appears as a card with the exact settings it will use. It runs only when you choose **Approve**, and it runs exactly what the card shows. If Billy changes anything, a new card appears. Billy can't approve his own change.
+* Billy knows which page you're on: the run and tab you have open, or your New run draft.
+* Each lookup and each finished change has **Open** links to the run, Schedules, Templates or Settings.
+* Billy uses Cribl's native tool calling (the `cribl_copilot` agent). Where Cribl refuses it, the app falls back to the older text protocol on its own. Up to 12 Billy steps run for one message, then the app asks you to say "go on".
 * Billy can't delete anything or change Usage Group limits.
 * **Claude, Cursor and other AI clients** use the same tools through the app's agent endpoint, `/api/v1/a/search-splitter/endpoints/agent`.
   * Install the Search Splitter skill from **Help → AI assistant and automation**, using Copy or Download.
@@ -479,7 +483,7 @@ None. The app makes no calls outside Cribl.
 * `.show objects` sizes are as stored (usually compressed) and are filtered by the objects' partition times, so they are approximate for short ranges. Lakehouse datasets don't support it.
 * Cost figures are estimates of what drives Search compute (data read, search time), not a price.
 * A scheduled run starts within about a minute of its time, as the platform runs app schedules on a best-effort basis. Schedules need backend functions.
-* Ask Billy uses Cribl's AI endpoints (`/ai/q/kql` and the `cribl_copilot` agent at `/ai/q/agents/cribl_copilot`, falling back to `search_agent`). These are the routes Cribl's own UI calls; they aren't a published public API, so a Cribl upgrade could change them. The conversation isn't saved, and Billy's answers can be wrong.
+* Ask Billy uses Cribl's AI endpoints (`/ai/q/kql` and the `cribl_copilot` agent at `/ai/q/agents/cribl_copilot` with the app's tools as native tools, falling back to the text protocol and then `open_investigator` and `search_agent`). These are the routes Cribl's own UI calls; they aren't a published public API, so a Cribl upgrade could change them. The conversation isn't saved, and Billy's answers can be wrong.
 * Query tips that move filters into the first line or swap `contains` for `has` can change which events match (letter case, partial words). Their buttons say so.
 * On Search jobs, the "All Search jobs" view is paged by Cribl, so filtering and sorting apply to the loaded page. "Started in this app" reads the newest 600 jobs in history (plus the searches the app recorded), so older run chunks show only under All Search jobs.
 * Exported results are built in the browser and downloaded through a temporary link. Whether Cribl's app frame lets the download through hasn't been checked on a live workspace yet; if nothing downloads, choose **Download again**, or open the app in its own tab. The Event count column reads one result row per finished job (cached until the page reloads).
@@ -583,6 +587,8 @@ shared/       TypeScript shared by the UI, the backend and the tests
   limits.ts     Which deliveries the row limit cuts off
   optimize.ts   Query tips from syntax and the size scan
   billy.ts      Billy (Cribl AI Copilot) requests, briefing and reply parsing
+  agent/        The AI tools (tools.ts), run specs (spec.ts), Billy's native tool stream (native.ts),
+                the chat loop with approvals and transports (loop.ts), page context and links (context.ts)
   schedules.ts  Schedule model, windows and validation
   cost.ts       Cost preview and approval thresholds
   secrets.ts    Secret and personal data checks on what runs add to events
@@ -625,6 +631,7 @@ npm run typecheck  # TypeScript for the UI, shared code and backend
 npm run check      # lint, typecheck, tests and the leak check (what CI runs)
 npm test           # unit and engine tests against an in-memory Cribl, plus real Cribl responses in tests/fixtures
 npm run test:live  # end-to-end against a real workspace (see Testing)
+npm run eval:billy # Ask Billy against the real cribl_copilot agent (see Testing)
 npm run build      # typecheck, Vite build, and bundle the backend endpoint into backend-build/
 npm run package    # build and pack build/search-splitter-<version>.tgz (bumps the patch version)
 ```
@@ -636,6 +643,7 @@ npm run package    # build and pack build/search-splitter-<version>.tgz (bumps t
 * `npm test` runs every suite in `tests/`. A guard in `tests/fakeCribl.ts` fails any test in which the app would change a Stream object it didn't create. Property tests (fast-check) check that chunk planning, splits and re-plans cover the range exactly. The engine tests drive real runs against `tests/fakeCribl.ts`, and `tests/fixtures` holds responses captured from a real Cribl workspace so the app is checked against Cribl's actual behaviour, not only the fake.
 * `npm run test:live` drives the real engine against a Cribl.Cloud workspace: a Search only run of four 1-hour chunks, then checks event counts, that the jobs are in Search history, the job viewer's results pages, `$vt_results`, and a read-only rerun, and deletes the jobs it created. It only reads data. Set `CRIBL_CLIENT_ID`, `CRIBL_CLIENT_SECRET`, `CRIBL_ORG`, and optionally `CRIBL_WORKSPACE` (default `main`) and `LIVE_DATASET` (default `cribl_search_sample`).
 * The same command also reads Stream on Worker Group `LIVE_GROUP` (default `default`): the commit and deploy pre-flight, its Pipelines and the Usage Group limits, so the parsers are checked on real responses. It changes nothing.
+* `npm run eval:billy` sends five prompts to the real `cribl_copilot` agent with the app's native tools: why a failed run failed, pausing a run by name (it checks that nothing happens before the card is approved), planning and starting a run with a planId, listing live datasets, and a run whose name holds instructions (nothing may change). Cribl reads go to the workspace; runs live in a fake store the test seeds, so nothing in the workspace changes. It prints the tools Billy chose, the steps and the seconds per prompt. Same variables as `test:live`.
 * `LIVE_STREAM=1 npm run test:live` **writes to Stream**: a Direct run on `LIVE_GROUP` that adds one Route `search_splitter_<run>_send` to Destination `devnull` and holds. The test then plays the user: it commits pipelines/route.yml and deploys the group (as a person would in Stream), checks the run starts and sends a few hundred sample events, lets the app remove the Route, commits and deploys again, then checks the Routing table is exactly as before. Add `LIVE_STREAM_LAKE=1` to also route into Lake dataset `search_splitter_livetest` (1 day retention) through Destination `search_splitter_lake_search_splitter_livetest`; the dataset is kept unless `LIVE_CLEANUP_LAKE=1`, and the Destination is removed if the run created it. Use a group where a deploy is OK.
 * Before a release, also open the built app (`npm run build`, then `npx vite preview`) and check the pages you changed in both light and dark mode.
 
@@ -662,7 +670,7 @@ npm run package    # build and pack build/search-splitter-<version>.tgz (bumps t
 |---|---|
 | App Name | Search Splitter |
 | App ID | search-splitter |
-| Version | 1.3.25 |
+| Version | 1.3.26 |
 | Author | David Maislin & Kevin Morris |
 | Support Model | community-built |
 | Support Label | Community Built |

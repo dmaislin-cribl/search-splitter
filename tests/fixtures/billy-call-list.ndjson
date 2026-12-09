@@ -1,0 +1,1 @@
+{"name":"agent:cribl_copilot","role":"assistant","content":null,"tool_calls":[{"id":"call_kqE4PdLTAlEaFaQFaPkKLwmS","function":{"name":"list_runs","arguments":"{}"}}]}
