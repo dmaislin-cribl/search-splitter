@@ -12,6 +12,7 @@ import {
 import type { SplunkConfig } from '../../shared/splunk';
 import { api } from '../lib/clients';
 import { confirmWarning } from '../lib/confirm';
+import { SaveSignInOption, SavedSignInPicker, useSavedSignIns, type SaveChoice } from './SavedSignIns';
 import { HelpHeading } from './HelpTip';
 
 export interface VendorDraft {
@@ -83,6 +84,8 @@ export default function VendorPanel({ goal, draft, onChange, datasets, showError
   const [values, setValues] = useState<Record<string, string>>({});
   const [connectError, setConnectError] = useState<string>();
   const [tried, setTried] = useState(false);
+  const saved = useSavedSignIns(draft.vendor === CUSTOM_ID ? `custom:${draft.customName}` : draft.vendor);
+  const [saveChoice, setSaveChoice] = useState<SaveChoice>({ save: false, name: '' });
   useEffect(() => {
     setHostText(backend?.host.default ?? '');
     setAuthId(backend?.auth[0]?.id ?? 'none');
@@ -124,6 +127,12 @@ export default function VendorPanel({ goal, draft, onChange, datasets, showError
         try {
           await api.saveHttpProvider(vendorProviderBody(conn), providerExists);
           for (const d of vendorDatasetBodies(conn)) if (!ids.includes(d.id)) await api.createHttpDataset(d);
+          if (saveChoice.save) {
+            const keep = Object.fromEntries(auth.fields.filter((f) => values[f.key]).map((f) => [f.key, values[f.key]]));
+            await saved.save({ name: saveChoice.name.trim() || `${vendor!.name} ${new URL(hostCheck.host!).host}`, tool: custom ? `custom:${draft.customName}` : vendor!.id, method: auth.id, values: keep, host: new URL(hostCheck.host!).host })
+              .catch((e: unknown) => setConnectError(`Connected, but the sign-in wasn't saved: ${e instanceof Error ? e.message : String(e)}`));
+            setSaveChoice({ save: false, name: '' });
+          }
           setHost(new URL(hostCheck.host!).host);
           setEditing(false);
           setValues({});
@@ -147,11 +156,12 @@ export default function VendorPanel({ goal, draft, onChange, datasets, showError
   // ---- what to copy ------------------------------------------------------------------------------
   const streamItems = vendor.backends.flatMap((b) => b.streams.map((s) => ({ id: `${b.id}:${s.id}`, label: vendor.backends.length > 1 ? `${b.label}: ${s.label}` : s.label, description: SIGNAL_LABEL[s.signal] })));
   const endpoints = hostCheck.host || host ? backendEndpoints(backend, hostCheck.host ?? `https://${host}`, custom ? draft.custom : undefined) : [];
-  const parts = vendorDraftParts(draft, ids);
 
   const connectForm = (
     <div className="stack-sm">
       {field(backend.host, hostText, setHostText, tried ? hostCheck.error : undefined)}
+      <SavedSignInPicker list={saved.list} methodLabel={(m) => backend.auth.find((a) => a.id === m)?.label ?? m}
+        onPick={(c) => { if (backend.auth.some((a) => a.id === c.method)) setAuthId(c.method); setValues({ ...c.values }); }} />
       {backend.auth.length > 1 && (
         <>
           <Text variant="body-sm-semibold">Sign in with</Text>
@@ -161,6 +171,7 @@ export default function VendorPanel({ goal, draft, onChange, datasets, showError
         </>
       )}
       {auth.fields.map((f) => field(f, values[f.key] ?? '', (v) => setValues((o) => ({ ...o, [f.key]: v })), tried && f.check && !(f.optional && !values[f.key]) ? f.check(values[f.key] ?? '') : undefined))}
+      {auth.fields.length > 0 && <SaveSignInOption value={saveChoice} onChange={(v) => setSaveChoice(v.save && !v.name ? { ...v, name: `${vendor.name}${hostCheck.host ? ` ${new URL(hostCheck.host).host}` : ''}` } : v)} />}
       <div className="row">
         <Button variant="primary" onClick={() => void connect()}>{hasConnection ? 'Update connection' : 'Connect'}</Button>
         {hasConnection && <Button variant="secondary" onClick={() => setEditing(false)}>Cancel</Button>}
@@ -231,25 +242,15 @@ export default function VendorPanel({ goal, draft, onChange, datasets, showError
       {stream && (
         <div className="stack-sm">
           <Text variant="body-md-semibold">2. What to copy</Text>
-          {stream.query && (
-            <TextArea
-              label={stream.query.label}
-              required={!stream.query.default}
-              autoSize={{ minRows: 2, maxRows: 8 }}
-              value={draft.query}
-              onChange={(v) => set({ query: v })}
-              placeholder={stream.query.placeholder}
-              helperText={`${stream.query.help}${stream.query.default ? ` Empty means ${stream.query.default}.` : ''}`}
-              {...(showErrors && !stream.query.default && !draft.query.trim() ? { appearance: 'danger' as const } : {})}
-            />
-          )}
+          {stream.query
+            ? <Text variant="body-sm-normal" color="subtle">{`Type the ${stream.query.label.toLowerCase()} in the Search box below (Simple). ${stream.query.help}`}</Text>
+            : <Text variant="body-sm-normal" color="subtle">This kind of data takes no query: each chunk copies everything in its window.</Text>}
           {(stream.params ?? []).map((p) => {
             const v = draft.params[p.key] ?? p.default ?? '';
             const err = showErrors ? (!v.trim() && !p.optional ? `Enter the ${p.label.toLowerCase()}.` : v.trim() && p.check ? p.check(v) : undefined) : undefined;
             return field(p, v, (x) => set({ params: { ...draft.params, [p.key]: x } }), err);
           })}
           <Text variant="body-sm-normal" color="subtle">{stream.note}{stream.limit && !stream.async ? ' Chunks are sized under that, and a chunk that reaches it is flagged and split where that is safe.' : ''}</Text>
-          {parts.connected && parts.query && <Text variant="body-sm-normal" color="subtle">The KQL query below is built from this. Check it with Test query before a long run.</Text>}
         </div>
       )}
 

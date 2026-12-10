@@ -35,6 +35,8 @@ import {
   type Settings,
 } from './types.js';
 
+import { credentialsKey, type SavedCredential } from './credentials.js';
+
 export class KvStore {
   private readonly fetchFn: FetchFn;
   private readonly base: string;
@@ -278,6 +280,15 @@ export class RunStore {
 
   saveUserPrefs(user: string, prefs: UserPrefs): Promise<void> {
     return this.kv.put(`prefs/${user}`, prefs);
+  }
+
+  /** One user's saved sign-ins (shared/credentials.ts). */
+  async credentials(user: string): Promise<SavedCredential[]> {
+    return (await this.kv.get<SavedCredential[]>(credentialsKey(user))) ?? [];
+  }
+
+  saveCredentials(user: string, list: SavedCredential[]): Promise<void> {
+    return this.kv.put(credentialsKey(user), list);
   }
 
   /** The run, migrated to the current schema (shared/migrate.ts). */

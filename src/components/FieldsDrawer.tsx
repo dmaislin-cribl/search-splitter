@@ -50,6 +50,7 @@ export default function FieldsDrawer({
   onClose,
   onCountBy,
   onProject,
+  sample,
 }: {
   /** Every dataset the query reads. */
   datasetIds: string[];
@@ -61,6 +62,11 @@ export default function FieldsDrawer({
   onCountBy?: (field: string) => void;
   /** Replaces the query with one that sends only the chosen fields. */
   onProject?: (query: string) => void;
+  /**
+   * Sample with this query and window instead of `dataset=… | limit 500` over 24 hours: datasets whose
+   * provider needs arguments (Migrate from Splunk or another tool) can't be read bare.
+   */
+  sample?: { query: string; earliest: number; latest: number; label: string };
 }) {
   const key = datasetIds.join('\n');
   const sampled = datasetIds.slice(0, MAX_SAMPLED);
@@ -74,14 +80,18 @@ export default function FieldsDrawer({
   const perDataset = multi && !losesDatasetField(query);
 
   async function load(id: string, force = false) {
-    if (!force && cache.has(id)) return setProfiles((p) => ({ ...p, [id]: cache.get(id)! }));
+    const ck = sample ? `${id}\n${sample.query}\n${sample.earliest}\n${sample.latest}` : id;
+    if (!force && cache.has(ck)) return setProfiles((p) => ({ ...p, [id]: cache.get(ck)! }));
     setLoading((l) => [...l, id]);
     setErrors(({ [id]: _, ...rest }) => rest);
     try {
       const now = Math.floor(Date.now() / 1000);
-      const res = await api.runAndWait(sampleQuery(id, 500), now - 86_400, now, 500, 60_000);
+      const res = sample
+        ? await api.runAndWait(sample.query, sample.earliest, sample.latest, 500, 120_000)
+        : await api.runAndWait(sampleQuery(id, 500), now - 86_400, now, 500, 60_000);
       const f = profileFields(res.rows);
-      cache.set(id, f);
+      cache.set(ck, f);
+      if (sample) cache.set(id, f);
       setProfiles((p) => ({ ...p, [id]: f }));
     } catch (e) {
       setErrors((x) => ({ ...x, [id]: e instanceof Error ? e.message : String(e) }));
@@ -305,10 +315,10 @@ export default function FieldsDrawer({
                 <IconButton icon={Reload} aria-label="Sample again" variant="tertiary" onClick={() => sampled.forEach((d) => void load(d, true))} />
                 {onProject && notYet.length > 0 && <Button size="sm" variant="secondary" leadingIcon={Plus} onClick={() => add(notYet.map((f) => f.name))}>{`Add all ${fmtNum(notYet.length)}`}</Button>}
               </div>
-              <Text variant="body-sm-normal" color="subtle">{`From 500 events in the last 24 hours${multi ? ' of each dataset' : ''}.`}</Text>
+              <Text variant="body-sm-normal" color="subtle">{sample ? `From up to 500 events, ${sample.label}.` : `From 500 events in the last 24 hours${multi ? ' of each dataset' : ''}.`}</Text>
               {sampled.filter((d) => errors[d]).map((d) => <Alert key={d} appearance="danger" title={`Could not sample ${d}`}>{errors[d]}</Alert>)}
               {loading.length > 0 && <Spinner title={`Sampling ${loading.join(', ')}`} />}
-              {!loading.length && showFrom.every((d) => profiles[d]) && !available.length && <Text color="subtle">No events in the last 24 hours.</Text>}
+              {!loading.length && showFrom.every((d) => profiles[d]) && !available.length && <Text color="subtle">{sample ? `No events ${sample.label}.` : 'No events in the last 24 hours.'}</Text>}
               <div className="field-list">
                 {shown.map((f) => {
                   const p = f.first;

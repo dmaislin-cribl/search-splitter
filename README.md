@@ -19,10 +19,10 @@ There are three ways to install. All three give you the same app, and upgrading 
 Choose **Import from URL** and paste:
 
 ```
-https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.34/search-splitter-1.3.34.tgz
+https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.35/search-splitter-1.3.35.tgz
 ```
 
-That link installs version 1.3.34. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
+That link installs version 1.3.35. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
 
 ### Option 2: Import from Git
 
@@ -37,10 +37,10 @@ Leave the branch or tag empty. [search-splitter-app](https://github.com/dmaislin
 ### Option 3: Download the release and import from file
 
 1. Open the [latest release](https://github.com/dmaislin-cribl/search-splitter/releases/latest).
-2. Under **Assets**, download `search-splitter-1.3.34.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
+2. Under **Assets**, download `search-splitter-1.3.35.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
 3. In Cribl, choose **Import from file** and select the downloaded `.tgz`.
 
-To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.34.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
+To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.35.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
 
 ### After installing
 
@@ -277,7 +277,9 @@ Customers leaving Splunk can copy their data with Cribl instead of paying for a 
 
 1. **Where is the data?** **In Splunk** (hot, warm or cold buckets, or DDAA data restored to the search head), or **Archived to S3** (DDSS or SmartStore buckets).
 2. **Connect to Splunk** (once). Enter your search head (`splunk.example.com`; port 8089 unless you give another) and a Splunk token (Splunk Web: Settings › Tokens) or a user and password, then **Connect**. The app shows exactly what it will create and waits for you to confirm: one Generic HTTP API provider, `search_splitter_splunk`, that calls Splunk's REST API, and five datasets on it (`search_splitter_splunk_oneshot`, `_job`, `_status`, `_results`, `_indexes`). The token goes into the provider's Authorization header in Cribl, like any provider's key; the app keeps no copy. Next time the panel says **Connected to …**; **Change** points it at another search head or sign-in (the token is asked for again, because Cribl doesn't show it back). The app never changes or deletes a provider or dataset you made.
-3. **What to copy.** Pick one or more **Indexes** from Splunk's own list, with how many events each holds and their dates (internal indexes are hidden unless you ask). Optionally add a **Sourcetype** and more search terms (**Narrow it down**), or choose **Write the Splunk search myself** for any SPL without `earliest=` or `latest=`. **Use their full range** sets the run's time range to the picked indexes' first and last events.
+3. **What to copy.** Type the Splunk search (SPL) in the **Search** box, on its **Simple (SPL)** tab, as you would in Splunk's search bar (`index=_internal sourcetype=splunkd`); **Advanced (KQL)** shows the full query the app builds around it. To fill it for you, pick one or more **Indexes** from Splunk's own list, with how many events each holds and their dates (internal indexes are hidden unless you ask). Optionally add a **Sourcetype** and more search terms (**Narrow it down**), or choose **Write the Splunk search myself** for any SPL without `earliest=` or `latest=`. **Use their full range** sets the run's time range to the picked indexes' first and last events.
+
+**Test over** (under Test query) picks the window Test query and Fields use: the first chunk's window, the last 15 minutes, hour, 24 hours or 7 days, or one you type. A test that finds nothing says Splunk answered and held nothing for that window. **Save this sign-in for next time** (on Connect) keeps the token, or user and password, so **Use a saved sign-in** fills it next time (see Saved sign-ins below). A run's page shows its SPL under **Basic** and the full query under **Advanced**.
 
 Where the copy lands is the run's delivery in step 4: **Export to a Lake dataset** is selected, and Lakehouse, Direct to Stream (any Stream destination, such as another SIEM) and the Lake cache work too. Each chunk asks Splunk for its own window (start included, end excluded), keeps each event's own `_time`, drops Splunk's internal fields (`_bkt`, `_cd`, `_si`, `_serial`, `_indextime`, `splunk_server`, `punct`, `linecount`, `date_*` and so on), writes it, and is checked.
 
@@ -296,7 +298,7 @@ For an archive, pick the S3 dataset that reads the buckets with the Splunk parti
 New run → **Migrate from another tool** has a tile per tool. Each works like Migrate from Splunk:
 
 1. **Connect to the tool** (once). Give its address (or region or site) and a way to sign in. The app shows what it will create and waits for you to confirm: one Generic HTTP API provider, `search_splitter_<tool>` (Grafana: one per part, `search_splitter_grafana_loki`, `_prometheus`, `_tempo`; Any API custom: `search_splitter_api_<name>`), and one dataset per kind of data, `<provider>_<endpoint>`. Keys go into the provider's headers or sign-in in Cribl; the app keeps no copy. Header values are JavaScript expressions in Cribl, so the app writes them quoted.
-2. **What to copy.** Pick the kind of data and write the query in the tool's own language. The app builds the KQL query (shown read-only in the Data step) that passes your query and each chunk's window to the dataset.
+2. **What to copy.** Pick the kind of data in the panel and type the query in the tool's own language in the **Search** box (**Simple** tab). **Advanced (KQL)** shows the KQL query the app builds, which passes your query and each chunk's window to the dataset. Connect offers **Use a saved sign-in** and **Save this sign-in for next time**, as for Splunk.
 3. **Where it lands** is step 4, Delivery and checks (Export to a Lake dataset is selected for you).
 
 | Tool | What it copies | Sign-in | Most per call |
@@ -316,6 +318,10 @@ New run → **Migrate from another tool** has a tile per tool. Each works like M
 For a custom API, give the endpoint path with `${startTime}`, `${endTime}` and (optionally) `${query}` in it or in the body, the method (GET, POST with JSON, POST with a form), the JSON path of the events array, the time format the API takes, the event time field, and the most events it returns per call. Chunks that reach that limit are flagged and split where that is safe.
 
 Cortex XSIAM's XQL runs like Splunk's job and pages: each chunk starts an XQL query, waits for it, then reads up to 1,000 results; a chunk whose query found more is split before anything is read. Databricks runs one SQL statement per chunk that must finish within 50 seconds, so keep chunks small. Use **Test query** before a long run; Ask Billy plans the same runs (`spec.vendor`, using the connection).
+
+### Saved sign-ins
+
+Connect (Migrate from Splunk or another tool) can keep the sign-in you type: tick **Save this sign-in for next time** and name it. Next time, **Use a saved sign-in** fills the fields (they stay hidden); this helps with **Change** too, since Cribl doesn't show a provider's key back. Each person's are their own, kept in the app's KV store at `creds/<user>`. **Settings › Saved sign-ins** lists them by name, tool and which fields they hold (never the values) and deletes them; connections already made keep working, because Cribl holds their key. The KV store isn't encrypted: anyone who can use the app can read it through the app's store API, as they can the provider's own header.
 
 ### Re-partitioning by hour
 
@@ -506,6 +512,7 @@ None. The app makes no calls outside Cribl.
 
 ## Known Limitations
 
+* Saved sign-ins are kept in the app's KV store, which isn't encrypted: anyone who can use the app can read them through its store API. Save only sign-ins you would also put in a provider header, and delete them in Settings when done.
 * Migrate from another tool (Exabeam, Grafana, Elastic, Datadog, Databricks, Cortex XSIAM and Any API) follows each vendor's published API and Cribl's Generic HTTP provider rules, and is tested against an in-memory Cribl; it has not been run against those tools yet, so use Test query first. Databricks statements over 50 seconds are cancelled and return nothing. XSIAM XQL reads at most 1,000 results per query (chunks that find more are split) and needs a Standard API key (Advanced keys sign each call and aren't supported). Datadog metrics come at the rollup Datadog picks for the window. Tokens the tool hands out that expire (Exabeam, Sentinel) are fetched by Cribl's provider sign-in.
 * Migrate from Splunk is built and tested against an in-memory Cribl, not yet against a live Splunk search head, and Connect to Splunk's provider create hasn't run on a live workspace yet. Job and pages depends on Cribl's Generic HTTP provider taking `${sid}`, `${offset}` and `${count}` in a GET URL. Splunk jobs left by a run expire on their own (`timeout`); the app doesn't delete them.
 * Retrying a Direct to Stream chunk that failed part-way can deliver some of its events twice. The Lake cache avoids this.
@@ -559,6 +566,10 @@ The dataset's Generic HTTP provider uses a variable the query doesn't set, so Cr
 ### Migrate from Splunk: "Splunk didn't return a search job id (sid)"
 
 The job dataset's endpoint didn't answer with a job. Check it is `POST /services/search/jobs` with `output_mode=json` and an empty data field, and that the token can run searches. Test query shows the error before a run starts.
+
+### Migrate from Splunk: Test query finds no events
+
+Test query reads the first chunk's window by default, which may be a single minute. Choose **Test over** › Last 24 hours (or a custom window) and test again. "Splunk found no events in the test window" means the search ran and Splunk held nothing for that window: check with `| tstats count where index=<yours> by _time span=1h` in Splunk. `index=*` doesn't include internal indexes such as `_internal`.
 
 ### Migrate from another tool: Test query returns nothing or an error
 
@@ -666,6 +677,8 @@ shared/       TypeScript shared by the UI, the backend and the tests
   limits.ts     Which deliveries the row limit cuts off, the API limit per request, which re-runs are safe
   httpProvider.ts  Generic HTTP providers: endpoint arguments, missing time arguments, the window-end stamp check
   splunk.ts     Migrate from Splunk: SPL, the oneshot and job-and-pages queries, sid and status readers, the Splunk endpoints
+  credentials.ts  Saved sign-ins for Connect (per user, KV creds/<user>)
+  testWindow.ts   Test query's window (first chunk, recent spans, custom)
   vendors.ts    Migrate from another tool: the catalog (Exabeam, Grafana, Elastic, Datadog, Databricks, XSIAM, Any API), provider and dataset bodies, run queries
   splunkSetup.ts  Connect to Splunk: the provider and datasets the app creates, the index list, SPL from picks
   datasetKinds.ts  Dataset kinds by type, and the provider label
@@ -754,7 +767,7 @@ npm run package    # build and pack build/search-splitter-<version>.tgz (bumps t
 |---|---|
 | App Name | Search Splitter |
 | App ID | search-splitter |
-| Version | 1.3.34 |
+| Version | 1.3.35 |
 | Author | David Maislin & Kevin Morris |
 | Support Model | community-built |
 | Support Label | Community Built |

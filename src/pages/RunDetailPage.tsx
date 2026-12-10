@@ -29,6 +29,7 @@ import { needsEngine } from '../../shared/store';
 import type { Chunk, ChunkStatus, CommandType, Run } from '../../shared/types';
 import { failureGroups, runStats, type Segment } from '../../shared/stats';
 import RunTimeline from '../components/RunTimeline';
+import RunQuery from '../components/RunQuery';
 import LiveFlow from '../components/flow/LiveFlow';
 import LateDataCard from '../components/LateDataCard';
 import { canDrive, NEWER_RUN_TEXT } from '../../shared/migrate';
@@ -710,7 +711,7 @@ function ChunksTab({ run, segment, onClearSegment }: { run: Run; segment?: Segme
       </div>
       <div className="span-12 panel stack-sm">
         <HelpHeading help="The query as the run sent it to each chunk, with the delivery stage the app added.">Query</HelpHeading>
-        <div className="mono">{run.config.query}</div>
+        <RunQuery config={run.config} />
         <Text variant="body-sm-normal" color="subtle">
           {run.config.chunkLabel} chunks · {run.flow ? `${Math.min(run.flow.limit, run.throttle?.limit ?? Infinity)} of up to ${run.config.concurrency} at a time (tuned to throughput)` : run.throttle ? `${run.throttle.limit} of ${run.config.concurrency} at a time (Cribl is throttling)` : `${run.config.concurrency} at a time`}{inFlight > run.config.concurrency ? ` (${inFlight} running now; no new search starts until fewer than ${run.config.concurrency} are)` : ''} · {run.config.order === 'newest' ? 'newest first' : 'oldest first'} · {tzLabel(run.config.timeZone)} · row limit {fmtNum(run.config.rowLimit)}
           {run.config.autoSplit ? ' · auto-split on' : ''} · {run.config.retries} retries · created by {run.createdBy ?? 'unknown'}

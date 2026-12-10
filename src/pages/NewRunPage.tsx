@@ -92,11 +92,12 @@ import { useAppState } from '../lib/hooks';
 import { TEMPLATES, choiceFor, templateRunState, type NewRunState, type TemplateId } from '../lib/templates';
 import DeliveryExplainer from '../components/DeliveryExplainer';
 import HelpTip, { HelpHeading, WithHelp } from '../components/HelpTip';
-import SplunkPanel, { draftFromConfig, draftQuery, draftToConfig, type SplunkDraft } from '../components/SplunkPanel';
-import { SPLUNK_ONESHOT_LIMIT, jobTool, splunkSizeQuery, testPaged } from '../../shared/splunk';
+import SplunkPanel, { draftFromConfig, draftQuery, draftSpl, draftToConfig, type SplunkDraft } from '../components/SplunkPanel';
+import { SPLUNK_ONESHOT_LIMIT, jobTool, oneshotQuery, splunkSizeQuery, testPaged } from '../../shared/splunk';
+import { TEST_OVER_ITEMS, testWindow, type TestOver } from '../../shared/testWindow';
 import GoalTiles from '../components/GoalTiles';
 import VendorPanel, { vendorDraftFrom, vendorDraftParts, type VendorDraft } from '../components/VendorPanel';
-import { vendorById } from '../../shared/vendors';
+import { CUSTOM_ID, resolve as resolveVendor, vendorById } from '../../shared/vendors';
 import DraftPreview from '../components/flow/DraftPreview';
 import type { FlowStepId } from '../../shared/flowModel';
 import StartOptions, { DEFAULT_START, REFRESH_SECONDS, runStartOf, startLine, type StartChoice } from '../components/newrun/StartOptions';
@@ -429,6 +430,28 @@ export default function NewRunPage() {
   const builtBy = splunkOn ? 'Splunk' : vendorName;
   const splunkCfg = splunkOn ? draftToConfig(splunkDraft) : vendorParts?.splunk;
   const splunkPaged = splunkCfg?.mode === 'paged';
+  // Migrating: the Search box shows the tool's own query (Simple) and the KQL built around it (Advanced).
+  const [queryView, setQueryView] = useState<'simple' | 'advanced'>('simple');
+  const vendorStream = vendorOn ? resolveVendor({ vendor: vendorDraft.vendor, backend: vendorDraft.backend, stream: vendorDraft.stream, custom: vendorDraft.vendor === CUSTOM_ID ? vendorDraft.custom : undefined }).stream : undefined;
+  const sourceQuery: { label: string; value: string; placeholder: string; help: string; required: boolean; set: (v: string) => void } | undefined =
+    splunkOn && splunkDraft.source !== 'archive'
+      ? {
+          label: 'Splunk search (SPL)', value: draftSpl(splunkDraft), placeholder: 'index=main sourcetype=access_combined status>=500', required: true,
+          help: 'Type it as in Splunk\'s search bar: index=…, sourcetype=…, | stats … Leave out earliest= and latest=: each chunk sends Splunk its own window. Advanced shows the KQL the app wraps around it.',
+          set: (v: string) => setSplunkDraft((d) => ({ ...d, ownSpl: true, spl: v })),
+        }
+      : vendorOn && vendorStream?.query
+        ? {
+            label: vendorStream.query.label, value: vendorDraft.query, placeholder: vendorStream.query.placeholder, required: !vendorStream.query.default,
+            help: `${vendorStream.query.help}${vendorStream.query.default ? ` Empty means ${vendorStream.query.default}.` : ''} No time range: each chunk sends its own window. Advanced shows the KQL the app wraps around it.`,
+            set: (v: string) => setVendorDraft((d) => ({ ...d, query: v })),
+          }
+        : undefined;
+  const simpleQuery = !!builtBy && !!sourceQuery && queryView === 'simple';
+  // Test query's window (Step 1): the first chunk's by default, or a recent span, or one you type.
+  const [testOver, setTestOver] = useState<TestOver>('first');
+  const [testStartText, setTestStartText] = useState('');
+  const [testEndText, setTestEndText] = useState('');
   useEffect(() => {
     if (!splunkOn) return;
     const q = draftQuery(splunkDraft);
@@ -660,9 +683,25 @@ export default function NewRunPage() {
     { id: CUSTOM_URL_GROUP, label: 'Custom URL (IP or DNS name of an HTTP Source)…' },
   ];
 
+  function currentTestWindow() {
+    const firstChunk = plan.length ? (order === 'newest' ? plan[plan.length - 1] : plan[0]) : undefined;
+    return testWindow(testOver, firstChunk, Math.floor(Date.now() / 1000), { earliest: fromInputValue(testStartText, tz), latest: fromInputValue(testEndText, tz) });
+  }
+  const testLabel = testOver === 'first' ? "the first chunk's window" : testOver === 'custom' ? 'the test window you set' : (TEST_OVER_ITEMS.find((i) => i.id === testOver)?.label ?? '').toLowerCase();
+  // The Fields panel: a dataset whose provider needs arguments is sampled through the built query.
+  const fieldsSample = (() => {
+    if (!builtBy || splunkPaged || !query.trim()) return undefined;
+    const w = currentTestWindow();
+    if ('error' in w) return undefined;
+    const q = splunkOn && splunkCfg ? oneshotQuery({ ...splunkCfg, spl: `${splunkCfg.spl} | head 500` }) : `${query} | limit 500`;
+    return { query: q, earliest: w.earliest, latest: w.latest, label: `in ${testLabel}` };
+  })();
+
   async function runTest() {
-    if (!plan.length || !query.trim()) return;
-    const first = order === 'newest' ? plan[plan.length - 1] : plan[0];
+    if (!query.trim()) return;
+    const w = currentTestWindow();
+    if ('error' in w) return setTest({ state: 'error', message: w.error });
+    const first = w;
     setTest({ state: 'running' });
     const t0 = Date.now();
     try {
@@ -1093,7 +1132,27 @@ export default function NewRunPage() {
                     : 'Sets dataset="…" in the query. Pick more than one to send events from several datasets to one destination.'
               }
             />}
-            <TextArea
+            {sourceQuery && (
+              <div className="row-between">
+                <Text variant="body-sm-semibold">Query</Text>
+                <ToggleButtonGroup aria-label="Query view" size="sm" disallowEmptySelection selectedKeys={new Set([queryView])}
+                  onSelectionChange={(k) => setQueryView(([...k][0] as 'simple' | 'advanced') ?? queryView)}
+                  items={[{ key: 'simple', text: builtBy === 'Splunk' ? 'Simple (SPL)' : 'Simple' }, { key: 'advanced', text: 'Advanced (KQL)' }]} />
+              </div>
+            )}
+            {simpleQuery ? (
+              <TextArea
+                label={sourceQuery!.label}
+                required={sourceQuery!.required}
+                autoSize={{ minRows: 3, maxRows: 14 }}
+                value={sourceQuery!.value}
+                onChange={sourceQuery!.set}
+                placeholder={sourceQuery!.placeholder}
+                appearance={showErr(sourceQuery!.required && !sourceQuery!.value.trim()) ? 'danger' : 'default'}
+                helperText={sourceQuery!.help}
+              />
+            ) : (
+              <TextArea
               label="KQL query"
               required
               autoSize={{ minRows: 4, maxRows: 14 }}
@@ -1103,22 +1162,23 @@ export default function NewRunPage() {
               placeholder={builtBy ? `Built from the ${builtBy} settings above${vendorOn && !vendorParts?.connected ? ', once you connect' : ''}` : 'dataset="my_dataset" | where status >= 500'}
               appearance={showErr(!query.trim()) && !builtBy ? 'danger' : 'default'}
               helperText={splunkOn
-                ? 'Built from the Splunk settings above (change them there). It passes your SPL to Splunk, gives each event its own time and drops Splunk\'s internal fields.'
+                ? (sourceQuery ? 'Read-only: built from your SPL (Simple) and the Splunk connection. It passes the SPL and each chunk\'s window to Splunk, gives each event its own time and drops Splunk\'s internal fields.' : 'Built from the Splunk settings above (change them there). It passes your SPL to Splunk, gives each event its own time and drops Splunk\'s internal fields.')
                 : builtBy
                 ? `Built from the ${builtBy} settings above (change them there). It passes your query and each chunk's window to ${builtBy}'s API, gives each event its own time and drops the call's arguments.`
                 : "Don't add a time range (each chunk supplies its own) or a send operator (Delivery adds it). For a Generic HTTP API dataset, pass the range as arguments with startTime='{{earliest}}' endTime='{{latest}}': each search fills in its own window."}
             />
+            )}
             {issues.map((i) => (
               <Alert key={i.message} layout="inline" appearance={i.level === 'error' ? 'danger' : 'warning'}>{i.message}</Alert>
             ))}
-            {httpSource && !splunkPaged && !vendorOn && (
+            {httpSource && !splunkPaged && !vendorOn && !simpleQuery && (
               <div className="field-pair">
                 <NumberField label="API limit per request (optional)" min={0} value={sourceLimit}
                   onChange={(v) => setSourceLimit(Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0)}
                   helperText="Most events the API returns per call, when it can't page (Exabeam's Search API: 3,000). Chunks are sized so the busiest stays at half of it, and a chunk that returns this many is marked as cut off by the API and split where that's safe. 0 = no limit." />
               </div>
             )}
-            {timeAdvice && (
+            {timeAdvice && !builtBy && (
               <Alert layout="inline" appearance={timeAdvice.level}
                 {...(undoable && !timeAdvice.fix ? { action: { label: 'Undo', onClick: () => { setQuery(undoable.before); setTimeArgsUndo(undefined); } } } : {})}
                 {...(timeAdvice.fix ? { action: { label: provAdvice ? 'Add the time arguments' : 'Use time tokens', onClick: () => { setQuery(timeAdvice.fix!); Toast.success(provAdvice ? 'Added the API\'s time arguments with {{earliest}} and {{latest}}. Check it with Test query.' : 'Replaced the fixed dates with {{earliest}} and {{latest}}. Check it with Test query.'); } } } : {})}>
@@ -1129,16 +1189,25 @@ export default function NewRunPage() {
               <QueryTips tips={allTips ? tips : tips.slice(0, 3)} more={allTips ? 0 : Math.max(0, tips.length - 3)} onMore={() => setAllTips(true)} onFix={(q) => setQuery(q)} />
             )}
             <div className="row">
-              <Button leadingIcon={Search} onClick={runTest} disabled={!query.trim() || !plan.length} pending={test?.state === 'running'}>
+              <Button leadingIcon={Search} onClick={runTest} disabled={!query.trim() || (testOver === 'first' && !plan.length)} pending={test?.state === 'running'}>
                 Test query
               </Button>
               <Button variant="secondary" leadingIcon={Copilot} onClick={() => setBillyOpen(true)}>Ask Billy</Button>
-              <Button variant="secondary" leadingIcon={TableIcon} onClick={() => setFieldsOpen(true)} disabled={!queryDataset}>
-                {queryDataset ? (projected ? `Fields: ${projected.length} kept` : queryDatasets.length > 1 ? `Fields in ${queryDatasets.length} datasets` : `Fields in ${queryDataset}`) : 'Fields'}
+              <Button variant="secondary" leadingIcon={TableIcon} onClick={() => setFieldsOpen(true)} disabled={!queryDataset || (!!builtBy && !fieldsSample)}>
+                {builtBy ? (projected ? `Fields: ${projected.length} kept` : 'Fields') : queryDataset ? (projected ? `Fields: ${projected.length} kept` : queryDatasets.length > 1 ? `Fields in ${queryDatasets.length} datasets` : `Fields in ${queryDataset}`) : 'Fields'}
               </Button>
-              <Text variant="body-sm-normal" color="subtle">Test query runs it with | limit 20 over a short window at the start of the range (the first chunk's window), with {'{{earliest}}'} and {'{{latest}}'} filled from that window. Nothing is sent.</Text>
             </div>
-            <FieldsDrawer datasetIds={queryDatasets} query={query} isOpen={fieldsOpen} onClose={() => setFieldsOpen(false)} onCountBy={countBy}
+            <div className="row">
+              <SelectField label="Test over" items={TEST_OVER_ITEMS} value={testOver} onChange={(k: Key | null) => { const v = (k ?? 'first') as TestOver; setTestOver(v); if (v === 'custom' && !testStartText) { const n = Math.floor(Date.now() / 1000); setTestStartText(toInputValue(n - 3600, tz)); setTestEndText(toInputValue(n, tz)); } }} />
+              {testOver === 'custom' && (
+                <>
+                  <TextField label={`Test start (${tzLabel(tz)})`} type="datetime-local" value={testStartText} onChange={setTestStartText} />
+                  <TextField label={`Test end (${tzLabel(tz)})`} type="datetime-local" value={testEndText} onChange={setTestEndText} />
+                </>
+              )}
+            </div>
+            <Text variant="body-sm-normal" color="subtle">{`Test query runs it with | limit 20 over ${testLabel}${builtBy ? `, asking ${builtBy} for that window` : ", with {{earliest}} and {{latest}} filled from it"}. Nothing is sent or copied. The run itself uses the time range in step 2.${builtBy && !splunkPaged ? ' Fields samples the same window.' : ''}`}</Text>
+            <FieldsDrawer datasetIds={queryDatasets} query={query} isOpen={fieldsOpen} onClose={() => setFieldsOpen(false)} onCountBy={countBy} {...(fieldsSample ? { sample: fieldsSample } : {})}
               onProject={(q) => setQuery(q)} />
             <BillyDrawer
               isOpen={billyOpen}
@@ -1152,10 +1221,12 @@ export default function NewRunPage() {
             {test?.state === 'done' && (
               <div className="stack-sm">
                 <Text variant="body-sm-semibold">
-                  {test.rows?.length ? `${test.rows.length} sample events` : 'No events matched in the test window'} · {fmtDuration(test.ms)}
+                  {test.rows?.length ? `${test.rows.length} sample events` : builtBy ? `${builtBy} found no events in the test window` : 'No events matched in the test window'} · {fmtDuration(test.ms)}
                 </Text>
                 {test.window && <Text variant="body-sm-normal" color="subtle">Window: {test.window}</Text>}
-                {test.filled && <div className="mono">{test.filled}</div>}
+                {!test.rows?.length && builtBy && <Text variant="body-sm-normal" color="subtle">{`The search ran and ${builtBy} answered; it holds nothing for that window. Try a wider Test over (for example Last 24 hours) or check the query.`}</Text>}
+                {simpleQuery && sourceQuery && <div className="mono">{sourceQuery.value}</div>}
+                {test.filled && (simpleQuery ? <Collapse title="The full query Cribl ran" headingLevel={4}><div className="mono">{test.filled}</div></Collapse> : <div className="mono">{test.filled}</div>)}
                 {test.stamped && (
                   <Alert layout="inline" appearance="warning">
                     These events carry no time of their own: Cribl stamped each with the window&apos;s end. Unless the API gets each chunk&apos;s time range, every chunk returns these same events again and delivers another copy.

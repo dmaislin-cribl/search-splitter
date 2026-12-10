@@ -14,6 +14,7 @@ import {
 } from '../../shared/splunkSetup';
 import { api } from '../lib/clients';
 import { confirmWarning } from '../lib/confirm';
+import { SaveSignInOption, SavedSignInPicker, useSavedSignIns, type SaveChoice } from './SavedSignIns';
 import { HelpHeading } from './HelpTip';
 
 export type SplunkSource = 'oneshot' | 'paged' | 'archive';
@@ -122,6 +123,8 @@ export default function SplunkPanel({ draft, onChange, datasets, showErrors, onD
   const [password, setPassword] = useState('');
   const [connectError, setConnectError] = useState<string>();
   const [tried, setTried] = useState(false);
+  const saved = useSavedSignIns('splunk');
+  const [saveChoice, setSaveChoice] = useState<SaveChoice>({ save: false, name: '' });
 
   useEffect(() => {
     if (!hasConnection) return;
@@ -152,6 +155,11 @@ export default function SplunkPanel({ draft, onChange, datasets, showErrors, onD
         try {
           await api.saveHttpProvider(splunkProviderBody(h, auth), providerExists);
           for (const role of SPLUNK_ROLES) if (!appDatasets.includes(splunkDatasetId(role))) await api.createHttpDataset(splunkDatasetBody(role, h));
+          if (saveChoice.save) {
+            await saved.save({ name: saveChoice.name.trim() || `Splunk ${new URL(h).host}`, tool: 'splunk', method: authKind, values: authKind === 'token' ? { token: token.trim() } : { user, password }, host: new URL(h).host })
+              .catch((e: unknown) => setConnectError(`Connected, but the sign-in wasn't saved: ${e instanceof Error ? e.message : String(e)}`));
+            setSaveChoice({ save: false, name: '' });
+          }
           setHost(h);
           setEditing(false);
           setToken('');
@@ -220,6 +228,8 @@ export default function SplunkPanel({ draft, onChange, datasets, showErrors, onD
         helperText={tried && hostCheck.error ? hostCheck.error : 'Its address as Cribl Cloud reaches it over the internet. Port 8089 (Splunk\'s REST API) unless you add another, like splunk.example.com:8090.'}
         appearance={tried && hostCheck.error ? 'danger' : 'default'}
       />
+      <SavedSignInPicker list={saved.list} methodLabel={(m) => (m === 'token' ? 'Splunk token' : 'User and password')}
+        onPick={(c) => { setAuthKind(c.method === 'basic' ? 'basic' : 'token'); setToken(c.values.token ?? ''); setUser(c.values.user ?? ''); setPassword(c.values.password ?? ''); }} />
       <Text variant="body-sm-semibold">Sign in with</Text>
       <RadioGroup name="splunk-auth" aria-label="Sign in with" value={authKind} onChange={(e) => setAuthKind(e.target.value as 'token' | 'basic')}>
         <Radio value="token">A Splunk token</Radio>
@@ -233,6 +243,7 @@ export default function SplunkPanel({ draft, onChange, datasets, showErrors, onD
           <PasswordField label="Password" value={password} onChange={setPassword} helperText={tried && authErr ? authErr : undefined} />
         </div>
       )}
+      <SaveSignInOption value={saveChoice} onChange={(v) => setSaveChoice(v.save && !v.name ? { ...v, name: hostCheck.host ? `Splunk ${new URL(hostCheck.host).host}` : 'Splunk' } : v)} />
       <div className="row">
         <Button variant="primary" onClick={() => void connect()}>{hasConnection ? 'Update connection' : 'Connect'}</Button>
         {hasConnection && <Button variant="secondary" onClick={() => setEditing(false)}>Cancel</Button>}
@@ -315,20 +326,11 @@ export default function SplunkPanel({ draft, onChange, datasets, showErrors, onD
                   <TextField label="Sourcetype (optional)" value={draft.sourcetype} onChange={(v) => set({ sourcetype: v })} placeholder="pan:traffic" />
                   <TextField label="Narrow it down (optional)" value={draft.filter} onChange={(v) => set({ filter: v })} placeholder="host=fw01 action=blocked" helperText="More Splunk search terms." />
                 </div>
-                {draft.indexes.length > 0 && <Text variant="body-sm-normal" color="subtle">{`Splunk search: ${draftSpl(draft)}`}</Text>}
-                <Button variant="tertiary" size="sm" onClick={() => set({ ownSpl: true, spl: draft.spl || draftSpl(draft) })}>Write the Splunk search myself</Button>
+                <Text variant="body-sm-normal" color="subtle">{draft.indexes.length > 0 ? `These fill the Splunk search in the Search box below: ${draftSpl(draft)}. Edit it there for any other SPL.` : 'Or type any Splunk search (SPL) in the Search box below.'}</Text>
               </>
             ) : (
               <>
-                <TextField
-                  label="Splunk search (SPL)"
-                  required
-                  value={draft.spl}
-                  onChange={(v) => set({ spl: v })}
-                  placeholder="index=fw sourcetype=pan:traffic"
-                  appearance={showErrors && !draft.spl.trim() ? 'danger' : 'default'}
-                  helperText="Without earliest= or latest=: each chunk passes its own window. The app adds search, keeps each event's own time and drops Splunk's internal fields."
-                />
+                <Text variant="body-sm-normal" color="subtle">You are writing the Splunk search yourself, in the Search box below (Simple).</Text>
                 <Button variant="tertiary" size="sm" onClick={() => set({ ownSpl: false })}>Pick indexes instead</Button>
               </>
             )}

@@ -791,8 +791,8 @@ export default function DocsPage() {
           doesn&apos;t show it back. Your own providers and datasets are never changed.
         </p>
         <p>
-          <strong>What to copy</strong>: pick indexes from Splunk&apos;s own list (with event counts and dates), optionally a sourcetype
-          and more search terms, or write the SPL yourself (no <code>earliest=</code> or <code>latest=</code>). <em>Use their full range</em>
+          <strong>What to copy</strong>: type the SPL in the Search box (Simple tab), or pick indexes from Splunk&apos;s own list (with event
+          counts and dates), optionally a sourcetype and more search terms, to fill it (no <code>earliest=</code> or <code>latest=</code>). <em>Use their full range</em>
           sets the run&apos;s dates from the picked indexes. Where the copy lands is the delivery in step 4 (Export to a Lake dataset is
           selected). Each event keeps its own time; Splunk&apos;s internal fields are dropped.
         </p>
@@ -804,6 +804,21 @@ export default function DocsPage() {
           and Direct to Stream reads the same page again. Pick the chunk size yourself in this mode. You can also use Generic HTTP datasets
           you set up yourself (the endpoints are listed). Keep parallel searches at a time within the Splunk role&apos;s search quota
           (<code>srchJobsQuota</code>); Splunk Cloud needs REST API access and Cribl Cloud&apos;s addresses allowed on port 8089.
+        </p>
+
+        <h3 id="simple-query">Simple and Advanced query</h3>
+        <p>
+          When migrating, the Search box has two tabs. <strong>Simple</strong>: type the tool&apos;s own query, for Splunk the SPL as in
+          Splunk&apos;s search bar (<code>index=_internal sourcetype=splunkd</code>). <strong>Advanced (KQL)</strong>: the full query the app
+          builds around it, read-only. A run&apos;s page shows the same as <em>Basic</em> and <em>Advanced</em>. <em>Test over</em>, under Test
+          query, picks the window to test (the first chunk&apos;s, the last 15 minutes to 7 days, or one you type); Fields samples the same
+          window through the run&apos;s query.
+        </p>
+        <h3 id="saved-signins">Saved sign-ins</h3>
+        <p>
+          On Connect, tick <em>Save this sign-in for next time</em>; next time <em>Use a saved sign-in</em> fills the fields (hidden). Each
+          person&apos;s are their own, in the app&apos;s KV store; Settings › Saved sign-ins lists and deletes them and never shows a value.
+          The store isn&apos;t encrypted: anyone who can use the app can read it through its API, as they can the provider&apos;s header.
         </p>
 
         <h3 id="vendors">Migrating from other tools</h3>

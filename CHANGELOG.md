@@ -3,6 +3,23 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.35
+
+- **Type SPL, not KQL.** When migrating, the Search box has a **Simple** tab where you type the tool's own query
+  (Splunk: SPL as in Splunk's search bar; or LogQL, Datadog search, XQL, NRQL…) and an **Advanced (KQL)** tab with the
+  full query the app builds. The index pickers fill the SPL; the Splunk panel no longer has its own SPL box. A run's
+  page shows the same: **Basic** (the SPL) and **Advanced** (the full query).
+- **Test over** in step 1: test the query over the first chunk's window, the last 15 minutes, hour, 24 hours or 7 days,
+  or a window you type. An empty test now says the tool answered and held nothing for that window.
+- **Fields works for Splunk and other tools.** It sampled `dataset=… | limit 500`, which a provider needing a query
+  and a time range refuses ("must be set to exact values by Provider"). It now samples through the run's query over the
+  test window (Splunk: `| head 500`).
+- **Saved sign-ins.** Connect offers **Save this sign-in for next time** and, later, **Use a saved sign-in** (Splunk
+  token or user and password, and every other tool's keys). Kept per user in the app's KV store; never shown back;
+  **Settings › Saved sign-ins** lists and deletes them. The KV store isn't encrypted (see Known limitations).
+- Checked live: Cribl Cloud reached a real Splunk 10.6 search head through the app's provider (quoted Bearer header,
+  index list), and user and password sign-in ran a oneshot search.
+
 ## 1.3.34
 
 - **Migrate from another tool.** New run has a second group of goals, **Migrate from another tool**: Splunk, plus new

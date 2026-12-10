@@ -267,3 +267,14 @@ describe('engine: XSIAM XQL', () => {
     expect(t.seen.reads).toBe(2);
   });
 });
+
+describe('sourceQueryOf', () => {
+  it('gives the tool query for migration runs and nothing for plain KQL', async () => {
+    const { sourceQueryOf } = await import('../shared/vendors');
+    expect(sourceQueryOf({ splunk: { spl: 'index=_internal' } })).toEqual({ label: 'Splunk search (SPL)', text: 'index=_internal' });
+    expect(sourceQueryOf({ splunk: { spl: 'dataset = xdr_data', api: 'xsiam' } })?.label).toContain('XQL');
+    expect(sourceQueryOf({ vendor: { vendor: 'datadog', backend: 'api', stream: 'logs', query: 'service:web', provider: '' } })).toEqual({ label: 'Datadog: Datadog search query', text: 'service:web' });
+    expect(sourceQueryOf({ vendor: { vendor: 'datadog', backend: 'api', stream: 'logs', query: '', provider: '' } })?.text).toBe('*');
+    expect(sourceQueryOf({})).toBeUndefined();
+  });
+});

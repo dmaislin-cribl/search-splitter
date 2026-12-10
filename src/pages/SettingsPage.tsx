@@ -4,6 +4,7 @@ import { DEFAULT_SETTINGS, type Settings } from '../../shared/types';
 import { useAppState } from '../lib/hooks';
 import HelpTip, { HelpHeading } from '../components/HelpTip';
 import ChangeLog from '../components/ChangeLog';
+import SavedSignInsCard from '../components/SavedSignInsCard';
 
 export default function SettingsPage() {
   const { settings, saveSettings, settingsError, backend, recheckBackend } = useAppState();
@@ -96,6 +97,7 @@ export default function SettingsPage() {
           <Button variant="secondary" disabled={!dirty} onClick={() => setS(settings)}>Cancel</Button>
           <Button variant="primary" disabled={!dirty || !!exportErr} pending={saving} onClick={save}>Save</Button>
         </div>
+        <SavedSignInsCard />
         <ChangeLog />
       </div>
     </>

@@ -819,3 +819,17 @@ export function vendorProblems(cfg: VendorConfig): string[] {
   }
   return out;
 }
+
+/**
+ * The run's query in the source tool's own language (SPL, XQL, LogQL…), for the Basic view of a migration
+ * run's query; undefined when the run is plain KQL. The Advanced view is RunConfig.query.
+ */
+export function sourceQueryOf(c: { splunk?: { spl: string; api?: 'xsiam' }; vendor?: VendorConfig }): { label: string; text: string } | undefined {
+  if (c.vendor) {
+    const r = resolve(c.vendor);
+    if (!r.stream?.query) return undefined;
+    return { label: `${r.vendor?.name ?? 'Tool'}: ${r.stream.query.label}`, text: c.vendor.query.trim() || r.stream.query.default || '' };
+  }
+  if (c.splunk?.spl) return { label: c.splunk.api === 'xsiam' ? 'Cortex XSIAM: XQL query' : 'Splunk search (SPL)', text: c.splunk.spl };
+  return undefined;
+}
