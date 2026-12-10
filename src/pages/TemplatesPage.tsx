@@ -128,7 +128,7 @@ export default function TemplatesPage() {
   return (
     <>
       <PageHeader
-        breadcrumbs={<Breadcrumbs><Breadcrumb>Templates</Breadcrumb></Breadcrumbs>}
+        breadcrumbs={<Breadcrumbs><Breadcrumb href="/runs/new">New run</Breadcrumb><Breadcrumb>Templates</Breadcrumb></Breadcrumbs>}
         actions={
           <div className="row-tight">
             <HelpTip placement="bottom" label="Templates" text="A template is a run's settings under a name. Save one from New run or a run's page (Save as template). Start a run from it here or in New run; the range defaults to the same length of time, ending now." />

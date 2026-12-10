@@ -648,6 +648,10 @@ function ChunksTab({ run, segment, onClearSegment }: { run: Run; segment?: Segme
     return all.filter((r) => test(r) && (!inSeg || inSeg.has(r.id)) && (!t || `${r.id} ${r.window} ${r.detail} ${r.jobId}`.toLowerCase().includes(t)));
   }, [all, filter, text, segment]);
   const c = run.cache;
+  // Every chunk done and nothing flagged: the table folds to one line (Show chunks opens it).
+  const allDone = all.length > 0 && counts.done === all.length && !counts.limit && !counts.mismatch;
+  const [showChunks, setShowChunks] = useState(false);
+  const folded = allDone && !showChunks && !segment && !text.trim() && filter === 'all';
   return (
     <>
       {c && (
@@ -698,7 +702,14 @@ function ChunksTab({ run, segment, onClearSegment }: { run: Run; segment?: Segme
           </Card>
         </div>
       )}
+      {folded ? (
+        <div className="span-12 panel row-between">
+          <Text variant="body-sm-semibold">{`${fmtNum(counts.done)} of ${fmtNum(all.length)} ${all.length === 1 ? 'chunk' : 'chunks'} done${counts.retried ? `, ${fmtNum(counts.retried)} retried` : ''}`}</Text>
+          <Button size="sm" variant="secondary" onClick={() => setShowChunks(true)}>Show chunks</Button>
+        </div>
+      ) : (
       <div className="span-12 stack-sm">
+        {allDone && <div className="row-end"><Button size="sm" variant="tertiary" onClick={() => { setShowChunks(false); setFilter('all'); setText(''); onClearSegment(); }}>Hide chunks</Button></div>}
         <FilterToolbar
           selectedKeys={new Set()}
           filterInputProps={{ label: 'Filter chunks', placeholder: 'Filter chunks', value: text, onChange: setText }}
@@ -715,6 +726,7 @@ function ChunksTab({ run, segment, onClearSegment }: { run: Run; segment?: Segme
           visibleColumns={['id', 'window', 'status', 'attempts', 'events', 'sent', ...(run.config.verifyCounts ? ['source' as const] : []), 'duration', 'jobId', 'detail']} />
         {!rows.length && <Text color="subtle">No chunks match these filters.</Text>}
       </div>
+      )}
       <div className="span-12 panel stack-sm">
         <HelpHeading help="The query as the run sent it to each chunk, with the delivery stage the app added.">Query</HelpHeading>
         <RunQuery config={run.config} />

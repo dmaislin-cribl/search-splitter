@@ -16,8 +16,8 @@ export async function savePref(change: (p: UserPrefs) => UserPrefs): Promise<voi
  * A panel the user can minimize, restore and resize (the flow diagram), remembered per user and
  * place in the app's KV store (prefs/<user>.collapsed / .sizes: a preset name or a slider width in pixels); never in browser storage.
  */
-export function usePanelView(key: string, defaultSize: PanelSize = 'medium') {
-  const [collapsed, setCollapsed] = useState(false);
+export function usePanelView(key: string, defaultSize: PanelSize = 'medium', defaultCollapsed = false) {
+  const [collapsed, setCollapsed] = useState(defaultCollapsed);
   const [size, setSizeState] = useState<PanelSize>(defaultSize);
   useEffect(() => {
     let live = true;

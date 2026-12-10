@@ -242,9 +242,14 @@ export function showWelcomeOnStart(prefs: UserPrefs, path: string): boolean {
   return path === '/' && (!prefs.welcomeSeen || !!prefs.welcomeAtStart);
 }
 
-/** The start-up redirect: only if the welcome page is due and the user is still where the app opened. */
-export function welcomeRedirect(prefs: UserPrefs, startPath: string, currentPath: string): boolean {
-  return showWelcomeOnStart(prefs, startPath) && currentPath === startPath;
+/**
+ * Where the app opens: Welcome the first time (or every time, if the user ticked it), New run after
+ * that. Only when the app opened on its default page (/) and the user is still there, so a link
+ * straight into a page, or a click made before the preferences arrived, is never undone.
+ */
+export function startRedirect(prefs: UserPrefs | undefined, startPath: string, currentPath: string): '/welcome' | '/runs/new' | undefined {
+  if (startPath !== '/' || currentPath !== startPath) return undefined;
+  return prefs && showWelcomeOnStart(prefs, startPath) ? '/welcome' : '/runs/new';
 }
 
 export class RunStore {

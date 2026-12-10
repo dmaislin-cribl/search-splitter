@@ -1,4 +1,5 @@
 // Talks to the app's own backend endpoint (backend/engine.ts).
+import { appFetch } from './appFetch';
 import { apiUrl } from './env';
 
 export type BackendState = { available: true } | { available: false; reason: string };
@@ -10,7 +11,7 @@ export function probeBackend(force = false): Promise<BackendState> {
   if (force) probe = undefined;
   probe ??= (async (): Promise<BackendState> => {
     try {
-      const res = await fetch(`${apiUrl()}/endpoints/engine`);
+      const res = await appFetch(`${apiUrl()}/endpoints/engine`);
       if (!res.ok) return { available: false, reason: `The server-side engine answered HTTP ${res.status}.` };
       const body = await res.json().catch(() => undefined);
       return body?.ok ? { available: true } : { available: false, reason: 'The server-side engine gave an unexpected answer.' };
@@ -23,7 +24,7 @@ export function probeBackend(force = false): Promise<BackendState> {
 
 /** Asks the backend to run a tick now instead of waiting for the next minute. Fire and forget. */
 export function kickBackend(): void {
-  void fetch(`${apiUrl()}/endpoints/engine`, {
+  void appFetch(`${apiUrl()}/endpoints/engine`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', Prefer: 'respond-async' },
     body: JSON.stringify({ kick: true }),

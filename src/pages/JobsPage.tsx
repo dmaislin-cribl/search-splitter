@@ -16,6 +16,7 @@ import {
   ToggleButtonGroup,
   defineColumns,
 } from '@capra/core';
+import JobsLogsTabs from '../components/JobsLogsTabs';
 import { Download, Reload, Trash } from '@capra/icons';
 import type { Key } from '@capra/core';
 import ExportResultsModal from '../components/ExportResultsModal';
@@ -255,7 +256,8 @@ export default function JobsPage() {
   return (
     <>
       <PageHeader
-        breadcrumbs={<Breadcrumbs><Breadcrumb>Search jobs</Breadcrumb></Breadcrumbs>}
+        breadcrumbs={<Breadcrumbs><Breadcrumb>Jobs and logs</Breadcrumb><Breadcrumb>Search jobs</Breadcrumb></Breadcrumbs>}
+        navigation={<JobsLogsTabs active="jobs" />}
         actions={<div className="row-tight"><HelpTip placement="bottom" label="Search jobs" text="Searches you started in the app keep running as background jobs. Open one to see its results, or cancel or delete it. Run chunks are owned by the app and show under All History in Cribl Search." /><IconButton icon={Reload} aria-label="Refresh" variant="tertiary" onClick={() => void load()} /></div>}
       />
       <div className="content">

@@ -92,6 +92,7 @@ import { useAppState } from '../lib/hooks';
 import { TEMPLATES, choiceFor, templateRunState, type NewRunState, type TemplateId } from '../lib/templates';
 import DeliveryExplainer from '../components/DeliveryExplainer';
 import HelpTip, { HelpHeading, WithHelp } from '../components/HelpTip';
+import { defaultRunBase, defaultRunName } from '../../shared/runName';
 import SplunkPanel, { draftFromConfig, draftQuery, draftSpl, draftToConfig, type SplunkDraft } from '../components/SplunkPanel';
 import { SPLUNK_ONESHOT_LIMIT, jobTool, oneshotQuery, splunkSizeQuery, testPaged } from '../../shared/splunk';
 import { TEST_OVER_ITEMS, testWindow, type TestOver } from '../../shared/testWindow';
@@ -99,7 +100,7 @@ import GoalTiles from '../components/GoalTiles';
 import VendorPanel, { vendorDraftFrom, vendorDraftParts, type VendorDraft } from '../components/VendorPanel';
 import { CUSTOM_ID, resolve as resolveVendor, vendorById } from '../../shared/vendors';
 import DraftPreview from '../components/flow/DraftPreview';
-import type { FlowStepId } from '../../shared/flowModel';
+import { flowSources, type FlowStepId } from '../../shared/flowModel';
 import StartOptions, { DEFAULT_START, REFRESH_SECONDS, runStartOf, startLine, type StartChoice } from '../components/newrun/StartOptions';
 import { usePageNote } from '../lib/pageNote';
 import { PlanRow, EstimateSummary, ChunkOptionsTable, destinationText, LakeVersionField, QueryTips, DELIVERY_LABEL, type DeliveryChoice } from '../components/newrun/parts';
@@ -167,6 +168,9 @@ export default function NewRunPage() {
   const initialTz = from?.timeZone ?? settings.defaultTimeZone;
 
   const [name, setName] = useState(initial.name ?? from?.name ?? '');
+  // Until you type a name, New run fills one in: <goal or dataset>_<YYYYMMDDHHmm> (shared/runName.ts).
+  const [nameTyped, setNameTyped] = useState(!!(initial.name ?? from?.name));
+  const nameStamp = useMemo(() => new Date(), []);
   const [query, setQuery] = useState(initial.query ?? from?.query ?? template?.query ?? '');
   const [tz, setTz] = useState<TimeZoneMode>(initialTz);
   // New runs default to -2h@h to -1h@h: one whole hour that ended at least an hour ago, so its
@@ -190,6 +194,13 @@ export default function NewRunPage() {
   });
   // A goal stays picked only while the delivery is still the one it chose.
   const goal = TEMPLATES.find((t) => t.id === goalId && t.delivery === choice);
+  /** The goal tiles collapse to one line once a goal is picked; Change opens them again. */
+  const goalPicked = TEMPLATES.find((t) => t.id === goalId);
+  const [goalOpen, setGoalOpen] = useState(false);
+  /** Splunk: the SPL built from What to copy shows as one line until Edit SPL. */
+  const [splEdit, setSplEdit] = useState(false);
+  /** Delivery collapses to one line while it is still what the goal picked; Change shows every method. */
+  const [deliveryOpen, setDeliveryOpen] = useState(false);
   const delivery: DeliveryMode = choice.startsWith('export-') ? 'export' : (choice as DeliveryMode);
   const exportKind: ExportKind = choice === 'export-search' ? 'search' : 'lake';
   const [exportDataset, setExportDataset] = useState(initial.exportTo?.datasetId ?? from?.export?.create?.baseId ?? from?.export?.datasetId ?? '');
@@ -375,7 +386,7 @@ export default function NewRunPage() {
       .catch(() => setSummaries((s) => s ?? []))
       .finally(() => setSummariesBusy(false));
   };
-  const watchingRuns = view === 'form' || wstep === 2;
+  const watchingRuns = view === 'form' || wstep === 1;
   useEffect(() => {
     if (!watchingRuns) return;
     const t = window.setInterval(() => { if (document.visibilityState === 'visible') refreshSummaries(); }, REFRESH_SECONDS * 1000);
@@ -454,6 +465,10 @@ export default function NewRunPage() {
   const simpleQuery = !!builtBy && !!sourceQuery && queryView === 'simple';
   // Test query's window (Step 1): the first chunk's by default, or a recent span, or one you type.
   const [testOver, setTestOver] = useState<TestOver>('range');
+  const nameBase = defaultRunBase(TEMPLATES.find((t) => t.id === goalId)?.title, query);
+  useEffect(() => {
+    if (!nameTyped) setName(defaultRunName(nameBase, nameStamp));
+  }, [nameTyped, nameBase, nameStamp]);
   useEffect(() => {
     if (!splunkOn) return;
     const q = draftQuery(splunkDraft);
@@ -590,7 +605,7 @@ export default function NewRunPage() {
   // (A Splunk job + pages run fills sid, offset and count itself.)
   const unsetProviderArgs = provAdvice && !splunkPaged ? provAdvice.missing.filter((m) => !provAdvice.params.some((x) => x.name === m && x.time)) : [];
   if (unsetProviderArgs.length) setupIssues.push({ step: 0, message: `Set ${unsetProviderArgs.join(' and ')} in the query (for example ${unsetProviderArgs.map((n) => `${n}='…'`).join(' ')}): the ${provAdvice?.datasetId} provider uses ${unsetProviderArgs.length > 1 ? 'them' : 'it'}, and Cribl fails the search without ${unsetProviderArgs.length > 1 ? 'them' : 'it'}.` });
-  if (eventTimeOn && !eventField.trim()) setupIssues.push({ step: 3, message: 'Partition time: choose the event\'s time field (Load an example event lists them), or use _time.' });
+  if (eventTimeOn && !eventField.trim()) setupIssues.push({ step: 2, message: 'Partition time: choose the event\'s time field (Load an example event lists them), or use _time.' });
   if (earliest === undefined && !hist) setupIssues.unshift({ step: 1, message: 'Enter a valid start date and time.' });
   if (latest === undefined && !hist) setupIssues.unshift({ step: 1, message: 'Enter a valid end date and time.' });
   // The name the new dataset gets if the run starts now (with the suffix, the current UTC hour).
@@ -600,8 +615,8 @@ export default function NewRunPage() {
     delivery === 'export' && exportKind === 'lake' && exportCreate && lakeDatasets && exportDataset.trim()
       ? lakeNameConflict(newDatasetName, lakeDatasets)
       : undefined;
-  if (nameConflict) setupIssues.push({ step: 3, message: nameConflict });
-  for (const m of Object.values(pendingEntries)) setupIssues.push({ step: 3, message: m });
+  if (nameConflict) setupIssues.push({ step: 2, message: nameConflict });
+  for (const m of Object.values(pendingEntries)) setupIssues.push({ step: 2, message: m });
   const engineBlockers = !backend
     ? ['Checking that the server-side engine is available…']
     : !backend.available
@@ -609,13 +624,13 @@ export default function NewRunPage() {
       : [];
   setupIssues.push(...engineBlockers.map((message) => ({ message })));
   const findings = useMemo(() => scanConfig(config), [JSON.stringify(config.extraFields), JSON.stringify(config.tags?.templates), config.send?.url, config.alert?.send?.url]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (findings.length && !ackSecrets) setupIssues.push({ step: 4, message: 'Check the possible secrets or personal data in that warning, then tick its box.' });
+  if (findings.length && !ackSecrets) setupIssues.push({ step: 3, message: 'Check the possible secrets or personal data in that warning, then tick its box.' });
   const target = deliveryTarget(config);
   const overlaps = useMemo(
     () => (summaries && earliest !== undefined && latest !== undefined ? findOverlaps(config, summaries, target) : []),
     [summaries, target, earliest, latest, query, delivery], // eslint-disable-line react-hooks/exhaustive-deps
   );
-  if (overlaps.length && !ackOverlap) setupIssues.push({ step: 4, message: 'Earlier runs delivered this time range to the same destination. To deliver it again, tick "Deliver them anyway" in that warning.' });
+  if (overlaps.length && !ackOverlap) setupIssues.push({ step: 3, message: 'Earlier runs delivered this time range to the same destination. To deliver it again, tick "Deliver them anyway" in that warning.' });
   const errors = setupIssues.map((i) => i.message);
   const n = hist ? historyChunks(hist).length : earliest !== undefined && latest !== undefined ? countChunks(earliest, latest, chunkSeconds) : 0;
   const parts = n > settings.maxChunks ? splitIntoParts(config, settings.maxChunks) : undefined;
@@ -1092,7 +1107,7 @@ export default function NewRunPage() {
 
   // Sections of the page. The step-by-step wizard and the one-page form show the same blocks, so
   // both edit one draft and follow the same rules.
-  // Start, End and quick ranges: shown in step 1 for Test query and in step 2; one state, so it carries over.
+  // Start, End and quick ranges: set in step 1 (Data), above the query, for Test query and the run; step 2 shows it as one line.
   const rangePicker = (
     <>
             <div className="row-between">
@@ -1154,33 +1169,11 @@ export default function NewRunPage() {
     </>
   );
 
-  const searchPanel = (
-        <>
-          {vendorOn ? (
-            <VendorPanel
-              goal={goalVendor ?? (vendorById(vendorDraft.vendor)?.generic ? 'api' : vendorDraft.vendor)}
-              draft={vendorDraft}
-              onChange={setVendorDraft}
-              datasets={searchDatasets}
-              showErrors={submitted || triedStep === 0}
-              onDatasetsChanged={() => api.searchDatasets().then(setSearchDatasets)}
-            />
-          ) : null}
-          {splunkOn && (
-            <SplunkPanel
-              draft={splunkDraft}
-              onChange={setSplunkDraft}
-              datasets={searchDatasets}
-              showErrors={submitted || triedStep === 0}
-              onDatasetsChanged={() => api.searchDatasets().then(setSearchDatasets)}
-              onUseRange={(e, l) => { setStartText(toInputValue(e, tz)); setEndText(toInputValue(l, tz)); }}
-              range={{ earliest, latest }}
-            />
-          )}
-          <div className="panel stack-md">
-            <HelpHeading help="The KQL query each chunk runs. Pick a dataset to set dataset=, open Fields to keep only some fields, and Test query to check results before starting. Don't add export or send yourself; Delivery adds them.">Search</HelpHeading>
+  const searchBody = (
+    <>
+            {splunkOn ? <Text variant="body-md-semibold">Time range, name and search</Text> : <HelpHeading help="The KQL query each chunk runs. Pick a dataset to set dataset=, open Fields to keep only some fields, and Test query to check results before starting. Don't add export or send yourself; Delivery adds them.">Search</HelpHeading>}
             {view === 'wizard' && <div className="stack-sm">{rangePicker}</div>}
-            <TextField label="Run name" value={name} onChange={setName} placeholder="Backfill firewall logs" helperText="Shown in the Runs list and in the cache dataset description." />
+            <TextField label="Run name" value={name} onChange={(v) => { setName(v); setNameTyped(true); }} placeholder="Backfill firewall logs" helperText={nameTyped ? 'Shown in Runs and in the cache dataset description.' : 'Filled in for you (what it does, then YYYYMMDDHHmm). Type over it to rename.'} />
             {!builtBy && <SelectField
               label="Datasets"
               selectionMode="multiple"
@@ -1194,8 +1187,8 @@ export default function NewRunPage() {
                 sourceError
                   ? `Could not list datasets: ${sourceError}`
                   : queryDatasets.length > 1
-                    ? `Reads ${queryDatasets.length} datasets in one search with (dataset="…" or dataset="…"), so every chunk sends events from all of them to the same destination.`
-                    : 'Sets dataset="…" in the query. Pick more than one to send events from several datasets to one destination.'
+                    ? `Reads all ${queryDatasets.length} in one search, to the same destination.`
+                    : 'Sets dataset="…" in the query. Pick several to read them together.'
               }
             />}
             {sourceQuery && (
@@ -1206,7 +1199,16 @@ export default function NewRunPage() {
                   items={[{ key: 'simple', text: builtBy === 'Splunk' ? 'Simple (SPL)' : 'Simple' }, { key: 'advanced', text: 'Advanced (KQL)' }]} />
               </div>
             )}
-            {simpleQuery ? (
+            {simpleQuery && splunkOn && !splunkDraft.ownSpl && !splEdit && sourceQuery!.value.trim() ? (
+              <div className="row-between">
+                <div className="stack-xs grow">
+                  <Text variant="body-sm-semibold">Splunk search (SPL)</Text>
+                  <div className="mono">{sourceQuery!.value}</div>
+                  <Text variant="body-sm-normal" color="subtle">Built from What to copy.</Text>
+                </div>
+                <Button size="sm" variant="secondary" onClick={() => setSplEdit(true)}>Edit SPL</Button>
+              </div>
+            ) : simpleQuery ? (
               <TextArea
                 label={sourceQuery!.label}
                 required={sourceQuery!.required}
@@ -1241,7 +1243,7 @@ export default function NewRunPage() {
               <div className="field-pair">
                 <NumberField label="API limit per request (optional)" min={0} value={sourceLimit}
                   onChange={(v) => setSourceLimit(Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0)}
-                  helperText="Most events the API returns per call, when it can't page (Exabeam's Search API: 3,000). Chunks are sized so the busiest stays at half of it, and a chunk that returns this many is marked as cut off by the API and split where that's safe. 0 = no limit." />
+                  helperText="Most events per call when the API can't page (Exabeam: 3,000). Chunks stay at half of it; 0 = no limit." />
               </div>
             )}
             {timeAdvice && !builtBy && (
@@ -1266,7 +1268,7 @@ export default function NewRunPage() {
             <div className="row">
               <SelectField label="Test over" items={TEST_OVER_ITEMS} value={testOver} onChange={(k: Key | null) => setTestOver((k ?? 'range') as TestOver)} />
             </div>
-            <Text variant="body-sm-normal" color="subtle">{`Test query runs it with | limit 20 over ${testLabel}${builtBy ? `, asking ${builtBy} for that window` : ", with {{earliest}} and {{latest}} filled from it"}. Nothing is sent or copied. ${testOver === 'range' ? (view === 'wizard' ? 'That is the Time range at the top of this step, which the run covers too (step 2 shows it with the chunk size).' : 'The time range is set below.') : 'The run itself covers the time range in step 2.'}${builtBy && !splunkPaged ? ' Fields samples the same window.' : ''}`}</Text>
+            <Text variant="body-sm-normal" color="subtle">{`Test query runs it with | limit 20 over ${testLabel}${builtBy ? `, asking ${builtBy} for that window` : ", with {{earliest}} and {{latest}} filled from it"}. Nothing is sent or copied. ${testOver === 'range' ? (view === 'wizard' ? 'That is the Time range above, which the run covers too.' : 'The time range is set below.') : 'The run itself covers the Time range above.'}${builtBy && !splunkPaged ? ' Fields samples the same window.' : ''}`}</Text>
             <FieldsDrawer datasetIds={queryDatasets} query={query} isOpen={fieldsOpen} onClose={() => setFieldsOpen(false)} onCountBy={countBy} {...(fieldsSample ? { sample: fieldsSample } : {})}
               onProject={(q) => setQuery(q)} />
             <BillyDrawer
@@ -1295,12 +1297,38 @@ export default function NewRunPage() {
                 {!!test.rows?.length && <div className="mono">{test.rows.slice(0, 3).map((r) => JSON.stringify(r)).join('\n')}</div>}
               </div>
             )}
-          </div>
+    </>
+  );
+  const searchPanel = (
+        <>
+          {vendorOn ? (
+            <VendorPanel
+              goal={goalVendor ?? (vendorById(vendorDraft.vendor)?.generic ? 'api' : vendorDraft.vendor)}
+              draft={vendorDraft}
+              onChange={setVendorDraft}
+              datasets={searchDatasets}
+              showErrors={submitted || triedStep === 0}
+              onDatasetsChanged={() => api.searchDatasets().then(setSearchDatasets)}
+            />
+          ) : null}
+          {splunkOn && (
+            <SplunkPanel
+              draft={splunkDraft}
+              onChange={setSplunkDraft}
+              datasets={searchDatasets}
+              showErrors={submitted || triedStep === 0}
+              onDatasetsChanged={() => api.searchDatasets().then(setSearchDatasets)}
+              onUseRange={(e, l) => { setStartText(toInputValue(e, tz)); setEndText(toInputValue(l, tz)); }}
+              range={{ earliest, latest }}
+            >
+              <div className="stack-md">{searchBody}</div>
+            </SplunkPanel>
+          )}
+          {!splunkOn && <div className="panel stack-md">{searchBody}</div>}
         </>
   );
   const timeA = (
     <>
-      {rangePicker}
             <div className="row">
               <Checkbox checked={autoSize} onChange={(e) => { setAutoSize(e.target.checked); if (!e.target.checked) { sizeGen.current++; setSuggesting(false); } }}>
                 Recommended chunks
@@ -1315,8 +1343,8 @@ export default function NewRunPage() {
               <Text variant="body-sm-normal" color="subtle">
                 {autoSize
                   ? query.trim()
-                    ? 'Counts matching events over the whole range (one search) whenever the query or range changes, then sizes chunks to fit the row limit.'
-                    : 'Sizes chunks from the time range. Enter a query to size them from your data.'
+                    ? 'Measures your data when the query or range changes.'
+                    : 'Enter a query to size chunks from your data.'
                   : 'You are setting the chunk size yourself.'}
               </Text>
             </div>
@@ -1471,6 +1499,16 @@ export default function NewRunPage() {
           <div className="panel stack-md">
             <HelpHeading help="Where each chunk's events go: straight to Stream, a Lake cache you send from once, a Lake or Lakehouse dataset you keep, or nowhere (Search only).">Delivery</HelpHeading>
             {teeNote && <Alert appearance="info" layout="inline">{teeNote}</Alert>}
+            {goal && !deliveryOpen && view === 'wizard' ? (
+              <div className="row-between">
+                <div className="row-tight">
+                  <Text variant="body-sm-semibold">{DELIVERY_LABEL[choice]}</Text>
+                  <Text variant="body-sm-normal" color="subtle">{`Picked by the goal (${goal.title}).`}</Text>
+                  <HelpTip label={DELIVERY_LABEL[choice]} text="Change shows every delivery method with what each is for." />
+                </div>
+                <Button size="sm" variant="tertiary" onClick={() => setDeliveryOpen(true)}>Change</Button>
+              </div>
+            ) : (<>
             <RadioGroup name="delivery" value={choice} onChange={(e) => setChoice(e.target.value as DeliveryChoice)} layout="vertical" FORCE__className="tile-stack">
               <RadioTile value="direct" icon={<Stream />} description="Each chunk sends its events to a Stream Worker Group as it finishes.">Direct to Stream</RadioTile>
               <RadioTile value="lake" icon={<Database />} description="Collect every chunk in a temporary Lake dataset, check the totals, then deliver once to one or more destinations (Stream, Lake, Lakehouse). Cribl.Cloud only.">Cribl Lake cache</RadioTile>
@@ -1479,6 +1517,7 @@ export default function NewRunPage() {
               {!hist && <RadioTile value="search" icon={<Search />} description="Run the searches only. Results stay in Cribl Search history.">Search only</RadioTile>}
             </RadioGroup>
             <DeliveryExplainer method={choice} />
+            </>)}
             <ApproachAdvice
               advice={advice}
               kept={keptAdvice}
@@ -1593,7 +1632,7 @@ export default function NewRunPage() {
                 />
                 {group === CUSTOM_URL_GROUP && (
                   <TextField label="Ingest URL" required value={url} onChange={setUrl} placeholder="https://10.0.0.5:10200 or https://stream.example.com:10200"
-                    helperText="An IP or DNS name with port. Cribl Search POSTs NDJSON with no auth header, so point it at a Cribl HTTP Source or HTTP/Raw HTTP Source on Stream (default port 10200), not directly at Splunk HEC. To reach Splunk, have that Stream group route to a Splunk HEC Destination. The address must be reachable from Cribl Search. Custom URLs need the Search Admin role."
+                    helperText="A Cribl HTTP Source on Stream (port 10200), not Splunk HEC: Search sends NDJSON with no auth header. Needs Search Admin."
                     appearance={showErr(!url.trim()) ? 'danger' : 'default'} />
                 )}
                 <StreamTargetPanel group={group} routing={routing} onChange={setRouting} runId={runIdPreview} targetKey="send" showErr={showErr} />
@@ -1786,13 +1825,12 @@ export default function NewRunPage() {
 
   // ---- Step-by-step wizard (Capra Setup template: Stepper, then one section per step).
   const WIZARD: Array<{ title: string; flow: FlowStepId; intro: string }> = [
-    { title: 'Data', flow: 'data', intro: splunkOn ? 'Connect to Splunk once, then choose the indexes to copy. The app turns that into the search each chunk runs; you set the time range in step 2 and where the copy lands in step 4.' : vendorOn ? `Choose what to copy, connect to ${vendorName ?? 'the tool'} once, then write the query in its own language. The app turns that into the search each chunk runs; you set the time range in step 2 and where the copy lands in step 4. Check it with Test query before going on.` : 'Choose the datasets and write the query each chunk runs. For a Generic HTTP API dataset, the app adds the API\'s time arguments with {{earliest}} and {{latest}} when its provider takes them; the range itself is set in step 2. Check it with Test query before going on.' },
-    { title: 'Time and chunks', flow: 'plan', intro: 'Set the range, then how to split it. Recommended chunks measures your data and picks a size for you.' },
-    { title: 'How it runs', flow: 'run', intro: 'How many searches run in parallel, when the run starts, and how it recovers from failures and slow searches.' },
+    { title: 'Data', flow: 'data', intro: splunkOn ? 'Connect to Splunk once, pick the indexes to copy and the time range, then check it with Test query.' : vendorOn ? `Connect to ${vendorName ?? 'the tool'} once, write the query in its own language and pick the time range, then check it with Test query.` : 'Pick the datasets, the time range and the query each chunk runs, then check it with Test query.' },
+    { title: 'Chunks and timing', flow: 'plan', intro: 'How to split the range, how many searches run at once, and when the run starts.' },
     { title: 'Delivery and checks', flow: 'deliver', intro: 'Where the events go, and how the app proves they all arrived.' },
     { title: 'Notify and review', flow: 'notify', intro: 'Who hears when the run ends, then check everything and start.' },
   ];
-  const stepOfFlow: Record<FlowStepId, number> = { data: 0, plan: 1, run: 2, check: 3, deliver: 3, notify: 4 };
+  const stepOfFlow: Record<FlowStepId, number> = { data: 0, plan: 1, run: 1, check: 2, deliver: 2, notify: 3 };
   const goStep = (i: number) => {
     // Forward only past steps that are filled in properly: stop at the first one that isn't.
     if (i > wstep) {
@@ -1811,15 +1849,16 @@ export default function NewRunPage() {
   const onPreviewSelect = useCallback((f: FlowStepId) => {
     setWstep(stepOfFlow[f]);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  const stepOk = [queryOk, timeOk, true, deliveryOk, !errors.length];
+  const stepOk = [queryOk, timeOk, deliveryOk, !errors.length];
   /** Step k still has something to fill in (its own problems, or its section isn't complete). */
   function stepBlocked(k: number): boolean {
     return setupIssues.some((x) => x.step === k) || (k < WIZARD.length - 1 && !stepOk[k]);
   }
+  // Migrations name the source (Splunk: index=fw), not the app's connection dataset.
+  const sourceSub = splunkOn || vendorOn ? flowSources(config) : undefined;
   const stepSub = [
-    hist ? `${fmtNum(n)} saved ${n === 1 ? 'search' : 'searches'}` : queryOk ? (queryDatasets.length > 1 ? `${queryDatasets.length} datasets` : queryDataset ?? 'Query ready') : 'Pick datasets and a query',
-    timeOk ? `${fmtNum(n)} chunks of ${config.chunkLabel}` : 'Set a range and size',
-    `${concurrency} at a time${tune ? ', tuned' : ''}`,
+    hist ? `${fmtNum(n)} saved ${n === 1 ? 'search' : 'searches'}` : queryOk ? (sourceSub ? (config.splunk && config.splunk.api !== 'xsiam' && !config.vendor ? `Splunk: ${sourceSub.sources.join(', ')}` : sourceSub.detail ?? sourceSub.sources.join(', ')) : queryDatasets.length > 1 ? `${queryDatasets.length} datasets` : queryDataset ?? 'Query ready') : splunkOn || vendorOn ? 'Connect and pick the data' : 'Pick datasets and a query',
+    timeOk ? `${fmtNum(n)} ${n === 1 ? 'chunk' : 'chunks'} of ${config.chunkLabel}, ${concurrency} at a time` : 'Set a range and size',
     DELIVERY_LABEL[choice],
     errors.length ? `${errors.length} to fix` : 'Ready to start',
   ];
@@ -1852,30 +1891,37 @@ export default function NewRunPage() {
   const onFirst = view === 'form' || wstep === 0;
   const reviewRows: Array<{ step: number; label: string; value: string }> = [
     { step: 0, label: 'Data', value: `${queryDatasets.length ? queryDatasets.join(', ') : 'Your query'}: ${query.trim().slice(0, 140)}${query.trim().length > 140 ? '…' : ''}` },
-    { step: 1, label: 'Time and chunks', value: timeOk ? `${fmtNum(n)} chunks of ${config.chunkLabel}, ${tzLabel(tz)}${costLine ? `; ${costLine}` : ''}` : 'Not set yet' },
-    { step: 2, label: 'How it runs', value: `${concurrency} at a time${tune ? ', throughput tuning on' : ''}, ${retries} ${retries === 1 ? 'retry' : 'retries'} per chunk, timeout ${timeoutMin} minutes${stallMin > 0 ? `, restart after ${stallMin} minutes without progress` : ''}` },
-    { step: 3, label: 'Delivery and checks', value: `${destinationText(config)}${verifyCounts ? '; counts verified against the source' : ''}${lateRecount > 0 ? `; late data recounted after ${lateRecount} minutes` : ''}${stagedLake.length ? (lakeArrival ? `; Lake arrival checked ${waitText(lakeWait)}+ after the last send` : '; Lake arrival not checked') : ''}${tagsOn ? `; tags in ${tagField}` : ''}` },
+    { step: 1, label: 'Chunks', value: timeOk ? `${fmtNum(n)} chunks of ${config.chunkLabel}, ${tzLabel(tz)}${costLine ? `; ${costLine}` : ''}` : 'Not set yet' },
+    { step: 1, label: 'How it runs', value: `${concurrency} at a time${tune ? ', throughput tuning on' : ''}, ${retries} ${retries === 1 ? 'retry' : 'retries'} per chunk, timeout ${timeoutMin} minutes${stallMin > 0 ? `, restart after ${stallMin} minutes without progress` : ''}` },
+    { step: 2, label: 'Delivery and checks', value: `${destinationText(config)}${verifyCounts ? '; counts verified against the source' : ''}${lateRecount > 0 ? `; late data recounted after ${lateRecount} minutes` : ''}${stagedLake.length ? (lakeArrival ? `; Lake arrival checked ${waitText(lakeWait)}+ after the last send` : '; Lake arrival not checked') : ''}${tagsOn ? `; tags in ${tagField}` : ''}` },
     { step: 1, label: 'Estimate', value: costLine ? `${costLine.charAt(0).toUpperCase()}${costLine.slice(1)}` : estimateMs !== undefined ? `At least ${fmtDuration(estimateMs)}, from the test search` : 'Run Test query for an estimate' },
-    { step: 4, label: 'Notify', value: config.alert ? `${alertWhenText(config.alert, !!config.lake)}, ${config.alert.notify?.length ? `in the app and to ${config.alert.notify.map(describeTarget).join(', ')}` : 'in the app'}` : 'In the app only' },
+    { step: 3, label: 'Notify', value: config.alert ? `${alertWhenText(config.alert, !!config.lake)}, ${config.alert.notify?.length ? `in the app and to ${config.alert.notify.map(describeTarget).join(', ')}` : 'in the app'}` : 'In the app only' },
   ];
+  // Step 2 shows the range set in step 1 as one line, instead of a second set of fields.
+  const rangeLine = (
+    <div className="row-between">
+      <div className="row-tight">
+        <Text variant="body-sm-semibold">Time range</Text>
+        <Text variant="body-sm-normal">{earliest !== undefined && latest !== undefined && latest > earliest
+          ? `${fmtTime(earliest, tz)} to ${endsNow ? 'now' : fmtTime(latest, tz)} (${tzLabel(tz)})`
+          : 'Not set yet'}</Text>
+      </div>
+      <Button size="sm" variant="tertiary" onClick={() => goStep(0)}>Change</Button>
+    </div>
+  );
+  // Partition time matters for day-partitioned sources and the re-partition goal; otherwise it waits under Advanced.
+  const showEventTime = view === 'form' || goalId === 'repartition' || eventTimeOn || !!srcAdvice?.coarse;
   const wizardBody = (
     <div className="stack-lg">
-      <div className={`wizard-intro fs-${WIZARD[wstep].flow}`}>
-        <span className={`flow-steps-n fs-${WIZARD[wstep].flow} wizard-n`} aria-hidden="true">{wstep + 1}</span>
-        <div className="stack-xs">
-          <Text variant="heading-md">{`Step ${wstep + 1} of ${WIZARD.length}: ${WIZARD[wstep].title}`}</Text>
-          <Text variant="body-sm-normal">{WIZARD[wstep].intro}</Text>
-        </div>
-      </div>
       {wstep === 0 && (hist ? historyPanel : searchPanel)}
-      {wstep === 1 && (hist ? historyTimePanel : <div className="panel stack-md">{timeA}{timeB}</div>)}
-      {wstep === 2 && (
+      {wstep === 1 && (
         <>
+          {hist ? historyTimePanel : <div className="panel stack-md">{rangeLine}{timeA}{timeB}</div>}
           <div className="panel stack-md">{runIntro}{runControls}</div>
           {limitsPanel}
         </>
       )}
-      {wstep === 3 && (
+      {wstep === 2 && (
         <>
           {deliveryPanel}
           <div className="panel stack-md">
@@ -1889,11 +1935,18 @@ export default function NewRunPage() {
             </Text>
             {verifyControl}
           </div>
-          {eventTimePanel}
-          {tagsPanel}
+          {showEventTime && eventTimePanel}
+          <div className="panel">
+            <Collapse title={`Advanced: event tags${tagsOn ? ` (on, in ${tagField})` : ''}${showEventTime ? '' : ', partition time'}`} headingLevel={2}>
+              <div className="stack-md">
+                {tagsPanel}
+                {!showEventTime && eventTimePanel}
+              </div>
+            </Collapse>
+          </div>
         </>
       )}
-      {wstep === 4 && (
+      {wstep === 3 && (
         <>
           {alertPanel}
           <div className="panel stack-md">
@@ -1951,28 +2004,40 @@ export default function NewRunPage() {
             <Step title="Start" subtitle={errors.length ? `${errors.length} to fix` : 'Ready'} variant={!errors.length ? 'current' : 'waiting'} />
           </Stepper>
           )}</div>
-          {fresh && onFirst && (
-            <div className="row">
-              <WithHelp label="Start from a goal" help="Pick a common job to choose its delivery for you. You can change anything afterwards."><Text variant="body-sm-semibold" color="subtle">Start from a goal</Text></WithHelp>
+          {view === 'wizard' && <Text variant="body-sm-normal" color="subtle">{WIZARD[wstep].intro}</Text>}
+          {fresh && onFirst && goalPicked && !goalOpen && (
+            <div className="row-between">
+              <div className="row-tight">
+                <Text variant="body-sm-semibold" color="subtle">Goal</Text>
+                <Text variant="body-sm-normal">{goalPicked.title}</Text>
+                <HelpTip label={goalPicked.title} text={`${goalPicked.description} It chose ${DELIVERY_LABEL[goalPicked.delivery]} for delivery (step 3); you can change anything.`} />
+              </div>
+              <Button size="sm" variant="tertiary" onClick={() => setGoalOpen(true)}>Change</Button>
             </div>
           )}
-          {fresh && onFirst && (
-            <GoalTiles value={goal?.id ?? ''} onChange={(t) => {
-              setGoalId(t.id);
-              setChoice(t.delivery);
-              if (t.id === 'repartition') { setExportCreate(true); setEventTimeOn(true); if (!lakeFormat) setLakeFormat('parquet'); }
-              if (t.query && !query.trim()) setQuery(t.query);
-            }} />
-          )}
-          {fresh && onFirst && goal && <DeliveryExplainer method={goal.delivery} goal={goal} />}
-          {fresh && onFirst && saved.length > 0 && (
-            <div className="row">
-              <WithHelp label="Start from a template" help="Templates you saved with Save as template (see Templates). Picking one fills in every setting; the range becomes the same length of time, ending now."><Text variant="body-sm-semibold" color="subtle">Start from a template</Text></WithHelp>
-              {saved.slice(0, 8).map((t) => (
-                <Button key={t.id} size="sm" variant="secondary" leadingIcon={Bookmark} onClick={() => navigate('/runs/new', { replace: true, state: templateRunState(t, Math.floor(Date.now() / 1000)) })}>{t.name}</Button>
-              ))}
-              {saved.length > 8 && <Button size="sm" variant="tertiary" onClick={() => navigate('/templates')}>{`All ${saved.length} templates`}</Button>}
-            </div>
+          {fresh && onFirst && (!goalPicked || goalOpen) && (
+            <>
+              <div className="row">
+                <WithHelp label="Start from a goal" help="Pick a common job to choose its delivery for you. You can change anything afterwards."><Text variant="body-sm-semibold" color="subtle">Start from a goal</Text></WithHelp>
+              </div>
+              <GoalTiles value={goal?.id ?? ''} onChange={(t) => {
+                setGoalId(t.id);
+                setGoalOpen(false);
+                setDeliveryOpen(false);
+                setChoice(t.delivery);
+                if (t.id === 'repartition') { setExportCreate(true); setEventTimeOn(true); if (!lakeFormat) setLakeFormat('parquet'); }
+                if (t.query && !query.trim()) setQuery(t.query);
+              }} />
+              {goal && <DeliveryExplainer method={goal.delivery} goal={goal} />}
+              <div className="row">
+                <WithHelp label="Start from a template" help="Templates you saved with Save as template. Picking one fills in every setting; the range becomes the same length of time, ending now. Manage templates imports, exports and deletes them."><Text variant="body-sm-semibold" color="subtle">Start from a template</Text></WithHelp>
+                {saved.slice(0, 8).map((t) => (
+                  <Button key={t.id} size="sm" variant="secondary" leadingIcon={Bookmark} onClick={() => navigate('/runs/new', { replace: true, state: templateRunState(t, Math.floor(Date.now() / 1000)) })}>{t.name}</Button>
+                ))}
+                {!saved.length && <Text variant="body-sm-normal" color="subtle">None saved yet (Save as template is on the last step).</Text>}
+                <Button size="sm" variant="tertiary" onClick={() => navigate('/templates')}>{saved.length > 8 ? `All ${saved.length} templates` : 'Manage templates'}</Button>
+              </div>
+            </>
           )}
           {from && <Alert appearance="info" layout="inline">{`Settings copied from "${from.name.replace(/ \(again\)$/, '')}". Change anything before starting.`}</Alert>}
         </div>
@@ -1982,6 +2047,7 @@ export default function NewRunPage() {
             <>
               {hist ? historyPanel : searchPanel}
               <div className="panel stack-md">
+                {!hist && rangePicker}
                 {!hist && timeA}
                 {runControls}
                 {!hist && timeB}
@@ -1998,7 +2064,7 @@ export default function NewRunPage() {
         </div>
 
         <div className="span-4 stack-lg sticky">
-          {(view === 'form' || wstep === 1 || wstep === 2) && <Card>
+          {(view === 'form' || wstep === 1) && <Card>
             <Card.Header>
               <WithHelp label="Chunk plan" help="Every window the run will search, in the order chunks start."><Card.Title>Chunk plan</Card.Title></WithHelp>
               <Card.Description>{tzLabel(tz)}</Card.Description>
@@ -2128,7 +2194,7 @@ export default function NewRunPage() {
                   existing={editing}
                   onSaved={() => { setScheduleOpen(false); navigate('/schedules'); }}
                 />
-                <Text variant="body-sm-normal" color="subtle">{view === 'form' || wstep === 4 ? 'Press Ctrl+Enter (⌘+Enter on Mac) to start.' : 'Start is on the last step, after Notify and review.'}</Text>
+                <Text variant="body-sm-normal" color="subtle">{view === 'form' || wstep === WIZARD.length - 1 ? 'Press Ctrl+Enter (⌘+Enter on Mac) to start.' : 'Start is on the last step, after Notify and review.'}</Text>
               </div>
             </Card.Content>
           </Card>

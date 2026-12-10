@@ -353,7 +353,7 @@ export function modelFromRun(run: Run, opts: ModelOptions): FlowModel {
 
   const steps: Record<FlowStepId, FlowStep> = {
     data: { state: started ? 'done' : 'idle', progress: started ? 1 : undefined, detail: src.detail ?? (ds.length ? `${ds.length === 1 ? ds[0] : `${ds.length} datasets`}${cfg.query.includes('|') ? ', with your query' : ''}` : 'Your KQL query') },
-    plan: { state: started ? 'done' : 'idle', progress: started ? 1 : undefined, detail: `${total.toLocaleString()} chunks of ${cfg.chunkLabel}${perCell > 1 ? ` (each square is ${perCell})` : ''}` },
+    plan: { state: started ? 'done' : 'idle', progress: started ? 1 : undefined, detail: `${total.toLocaleString()} ${total === 1 ? 'chunk' : 'chunks'} of ${cfg.chunkLabel}${perCell > 1 ? ` (each square is ${perCell})` : ''}` },
     run: { state: runState, progress: runProgress, detail: runDetail },
     check: checkStep,
     deliver: deliverStep,

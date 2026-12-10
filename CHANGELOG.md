@@ -3,6 +3,40 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.41
+
+- **The app opens on New run.** The first time each user starts the app it still opens on Welcome; after that it
+  opens on **+ New run** instead of Runs. Tick **Show this page when the app starts** on Welcome to open there every
+  time. A link straight into a page is never redirected.
+- **Welcome is at the top of the menu**, above Runs.
+- The Welcome page no longer mentions saving a sign-in (sign-ins stay in Cribl's provider).
+- **Preview mode.** Choose **Preview mode** in the menu (or **Try it in preview mode** on Welcome) to see the whole
+  experience with made-up data. Nothing runs in Cribl or Splunk and nothing is saved in your workspace: every call goes
+  to a pretend Cribl in the browser tab. Everything is set up as if it were perfect: Splunk Cloud with DDAA restores,
+  every other tool, sample Lake, S3 and Lakehouse datasets, a Stream Worker Group and notification targets. Test query,
+  Recommended chunks, Splunk's index list and the restore steps answer with believable results, counts always add up,
+  runs finish in a minute or two and a DDAA restore is ready in seconds. Alerts are shown but never sent. A banner offers
+  **Start over** and **Leave preview**.
+- **New run has four steps instead of five**: Data, Chunks and timing (Time and chunks and How it runs merged),
+  Delivery and checks, Notify and review. Each step is much shorter:
+  - a picked goal folds to one line with **Change**, and so does the delivery it chose;
+  - the diagram is behind **Show diagram**;
+  - the step intro sits under the steps instead of in its own card;
+  - the time range, set in step 1, shows as one line in step 2 with **Change**;
+  - Partition time shows only for day-partitioned sources and the re-partition goal; Event tags are under **Advanced**;
+  - migrating from Splunk, step 1 is one card: once connected, the connection is one line, and the SPL built from What
+    to copy is one line with **Edit SPL**;
+  - the Data step's subtitle names the Splunk indexes (`Splunk: index=fw`);
+  - shorter helper text.
+- **Run names are filled in**: what the run does (the goal, else the dataset), then the local date and time
+  (`Migrate_from_Splunk_202612101530`). Type over it to rename.
+- **Splunk Cloud check**: when the connection's address isn't a `*.splunkcloud.com` address, the DDAA restore says so
+  and points to Splunk Enterprise under Which Splunk?.
+- **Run page**: a finished run's chunk table folds to one line (**Show chunks**) when every chunk is done, and the
+  diagram starts folded.
+- **Menu**: Templates moved into New run (**Start from a template**, with **Manage templates**); Search jobs and Logs are
+  one item, **Jobs and logs**, with a tab each.
+
 ## 1.3.40
 
 - **Restore from DDAA, then copy (Splunk Cloud).** Migrate from Splunk asks **Which Splunk?**: Splunk Cloud Platform or

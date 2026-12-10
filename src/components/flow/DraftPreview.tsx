@@ -30,7 +30,7 @@ interface Props {
  */
 function DraftPreview({ config, eventsPerChunk, selected, onSelect, pending }: Props) {
   const ref = useRef<HTMLDivElement>(null);
-  const view = usePanelView('flow:newrun');
+  const view = usePanelView('flow:newrun', 'medium', true);
   const pop = usePopout('search-splitter-flow-newrun', `${config.name ? `${config.name}: ` : ''}your run, step by step · Search Splitter`);
   const clock = useFlowClock(ref, 14_000, 0.4, !!pop.container);
   const valid = config.latest > config.earliest && config.chunkSeconds > 0;

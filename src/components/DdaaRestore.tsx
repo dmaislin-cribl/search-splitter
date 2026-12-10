@@ -5,7 +5,7 @@
 import { Alert, Button, Checkbox, NumberField, Radio, RadioGroup, Text, TextField } from '@capra/core';
 import { useEffect, useState } from 'react';
 import {
-  RESTORE_KEEP_DAYS, RESTORE_TYPICAL_HOURS, ddaaQuery, formatBytes, overlappingRestores, readRestoreSize, readRestores, restoreCountQuery,
+  RESTORE_KEEP_DAYS, RESTORE_TYPICAL_HOURS, ddaaQuery, formatBytes, isSplunkCloudHost, overlappingRestores, readRestoreSize, readRestores, restoreCountQuery,
   splunkWebIndexesUrl, type RestoreOverlap, type RestoreSize, type RestoreStatus,
 } from '../../shared/ddaa';
 import { splunkDatasetId } from '../../shared/splunkSetup';
@@ -41,6 +41,7 @@ interface Props {
 }
 
 const fmtTime = (s?: number) => (s === undefined ? '?' : new Date(s * 1000).toISOString().replace('T', ' ').slice(0, 16));
+const hostName = (h: string) => h.replace(/^https?:\/\//, '').replace(/:\d+$/, '');
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export default function DdaaRestore({ draft, onChange, indexes, range, host, connected, ddaaConnected, canAddDatasets, onAddDatasets, showErrors }: Props) {
@@ -146,7 +147,7 @@ export default function DdaaRestore({ draft, onChange, indexes, range, host, con
   return (
     <div className="stack-sm">
       <Text variant="body-md-semibold">3. Restore from DDAA</Text>
-      <Text variant="body-sm-normal" color="subtle">{`Splunk Cloud restores archived data into the index itself for ${RESTORE_KEEP_DAYS} days. The run waits until it is searchable, sends a "restore ready" alert to the run's notification targets (step 5), then copies it with the delivery you pick in step 4.`}</Text>
+      <Text variant="body-sm-normal" color="subtle">{`Splunk Cloud restores archived data into the index itself for ${RESTORE_KEEP_DAYS} days. The run waits until it is searchable, sends a "restore ready" alert to the run's notification targets (step 4), then copies it with the delivery you pick in step 3.`}</Text>
 
       <Text variant="body-sm-semibold">Who starts the restore</Text>
       <RadioGroup name="ddaa-via" aria-label="Who starts the restore" value={draft.via} onChange={(e) => set({ via: e.target.value as RestoreDraft['via'], requestedAt: undefined, baseline: undefined })}>
@@ -166,8 +167,10 @@ export default function DdaaRestore({ draft, onChange, indexes, range, host, con
           {!ddaaConnected && connected && (
             <Alert layout="inline" appearance="warning">
               {canAddDatasets
-                ? 'The connection has the restore calls but not their datasets yet. '
-                : 'This Splunk connection was set up without the restore calls. Press Change under Connect to Splunk, then Update connection (as Splunk Cloud) to add them. Or restore in Splunk Web. '}
+                ? 'The Splunk connection has the restore calls, but Cribl doesn\'t have their datasets yet. '
+                : host && !isSplunkCloudHost(host)
+                  ? `You're connected to ${hostName(host)}, which isn't a Splunk Cloud address (those end in .splunkcloud.com). DDAA exists only in Splunk Cloud, so a Splunk Enterprise search head has nothing to restore from, and the app didn't add the restore calls to its connection. If this is Splunk Enterprise, choose Splunk Enterprise under Which Splunk?. If it really is Splunk Cloud under another name, press Change under Connect to Splunk and then Update connection to add the restore calls. `
+                  : `The connection to ${host ? hostName(host) : 'Splunk'} was set up before the app could restore from DDAA, so it doesn't have the restore calls yet. Press Change under Connect to Splunk, then Update connection to add them. You'll paste the token again, because Cribl never shows it back. Or choose "Me, in Splunk Web". `}
               {canAddDatasets && <Button variant="tertiary" size="sm" onClick={onAddDatasets}>Add the restore datasets</Button>}
             </Alert>
           )}

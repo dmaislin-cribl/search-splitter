@@ -16,7 +16,7 @@ import { DDAA_ROLES, RESTORE_POLL_DEFAULT, RESTORE_WAIT_DEFAULT, indexesInSpl, i
 import DdaaRestore, { type RestoreDraft } from './DdaaRestore';
 import { api } from '../lib/clients';
 import { confirmWarning } from '../lib/confirm';
-import { HelpHeading } from './HelpTip';
+import HelpTip, { HelpHeading } from './HelpTip';
 
 export type SplunkSource = 'oneshot' | 'paged' | 'archive';
 
@@ -139,12 +139,14 @@ interface Props {
   onUseRange?: (earliest: number, latest: number) => void;
   /** The run's time range (epoch seconds), for the DDAA restore. */
   range?: { earliest?: number; latest?: number };
+  /** The rest of step 1 (time range, run name, SPL, Test query), shown inside this panel so the step is one card. */
+  children?: React.ReactNode;
 }
 
 const fmtCount = (n?: number) => (n === undefined ? '' : `${n.toLocaleString('en-US')} events`);
 const fmtDay = (s?: number) => (s === undefined ? '?' : new Date(s * 1000).toISOString().slice(0, 10));
 
-export default function SplunkPanel({ draft, onChange, datasets, showErrors, onDatasetsChanged, onUseRange, range }: Props) {
+export default function SplunkPanel({ draft, onChange, datasets, showErrors, onDatasetsChanged, onUseRange, range, children }: Props) {
   const set = (p: Partial<SplunkDraft>) => onChange({ ...draft, ...p });
 
   // ---- the connection ----------------------------------------------------------------------------
@@ -152,6 +154,8 @@ export default function SplunkPanel({ draft, onChange, datasets, showErrors, onD
   const hasConnection = appDatasets.includes(splunkDatasetId('oneshot'));
   const [host, setHost] = useState<string>();
   const [editing, setEditing] = useState(false);
+  /** Once connected, Which Splunk?, Where is the data? and Connect fold into one line; Change opens them. */
+  const [setupOpen, setSetupOpen] = useState(false);
   const [hostText, setHostText] = useState('');
   const [authKind, setAuthKind] = useState<'token' | 'basic'>('token');
   const [token, setToken] = useState('');
@@ -165,6 +169,7 @@ export default function SplunkPanel({ draft, onChange, datasets, showErrors, onD
   const deployment = draft.deployment ?? (isSplunkCloudHost(host ?? hostText) ? 'cloud' : 'enterprise');
   const cloud = deployment === 'cloud';
   const where = draft.source === 'archive' ? 'archive' : cloud && draft.ddaa ? 'ddaa' : 'search-head';
+  const setupFolded = hasConnection && !editing && !draft.ownDatasets && !setupOpen && where !== 'archive';
   const ddaaDatasets = DDAA_ROLES.every((r) => appDatasets.includes(splunkDatasetId(r)));
 
   // One update for both flags: two set() calls in a row would each start from the same old draft.
@@ -311,8 +316,18 @@ export default function SplunkPanel({ draft, onChange, datasets, showErrors, onD
 
   return (
     <div className="panel stack-md">
-      <HelpHeading help="Copy Splunk data chunk by chunk. The app reads Splunk through its REST API and writes each chunk to the destination you pick in step 4.">Migrate from Splunk</HelpHeading>
+      <HelpHeading help="Copy Splunk data chunk by chunk. The app reads Splunk through its REST API and writes each chunk to the destination you pick in step 3.">Migrate from Splunk</HelpHeading>
 
+      {setupFolded ? (
+        <div className="row-between">
+          <div className="row-tight">
+            <Text variant="body-sm-semibold">{cloud ? 'Splunk Cloud' : 'Splunk Enterprise'}</Text>
+            <Text variant="body-sm-normal">{`· ${host ? host.replace(/^https?:\/\//, '').replace(/:\d+$/, '') : 'your search head'} · ${where === 'ddaa' ? 'restore from DDAA, then copy' : 'data in Splunk'}`}</Text>
+            <HelpTip label="Splunk connection" text="Connected: the app reads Splunk through its Cribl Search connection. Change picks another Splunk, where the data is, or a new sign-in." />
+          </div>
+          <Button size="sm" variant="tertiary" onClick={() => setSetupOpen(true)}>Change</Button>
+        </div>
+      ) : (<>
       <Text variant="body-sm-semibold">Which Splunk?</Text>
       <RadioGroup
         name="splunk-deployment"
@@ -323,6 +338,9 @@ export default function SplunkPanel({ draft, onChange, datasets, showErrors, onD
         <Radio value="cloud">Splunk Cloud Platform</Radio>
         <Radio value="enterprise">Splunk Enterprise (your own servers or cloud machines)</Radio>
       </RadioGroup>
+      {cloud && host && !isSplunkCloudHost(host) && (
+        <Alert layout="inline" appearance="warning">{`You're connected to ${host.replace(/^https:\/\//, '').replace(/:\d+$/, '')}, which isn't a Splunk Cloud address (those end in .splunkcloud.com). If it's Splunk Enterprise, choose Splunk Enterprise: DDAA and DDSS exist only in Splunk Cloud.`}</Alert>
+      )}
 
       <Text variant="body-sm-semibold">Where is the data?</Text>
       <RadioGroup
@@ -339,16 +357,18 @@ export default function SplunkPanel({ draft, onChange, datasets, showErrors, onD
         {cloud && <Radio value="ddaa">Archived in DDAA (Dynamic Data Active Archive): restore it, then copy</Radio>}
         <Radio value="archive">{cloud ? 'Archived to your S3 by DDSS (Dynamic Data Self Storage)' : 'Archived to S3: SmartStore or frozen buckets'}</Radio>
       </RadioGroup>
+      </>)}
 
       {where === 'archive' ? (
         <>
           <Text variant="body-sm-normal" color="subtle">Read straight from the buckets with an S3 dataset that uses the Splunk partitioning type. Splunk isn&apos;t involved.</Text>
           {pick('Archive dataset', draft.archiveDataset, 'archiveDataset', others, `The S3 (or Azure Blob) dataset over the archived buckets, with the ${cloud ? 'DDSS' : 'SmartStore'} partitioning type.`)}
           <TextField label="Index (optional)" value={draft.archiveIndex} onChange={(v) => set({ archiveIndex: v })} placeholder="fw" helperText="Only this Splunk index. Leave empty for every index in the dataset." />
+          {children}
         </>
       ) : (
         <>
-          <div className="stack-sm">
+          {!setupFolded && <div className="stack-sm">
             <Text variant="body-md-semibold">1. Connect to Splunk</Text>
             {draft.ownDatasets ? (
               <Text variant="body-sm-normal" color="subtle">Using your own Generic HTTP datasets (Advanced, below).</Text>
@@ -363,10 +383,11 @@ export default function SplunkPanel({ draft, onChange, datasets, showErrors, onD
                 {connectForm}
               </>
             )}
-          </div>
+            {setupOpen && hasConnection && !editing && <div><Button variant="tertiary" size="sm" onClick={() => setSetupOpen(false)}>Done</Button></div>}
+          </div>}
 
           <div className="stack-sm">
-            <Text variant="body-md-semibold">2. What to copy</Text>
+            <Text variant="body-md-semibold">{setupFolded ? 'What to copy' : '2. What to copy'}</Text>
             {!draft.ownSpl ? (
               <>
                 <SelectField
@@ -424,7 +445,9 @@ export default function SplunkPanel({ draft, onChange, datasets, showErrors, onD
             />
           )}
 
-          <Text variant="body-sm-normal" color="subtle">Where the copy lands: you choose that in step 4, Delivery and checks (Export to a Lake dataset is selected for you).</Text>
+          {children}
+
+          <Text variant="body-sm-normal" color="subtle">Where the copy lands: step 3, Delivery and checks.</Text>
 
           <Collapse title="Advanced: how the app reads Splunk" headingLevel={3}>
             <div className="stack-sm">
@@ -445,7 +468,7 @@ export default function SplunkPanel({ draft, onChange, datasets, showErrors, onD
                     helperText={`At most ${SPLUNK_PAGE_MAX.toLocaleString('en-US')} (Splunk's maxresultrows).`} />
                 </div>
               )}
-              <Text variant="body-sm-normal" color="subtle">Splunk limits searches per role (srchJobsQuota), so keep parallel searches at a time (step 3) at or under it. Splunk Cloud: turn on REST API access and allow Cribl Cloud&apos;s addresses on port 8089.</Text>
+              <Text variant="body-sm-normal" color="subtle">Splunk limits searches per role (srchJobsQuota), so keep parallel searches at a time (step 2) at or under it. Splunk Cloud: turn on REST API access and allow Cribl Cloud&apos;s addresses on port 8089.</Text>
               <Checkbox checked={draft.ownDatasets} onChange={(e) => set({ ownDatasets: e.target.checked })}>Use Generic HTTP datasets I set up myself</Checkbox>
               {draft.ownDatasets && (
                 <div className="stack-sm">

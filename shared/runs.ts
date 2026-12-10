@@ -26,9 +26,9 @@ export function runIdFromDataset(datasetId: string): string | undefined {
   return datasetId.startsWith(CACHE_DATASET_PREFIX) ? datasetId.slice(CACHE_DATASET_PREFIX.length) || undefined : undefined;
 }
 
-/** New run's wizard steps, by index: Data, Time and chunks, How it runs, Delivery and checks, Notify and review. */
-export type SetupStep = 0 | 1 | 2 | 3 | 4;
-export const SETUP_STEPS = ['Data', 'Time and chunks', 'How it runs', 'Delivery and checks', 'Notify and review'] as const;
+/** New run's wizard steps, by index: Data, Chunks and timing, Delivery and checks, Notify and review. */
+export type SetupStep = 0 | 1 | 2 | 3;
+export const SETUP_STEPS = ['Data', 'Chunks and timing', 'Delivery and checks', 'Notify and review'] as const;
 
 export interface SetupIssue {
   step: SetupStep;
@@ -62,7 +62,7 @@ export function validateSetup(config: RunConfig, settings: Settings): SetupIssue
   if (n > settings.maxChunks) {
     errors.push(`This would create ${n.toLocaleString()} chunks. The limit is ${settings.maxChunks.toLocaleString()}. Use a larger chunk size or a shorter time range.`);
   }
-  step = 2;
+  step = 1;
   if (!(config.concurrency >= 1 && config.concurrency <= settings.maxConcurrency)) {
     errors.push(`Run between 1 and ${settings.maxConcurrency} parallel searches at a time.`);
   }
@@ -70,7 +70,7 @@ export function validateSetup(config: RunConfig, settings: Settings): SetupIssue
     const e = validateExtraField(f);
     if (e) errors.push(e);
   }
-  step = 3;
+  step = 2;
   if (config.eventTime) {
     const e = validateEventTime(config.eventTime);
     if (e) errors.push(`Event time: ${e}`);
@@ -80,17 +80,17 @@ export function validateSetup(config: RunConfig, settings: Settings): SetupIssue
     if (e) errors.push(e);
     if (config.extraFields.some((f) => f.name === config.tags!.field)) errors.push(`"${config.tags.field}" is both an extra field and the tags field. Use one or the other.`);
   }
-  step = 4;
+  step = 3;
   if (config.alert?.send) {
     const e = validateSendTarget({ ...config.alert.send, tee: false });
     if (e) errors.push(`Alert: ${e}`);
   }
   for (const e of validateNotify(config.alert?.notify)) errors.push(`Alert: ${e}`);
-  step = 2;
+  step = 1;
   if (config.maxResults !== undefined && !(Number.isInteger(config.maxResults) && config.maxResults >= 1 && config.maxResults <= 10_000_000)) {
     errors.push('The results limit must be a whole number from 1 to 10,000,000.');
   }
-  step = 3;
+  step = 2;
   if (config.delivery === 'export') {
     if (!config.export) errors.push('Choose the dataset to export to.');
     else {

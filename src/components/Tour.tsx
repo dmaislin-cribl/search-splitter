@@ -29,9 +29,9 @@ export const TOUR_STEPS: TourStep[] = [
     title: 'New run, step by step',
     to: '/runs/new',
     body: [
-      'New run walks through five steps: Data, Time and chunks, How it runs, Delivery and checks, and Notify and review. A preview below the step draws your run with your dates and destinations and plays it as an animation; it fills in as you go (steps you haven\'t reached are dashed, Not chosen yet), and click any box to jump to its step. Start from a goal, or Migrate from another tool: Splunk, Exabeam, Grafana, Elastic, Datadog, Databricks, Cortex XSIAM or any API; you connect once and the app sets up the Cribl side. All on one page, at the top right, shows every setting at once.',
+      'New run walks through four steps: Data, Chunks and timing, Delivery and checks, and Notify and review. Once you pick a goal it folds to one line with Change, and so does the delivery it chose. Show diagram, below the step, draws your run with your dates and destinations and plays it as an animation; it fills in as you go (steps you haven\'t reached are dashed, Not chosen yet), and click any box to jump to its step. Start from a goal, or Migrate from another tool: Splunk, Exabeam, Grafana, Elastic, Datadog, Databricks, Cortex XSIAM or any API; you connect once and the app sets up the Cribl side. All on one page, at the top right, shows every setting at once.',
       'In the Data step, write the KQL query, or pick one or more datasets and the app sets dataset="…" for you. Pick several to send all their events to the same destination in one run. Open Fields to choose which fields to keep with | project.',
-      'Query tips suggest faster syntax with one-click fixes, Ask Billy writes a query from plain English, and Test query checks the results over the window you pick in Test over: the run\'s time range by default, which comes first in step 1, above the query, and carries over to step 2 (End takes now). Migrating, the Search box\'s Simple tab takes the tool\'s own query, such as Splunk SPL; Advanced shows the KQL built around it. For a Generic HTTP API dataset, the app reads its provider and adds the API\'s time arguments as {{earliest}} and {{latest}} (Undo takes them out): every search fills in its own window.',
+      'Query tips suggest faster syntax with one-click fixes, Ask Billy writes a query from plain English, and Test query checks the results over the window you pick in Test over: the run\'s time range by default, which comes first in step 1, above the query, and shows as one line in step 2 (End takes now). Migrating, the Search box\'s Simple tab takes the tool\'s own query, such as Splunk SPL; Advanced shows the KQL built around it. For a Generic HTTP API dataset, the app reads its provider and adds the API\'s time arguments as {{earliest}} and {{latest}} (Undo takes them out): every search fills in its own window.',
     ],
   },
   {
@@ -77,8 +77,8 @@ export const TOUR_STEPS: TourStep[] = [
     title: 'Templates, Health and Logs',
     to: '/templates',
     body: [
-      'Save as template, in New run or a run\'s … menu, keeps every setting under a name. Templates lists them: start a run from one, or export and import them as JSON.',
-      'Health shows whether the server-side engine is working, its errors by area, and what each waiting run is waiting for. Logs shows every search the app started, its errors and its alert notifications, and nothing else.',
+      'Save as template, in New run or a run\'s … menu, keeps every setting under a name. New run lists them under Start from a template; Manage templates exports and imports them as JSON.',
+      'Health shows whether the server-side engine is working, its errors by area, and what each waiting run is waiting for. Jobs and logs has two tabs: Logs shows every search the app started, its errors and its alert notifications, and nothing else.',
     ],
   },
   {
@@ -86,14 +86,14 @@ export const TOUR_STEPS: TourStep[] = [
     to: '/explore',
     body: [
       'Datasets lists every Search dataset you can read: see its fields, build a summary, search it, set up Dataset Intelligence, migrate it to Lakehouse, re-partition a day-partitioned source (such as Amazon Security Lake) by hour, or delete one you made.',
-      'Search jobs lists the searches you started in the app. Cleanup gathers what the app may leave behind: its Stream Routes and Lake Destinations (delete left-over ones, then commit and deploy), the Lake datasets it created (with a link to delete each in Datasets), cache datasets, alert searches, and Sources a run turned on.',
+      'Jobs and logs, Search jobs tab, lists the searches you started in the app. Cleanup gathers what the app may leave behind: its Stream Routes and Lake Destinations (delete left-over ones, then commit and deploy), the Lake datasets it created (with a link to delete each in Datasets), cache datasets, alert searches, and Sources a run turned on.',
     ],
   },
   {
     title: 'Help is always close',
     to: '/docs',
     body: [
-      'Point at any ? to see what an area does. Help, in the menu, explains every feature, setting and permission, with answers to common questions.',
+      'Point at any ? to see what an area does. Preview mode, in the menu, lets you try everything with made-up data: nothing runs in Cribl or Splunk. Help, in the menu, explains every feature, setting and permission, with answers to common questions.',
       'Settings holds the defaults for new runs: parallel searches at a time, retries, the row limit, the time zone, the Worker Group and the Lake cache.',
     ],
   },

@@ -16,9 +16,9 @@ describe('Still needed: each problem names the New run step it is fixed on', () 
     const by = (step: number) => validateSetup(c, DEFAULT_SETTINGS).filter((i) => i.step === step).map((i) => i.message).join(' | ');
     expect(by(0)).toMatch(/Give the run a name/);
     expect(by(1)).toMatch(/end time must be after the start time/);
-    expect(by(2)).toMatch(/parallel searches at a time/);
-    expect(by(3)).toMatch(/Choose where to send the events/);
-    expect(by(4)).toMatch(/Alert: Email target "mail" needs at least one recipient/);
+    expect(by(1)).toMatch(/parallel searches at a time/);
+    expect(by(2)).toMatch(/Choose where to send the events/);
+    expect(by(3)).toMatch(/Alert: Email target "mail" needs at least one recipient/);
     expect(validateConfig(c, DEFAULT_SETTINGS)).toEqual(validateSetup(c, DEFAULT_SETTINGS).map((i) => i.message));
   });
 });

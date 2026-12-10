@@ -1,13 +1,15 @@
 import { Breadcrumb, Breadcrumbs, Button, ButtonLink, Card, Checkbox, PageHeader, Text } from '@capra/core';
-import { Copilot, Lightbulb, Plus } from '@capra/icons';
+import { Copilot, EyeOutlined, Lightbulb, Plus } from '@capra/icons';
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import FlowDemo from '../components/flow/FlowDemo';
 import { useTour } from '../components/Tour';
+import { askStartPreview } from '../components/PreviewMode';
+import { previewOn } from '../lib/preview';
 import { store } from '../lib/clients';
 import { WELCOME_LEAD, WELCOME_STEPS, WELCOME_TITLE, WELCOME_WHY } from '../lib/welcome';
 import { currentUserKey } from '../lib/env';
-import { welcomeRedirect, type UserPrefs } from '../../shared/store';
+import { startRedirect, type UserPrefs } from '../../shared/store';
 
 /** The user's preferences. Throws if they can't be read, so nothing overwrites prefs it never saw. */
 async function readPrefs(): Promise<{ user: string; prefs: UserPrefs }> {
@@ -19,10 +21,11 @@ async function readPrefs(): Promise<{ user: string; prefs: UserPrefs }> {
 let decided = false;
 
 /**
- * Opens the welcome page the first time a user starts the app, and on every start after that if they
- * ticked "Show this page when the app starts". Saved per Cribl user in the KV store (prefs/<user>),
- * never in the browser. Decided once per app load, only from the Runs page, and only if the user is
- * still there when the preferences arrive, so it never pulls anyone away from where they went.
+ * Where the app opens (shared/store.ts startRedirect): the welcome page the first time a user starts
+ * it, New run on later starts, and the welcome page every time if they ticked "Show this page when the
+ * app starts". Saved per Cribl user in the KV store (prefs/<user>), never in the browser. Decided once
+ * per app load, only when it opened on its default page, and only if the user is still there when the
+ * preferences arrive, so it never pulls anyone away from where they went.
  */
 export function useWelcomeOnStart() {
   const navigate = useNavigate();
@@ -36,11 +39,12 @@ export function useWelcomeOnStart() {
     if (decided) return;
     decided = true;
     if (startPath.current !== '/') return;
-    void readPrefs()
-      .then(({ prefs }) => {
-        if (welcomeRedirect(prefs, startPath.current, current.current)) nav.current('/welcome', { replace: true });
-      })
-      .catch(() => undefined); // Can't read the preference: don't interrupt.
+    const go = (prefs?: UserPrefs) => {
+      const to = startRedirect(prefs, startPath.current, current.current);
+      if (to) nav.current(to, { replace: true });
+    };
+    // Can't read the preference: treat the user as returning and open New run.
+    void readPrefs().then(({ prefs }) => go(prefs), () => go(undefined));
   }, []);
 }
 
@@ -85,6 +89,7 @@ export default function WelcomePage({ onAsk }: { onAsk: () => void }) {
               <ButtonLink href="/runs/new" variant="primary" leadingIcon={Plus}>Start a run</ButtonLink>
               <Button variant="secondary" leadingIcon={Copilot} onClick={onAsk}>Ask Billy how</Button>
               <Button variant="tertiary" leadingIcon={Lightbulb} onClick={openTour}>Take the one-minute tour</Button>
+              {!previewOn() && <Button variant="tertiary" leadingIcon={EyeOutlined} onClick={askStartPreview}>Try it in preview mode</Button>}
             </div>
           </div>
         </section>

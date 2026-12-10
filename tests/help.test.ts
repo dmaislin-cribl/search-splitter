@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { FakeCribl } from './fakeCribl.ts';
-import { KvStore, RunStore, showWelcomeOnStart, welcomeRedirect } from '../shared/store.ts';
+import { KvStore, RunStore, showWelcomeOnStart, startRedirect } from '../shared/store.ts';
 
 describe('per-user preferences', () => {
   it('keeps the tour choice per user in the KV store', async () => {
@@ -48,11 +48,15 @@ describe('welcome page on start-up', () => {
     expect(showWelcomeOnStart({}, '/runs/r1')).toBe(false);
   });
 
-  it('redirects only if the user is still where the app opened', () => {
-    expect(welcomeRedirect({}, '/', '/')).toBe(true);
-    // They already moved on (for example chose New run) before the preference arrived.
-    expect(welcomeRedirect({}, '/', '/runs/new')).toBe(false);
-    expect(welcomeRedirect({ welcomeSeen: true }, '/', '/')).toBe(false);
+  it('opens on Welcome the first time and on New run after that', () => {
+    expect(startRedirect({}, '/', '/')).toBe('/welcome');
+    expect(startRedirect({ welcomeSeen: true }, '/', '/')).toBe('/runs/new');
+    expect(startRedirect({ welcomeSeen: true, welcomeAtStart: true }, '/', '/')).toBe('/welcome');
+    // Preferences unreadable: a returning user, so New run.
+    expect(startRedirect(undefined, '/', '/')).toBe('/runs/new');
+    // They already moved on before the preference arrived, or opened a link into a page.
+    expect(startRedirect({}, '/', '/schedules')).toBeUndefined();
+    expect(startRedirect({ welcomeSeen: true }, '/runs/r1', '/runs/r1')).toBeUndefined();
   });
 
   it('the welcome copy covers the problem, the split, delivery, checks and notifications', async () => {

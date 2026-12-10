@@ -1,10 +1,11 @@
 import { RouterProvider, Toast, VerticalNavigation } from '@capra/core';
-import { ClockOutlined, Cog, Database, HomeOutlined, Lightbulb, Plus, CircleInfo, QuestionCircleOutlined, Search, Copilot, Table, MonitoringOutlined, Bookmark, FileTextOutlined } from '@capra/icons';
+import { ClockOutlined, Cog, Database, HomeOutlined, Lightbulb, Plus, CircleInfo, QuestionCircleOutlined, Search, Copilot, Table, MonitoringOutlined } from '@capra/icons';
 import { forwardRef, useState, type AnchorHTMLAttributes } from 'react';
 import { Link as RouterLink, Navigate, Route, Routes, useHref, useLocation, useNavigate, type NavigateOptions } from 'react-router-dom';
 import AssistantDrawer from './components/AssistantDrawer';
 import ErrorBoundary from './components/ErrorBoundary';
 import StreamActionBanner from './components/StreamActionBanner';
+import { PreviewBanner, PreviewNavItem } from './components/PreviewMode';
 import { JobViewerProvider } from './components/JobViewer';
 import { TourProvider, useTour } from './components/Tour';
 import WelcomePage, { useWelcomeOnStart } from './pages/WelcomePage';
@@ -70,28 +71,28 @@ export default function App() {
           <div className="shell-nav">
           <VerticalNavigation aria-label="Search Splitter navigation">
             <VerticalNavigation.ItemList>
+              <VerticalNavigation.Item as={NavLink} label="Welcome" icon={<CircleInfo />} href="/welcome" isActive={is('/welcome')} />
               <VerticalNavigation.Item as={NavLink} label="Runs" icon={<HomeOutlined />} href="/" isActive={is('/')} />
-              <VerticalNavigation.Item as={NavLink} label="New run" icon={<Plus />} href="/runs/new" isActive={pathname === '/runs/new'} />
+              <VerticalNavigation.Item as={NavLink} label="New run" icon={<Plus />} href="/runs/new" isActive={pathname === '/runs/new' || is('/templates')} />
               <VerticalNavigation.Item as={NavLink} label="Schedules" icon={<ClockOutlined />} href="/schedules" isActive={is('/schedules')} />
-              <VerticalNavigation.Item as={NavLink} label="Templates" icon={<Bookmark />} href="/templates" isActive={is('/templates')} />
               <VerticalNavigation.Item as={NavLink} label="Datasets" icon={<Table />} href="/explore" isActive={is('/explore')} />
-              <VerticalNavigation.Item as={NavLink} label="Search jobs" icon={<Search />} href="/jobs" isActive={is('/jobs')} />
-              <VerticalNavigation.Item as={NavLink} label="Logs" icon={<FileTextOutlined />} href="/logs" isActive={is('/logs')} />
+              <VerticalNavigation.Item as={NavLink} label="Jobs and logs" icon={<Search />} href="/jobs" isActive={is('/jobs') || is('/logs')} />
               <VerticalNavigation.Item as={NavLink} label="Cleanup" icon={<Database />} href="/cleanup/stream" isActive={is('/cleanup')} />
             </VerticalNavigation.ItemList>
             <VerticalNavigation.Footer>
-              <VerticalNavigation.Item as={NavLink} label="Welcome" icon={<CircleInfo />} href="/welcome" isActive={is('/welcome')} />
               <VerticalNavigation.Item label="Ask Billy" icon={<Copilot />} onClick={() => setAskOpen(true)} />
               <VerticalNavigation.Item as={NavLink} label="Health" icon={<MonitoringOutlined />} href="/health" isActive={is('/health')} />
               <VerticalNavigation.Item as={NavLink} label="Settings" icon={<Cog />} href="/settings" isActive={is('/settings')} />
               <VerticalNavigation.Item as={NavLink} label="Help" icon={<QuestionCircleOutlined />} href="/docs" isActive={is('/docs')} />
               <TourNavItem />
+              <PreviewNavItem />
             </VerticalNavigation.Footer>
           </VerticalNavigation>
           </div>
           <main className="main">
             <JobViewerProvider>
             <ErrorBoundary resetKey={pathname}>
+            <PreviewBanner />
             {pathname !== '/welcome' && <StreamActionBanner />}
             <Routes>
               <Route path="/" element={<RunsPage />} />

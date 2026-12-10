@@ -16,6 +16,7 @@ import {
   ToggleButtonGroup,
   defineColumns,
 } from '@capra/core';
+import JobsLogsTabs from '../components/JobsLogsTabs';
 import { Reload } from '@capra/icons';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -158,7 +159,8 @@ export default function LogsPage() {
   return (
     <>
       <PageHeader
-        breadcrumbs={<Breadcrumbs><Breadcrumb>Logs</Breadcrumb></Breadcrumbs>}
+        breadcrumbs={<Breadcrumbs><Breadcrumb>Jobs and logs</Breadcrumb><Breadcrumb>Logs</Breadcrumb></Breadcrumbs>}
+        navigation={<JobsLogsTabs active="logs" />}
         actions={
           <div className="row-tight">
             <HelpTip placement="bottom" label="Logs" text={`Only this app's lines: its searches (run chunks, deliveries, count checks and alert searches) from Cribl Search's audit log, its alert notifications from Cribl's Notifications service, its server-side engine, and each run's own log. Cribl's lines come from the ${INTERNAL_LOGS_DATASET} dataset, so reading them needs access to it.`} />

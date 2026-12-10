@@ -196,7 +196,7 @@ export default function VendorPanel({ goal, draft, onChange, datasets, showError
 
   return (
     <div className="panel stack-md">
-      <HelpHeading help={`Copy data out of ${goal === 'api' ? 'another tool' : vendor.name} chunk by chunk. The app reads it through its API with a Generic HTTP API provider it sets up for you, and writes each chunk to the destination you pick in step 4.`}>
+      <HelpHeading help={`Copy data out of ${goal === 'api' ? 'another tool' : vendor.name} chunk by chunk. The app reads it through its API with a Generic HTTP API provider it sets up for you, and writes each chunk to the destination you pick in step 3.`}>
         {`Migrate from ${goal === 'api' ? 'another tool' : vendor.name}`}
       </HelpHeading>
 
@@ -242,7 +242,7 @@ export default function VendorPanel({ goal, draft, onChange, datasets, showError
         </div>
       )}
 
-      <Text variant="body-sm-normal" color="subtle">Where the copy lands: you choose that in step 4, Delivery and checks (Export to a Lake dataset is selected for you).</Text>
+      <Text variant="body-sm-normal" color="subtle">Where the copy lands: you choose that in step 3, Delivery and checks (Export to a Lake dataset is selected for you).</Text>
 
       {endpoints.length > 0 && (
         <Collapse title={`Advanced: how the app reads ${vendor.name}`} headingLevel={3}>

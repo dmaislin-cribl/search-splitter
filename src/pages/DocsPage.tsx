@@ -53,7 +53,7 @@ export default function DocsPage() {
           going when you close the browser, and can deliver their events to Stream, a Lake cache, or a Lake or Lakehouse dataset.
         </p>
         <p>
-          New here? <em>Welcome</em> in the menu shows what the app is for, with an interactive example run you can change. <a href="#how-it-flows">How each delivery moves data</a> below has an animated diagram for every delivery; pick its size (S, M, L, Full width), drag the width slider beside them for any size between, or choose <em>Minimize</em>, and the app remembers it. On New run, Welcome and a run's page, <em>Pop out</em> moves the diagram into its own window that keeps updating; <em>Back to the app</em>, or closing that window, puts it back (allow pop-ups for your Cribl page if nothing opens). Choose <em>Take the tour</em> above, or <em>Tour</em> in the menu, for a walkthrough of each page. Point at any small <strong>?</strong> in the app
+          New here? <em>Welcome</em>, at the top of the menu, shows what the app is for (the app opens on it the first time, then on <em>New run</em>), with an interactive example run you can change. <a href="#how-it-flows">How each delivery moves data</a> below has an animated diagram for every delivery; pick its size (S, M, L, Full width), drag the width slider beside them for any size between, or choose <em>Minimize</em>, and the app remembers it. On New run, Welcome and a run's page, <em>Pop out</em> moves the diagram into its own window that keeps updating; <em>Back to the app</em>, or closing that window, puts it back (allow pop-ups for your Cribl page if nothing opens). Choose <em>Take the tour</em> above, or <em>Tour</em> in the menu, for a walkthrough of each page. Point at any small <strong>?</strong> in the app
           to see what that area does.
         </p>
 
@@ -109,6 +109,17 @@ export default function DocsPage() {
         <DeliveryExplainer method="search" />
         <div className="flow-demo-card"><FlowDemo method="search" fixed /></div>
 
+        <h2 id="preview-mode">Preview mode</h2>
+        <p>
+          <em>Preview mode</em> in the menu lets you try the whole app with made-up data. Nothing runs in Cribl or Splunk and nothing is
+          saved in your workspace: every call the app would make goes to a pretend Cribl in your browser. Everything is set up as if it
+          were perfect: Splunk Cloud is connected (with DDAA restores), so is every other tool, and there are sample Lake, S3 and
+          Lakehouse datasets, a Stream Worker Group and notification targets. Test query, Recommended chunks, Splunk&apos;s index list and
+          the restore steps answer with believable results, runs finish in a minute or two, a DDAA restore is ready in seconds, and counts
+          always add up. Alerts are shown but never sent, and Ask Billy isn&apos;t available. A banner on every page says you are in preview,
+          with <em>Start over</em> (back to the sample setup) and <em>Leave preview</em>. Preview runs stay in that browser tab until you
+          leave preview or close it; your real runs and settings are untouched.
+        </p>
         <h2>Pages</h2>
         <h3 id="page-runs">Runs</h3>
         <p>
@@ -119,9 +130,9 @@ export default function DocsPage() {
           lists every run with status, progress, delivery, time range and events. Filter by text or status, open a run, use the row
           menu to run it again, use the trashcan on its row, or select runs and choose <em>Delete runs</em> (you can also delete their search jobs).
         </p>
-        <h3 id="page-templates">Templates</h3>
+        <h3 id="page-templates">Templates (from New run)</h3>
         <p>
-          Run settings you saved with <em>Save as template</em> (in New run, or on a run&apos;s <em>…</em> menu). <em>Start a run</em> opens New
+          Opened from New run: <em>Start from a template</em> lists them under the goals, and <em>Manage templates</em> opens this page. Run settings you saved with <em>Save as template</em> (in New run, or on a run&apos;s <em>…</em> menu). <em>Start a run</em> opens New
           run with every setting filled in and a range of the same length, ending at the last whole hour; change anything before you
           start. New run also lists your templates under <em>Start from a template</em>. <em>Export</em> gives the templates as JSON
           (copy or download) and <em>Import</em> takes that JSON in another organization, adding each as a new template. Templates are
@@ -138,9 +149,9 @@ export default function DocsPage() {
           exists) or <em>Needs a look</em>. Each engine error has an <em>In Logs</em> link. <em>Alert searches</em>
           lists the app&apos;s alert saved searches, when each last alerted and when the app deletes it, with <em>Delete</em>.
         </p>
-        <h3 id="page-logs">Logs</h3>
+        <h3 id="page-logs">Jobs and logs: Logs</h3>
         <p>
-          This app&apos;s lines only, and nothing else from Cribl: every search the app started (run chunks, deliveries, count checks
+          The Logs tab of <em>Jobs and logs</em>. This app&apos;s lines only, and nothing else from Cribl: every search the app started (run chunks, deliveries, count checks
           and the alert searches) with how it ended, how long it took and how many events it found; each time Cribl sent an alert
           notification, with the alert rows; the app&apos;s server-side engine; and each run&apos;s own log. Pick a time range, turn on
           <em>Warnings and errors only</em>, filter by area or text, and choose <em>Details</em> for the full query or message. A run&apos;s
@@ -156,8 +167,15 @@ export default function DocsPage() {
         </p>
         <h3>New run</h3>
         <p>
-          New run opens <strong>step by step</strong>: five steps (Data, Time and chunks, How it runs, Delivery and checks, Notify and
-          review), one section at a time, with <em>Previous</em> and <em>Next</em> at the bottom. Below the step, a preview of the run
+          New run opens <strong>step by step</strong>: four steps (Data, Chunks and timing, Delivery and checks, Notify and
+          review), one section at a time, with <em>Previous</em> and <em>Next</em> at the bottom. Each step&apos;s purpose is one line
+          under the steps. Once you pick a goal, its tiles fold to one line (<em>Goal: Migrate from Splunk</em>, <em>Change</em>), and
+          step 3 shows the delivery the goal chose as one line until you choose <em>Change</em>. <em>Start from a template</em> sits
+          under the goal tiles, with <em>Manage templates</em> for importing, exporting and deleting them. Migrating from Splunk, step 1
+          is one card: once connected, the connection is one line (<em>Splunk Cloud · host · data in Splunk</em>, <em>Change</em>), and
+          the SPL built from What to copy is one line with <em>Edit SPL</em>. Step 2 shows the time range from step 1 as one line. Partition
+          time shows in step 3 for day-partitioned sources and the re-partition goal; otherwise it waits, with Event tags, under
+          <em> Advanced</em>. Below the step, <em>Show diagram</em> opens a preview of the run that
           draws your datasets, chunk dates, parallel searches at a time and destinations, and plays the run as an animation, labelled
           <em> Preview</em> because nothing runs until you start it. Click any box in the preview to jump to its step. It fills in as you go: steps you haven&apos;t reached yet are drawn dashed, <em>Not chosen yet</em>, with the wizard step that sets them. <em>Pick the data</em> shows what the run reads: Splunk indexes from your SPL, or the tool and what it copies. The last step
           lists every choice with a <em>Change</em> link, then <em>Start run</em> or <em>Schedule…</em>. <em>Still needed</em>, in the
@@ -168,7 +186,7 @@ export default function DocsPage() {
           The sections:
         </p>
         <ul>
-          <li><strong>Search.</strong> Name the run and write the KQL query. The dataset picker sets <code>dataset=&quot;…&quot;</code>; pick several to read them together (see Several datasets in one run). <em>Fields</em> chooses which fields reach the destination, renaming or combining them across datasets, or adds a count by a field. <em>Test query</em> runs the query with <code>| limit 20</code> over <em>Test over</em>: by default the run&apos;s time range, which comes first in step 1&apos;s Search panel (above the query) and carries over to step 2; or the first chunk&apos;s window or a recent span. Nothing is sent. It shows the window it used and the query as it ran. For a <strong>Generic HTTP API</strong> dataset Cribl doesn't pass the time range on to the API, so pass it as arguments with time tokens: <code>startTime='{'{{earliest}}'}' endTime='{'{{latest}}'}'</code>. Every search the app starts fills in its own window (ISO 8601 in UTC; add <code>:ms</code>, <code>:epoch</code>, <code>:epoch_ms</code> or <code>:date</code> for other formats). Or compute them in KQL, which also works in Cribl Search: <code>let startISO = strftime(earliestTime(), '%Y-%m-%dT%H:%M:%SZ');</code> before the dataset, then <code>| where startTime == startISO</code>; <code>earliestTime()</code> and <code>latestTime()</code> follow each chunk&apos;s window. New run reads the dataset&apos;s provider: when its endpoint takes a start and end time the query doesn&apos;t pass, it adds them as <code>{'{{earliest}}'}</code> and <code>{'{{latest}}'}</code> by itself (<em>Undo</em> takes them out), so you keep setting the range in Time and chunks. It warns when the endpoint takes no time range (Cribl stamps events without a time of their own with the window&apos;s end, so every chunk would deliver them again; use one chunk), and Test query says when every event was stamped that way. Every other argument the provider uses must be set in the query (Exabeam: <code>exaFilter='…'</code>): Cribl fails the search otherwise (&quot;must be set to exact values by Provider&quot;), and the notice and the error name what&apos;s missing. Fixed dates get <em>Use time tokens</em>. <em>API limit per request</em> is for APIs that return at most N events per call and can&apos;t page (Exabeam: 3,000): chunks stay at half of it, and a chunk that returns N is marked cut off by the API. Other datasets (S3, Lake, Lakehouse) need nothing. Problems with the query (for example an <code>export</code> or <code>send</code> already in it) show under the query, followed by <em>Query tips</em>. <em>Ask Billy</em> opens a conversation with the Cribl AI Copilot.</li>
+          <li><strong>Search.</strong> Name the run and write the KQL query. The dataset picker sets <code>dataset=&quot;…&quot;</code>; pick several to read them together (see Several datasets in one run). <em>Fields</em> chooses which fields reach the destination, renaming or combining them across datasets, or adds a count by a field. <em>Test query</em> runs the query with <code>| limit 20</code> over <em>Test over</em>: by default the run&apos;s time range, which comes first in step 1 (above the query) and shows as one line in step 2; or the first chunk&apos;s window or a recent span. Nothing is sent. It shows the window it used and the query as it ran. For a <strong>Generic HTTP API</strong> dataset Cribl doesn't pass the time range on to the API, so pass it as arguments with time tokens: <code>startTime='{'{{earliest}}'}' endTime='{'{{latest}}'}'</code>. Every search the app starts fills in its own window (ISO 8601 in UTC; add <code>:ms</code>, <code>:epoch</code>, <code>:epoch_ms</code> or <code>:date</code> for other formats). Or compute them in KQL, which also works in Cribl Search: <code>let startISO = strftime(earliestTime(), '%Y-%m-%dT%H:%M:%SZ');</code> before the dataset, then <code>| where startTime == startISO</code>; <code>earliestTime()</code> and <code>latestTime()</code> follow each chunk&apos;s window. New run reads the dataset&apos;s provider: when its endpoint takes a start and end time the query doesn&apos;t pass, it adds them as <code>{'{{earliest}}'}</code> and <code>{'{{latest}}'}</code> by itself (<em>Undo</em> takes them out), so you keep setting the range above the query. It warns when the endpoint takes no time range (Cribl stamps events without a time of their own with the window&apos;s end, so every chunk would deliver them again; use one chunk), and Test query says when every event was stamped that way. Every other argument the provider uses must be set in the query (Exabeam: <code>exaFilter='…'</code>): Cribl fails the search otherwise (&quot;must be set to exact values by Provider&quot;), and the notice and the error name what&apos;s missing. Fixed dates get <em>Use time tokens</em>. <em>API limit per request</em> is for APIs that return at most N events per call and can&apos;t page (Exabeam: 3,000): chunks stay at half of it, and a chunk that returns N is marked cut off by the API. Other datasets (S3, Lake, Lakehouse) need nothing. Problems with the query (for example an <code>export</code> or <code>send</code> already in it) show under the query, followed by <em>Query tips</em>. <em>Ask Billy</em> opens a conversation with the Cribl AI Copilot.</li>
           <li><strong>Time range.</strong> Start and end in Local or UTC time, or a quick range: Last 5 minutes, 15 minutes, hour, 4 hours, 24 hours, 7 days or 30 days. New runs start with one whole hour that ended at least an hour ago (at 14:20, 12:00 to 13:00), so late events have arrived. Quick ranges end 5 minutes ago, because the newest events may still be arriving; a note says so and offers <em>End now instead</em>. An end within 5 minutes of now shows a warning with <em>End 5 minutes ago</em>. Edit either end to any minute, or type <code>now</code> (any case) in End to end the run at the minute you press Start. The goal and template pickers show on step 1 only. <em>Recommended chunks</em> (on by default) sizes the chunks for you and shows a table of other sizes with what to expect from each. <em>Smaller chunks</em> and <em>Larger chunks</em> step the size, and <em>Use</em> picks a size from the table. Run order (oldest or newest first) and parallel searches at a time can be set by hand.</li>
           <li><strong>Delivery.</strong> Direct to Stream, Cribl Lake cache, Export to a Lake dataset, Export to a Search (Lakehouse) dataset, or Search only. Each has its own options, described under Delivery below.</li>
           <li><strong>Limits, retries and extra fields.</strong> The row limit to watch for, automatic retries, how long before a chunk is canceled, auto-split, and extra fields added to every event.</li>
@@ -222,9 +240,9 @@ export default function DocsPage() {
           column shows how each one is partitioned; sources coarser than an hour are marked <em>By day</em> and offer <em>Re-partition by hour</em>.
         </p>
         <p>On Datasets, Search jobs and the Cleanup tabs, type in the filter box to show matching rows, use the pills to show one kind or status, and select a column header to sort by it (again to reverse).</p>
-        <h3 id="page-search-jobs">Search jobs</h3>
+        <h3 id="page-search-jobs">Jobs and logs: Search jobs</h3>
         <p>
-          <em>Started in this app</em> lists every search the app started: run chunks (the server-side engine&apos;s and your own),
+          The Search jobs tab of <em>Jobs and logs</em> (the menu item opens it; Logs is the other tab). <em>Started in this app</em> lists every search the app started: run chunks (the server-side engine&apos;s and your own),
           New run&apos;s estimates and searches from a Results tab, a dataset&apos;s Search tab or the job viewer. Cribl tags each with the
           app&apos;s id; the list reads the newest 600 jobs in your Search history plus the searches the app recorded. <em>All Search jobs I can
           see</em> lists every Search job you can see. Each row shows the status, query, where it was
@@ -797,7 +815,7 @@ export default function DocsPage() {
         <p>
           <strong>What to copy</strong>: type the SPL in the Search box (Simple tab), or pick indexes from Splunk&apos;s own list (with event
           counts and dates; internal ones such as <code>_internal</code> are shown unless you untick <em>Show internal indexes</em>), optionally a sourcetype and more search terms, to fill it (no <code>earliest=</code> or <code>latest=</code>). <em>Use their full range</em>
-          sets the run&apos;s dates from the picked indexes. Where the copy lands is the delivery in step 4 (Export to a Lake dataset is
+          sets the run&apos;s dates from the picked indexes. Where the copy lands is the delivery in step 3 (Export to a Lake dataset is
           selected). Each event keeps its own time; Splunk&apos;s internal fields are dropped.
         </p>
         <p>
@@ -854,7 +872,7 @@ export default function DocsPage() {
           will create and waits for you: one Generic HTTP API provider, <code>search_splitter_&lt;tool&gt;</code>, and one dataset per kind
           of data. Keys stay in the provider in Cribl; the app keeps no copy. <strong>2. What to copy</strong>: the kind of data and a
           query in the tool&apos;s own language; the app builds the KQL query from it (read-only in the Data step). <strong>Where it lands</strong>
-          is step 4. Each chunk asks for its own window and keeps each event&apos;s own time. Chunks are sized under each API&apos;s limit per
+          is step 3. Each chunk asks for its own window and keeps each event&apos;s own time. Chunks are sized under each API&apos;s limit per
           call (Exabeam 3,000; Elastic 10,000; Datadog logs 5,000; XSIAM alerts 100) and a chunk that reaches it is flagged and split where
           that is safe.
         </p>
