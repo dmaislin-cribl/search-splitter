@@ -158,6 +158,7 @@ export function summarize(run: Run): RunSummary {
     updatedAt: run.updatedAt,
     datasetId: run.config.lake?.datasetId ?? run.config.export?.datasetId,
     target: deliveryTarget(run.config),
+    ...(run.config.splunk?.restore ? { restore: { indexes: run.config.splunk.restore.indexes, requestedAt: run.config.splunk.restore.requestedAt, ...(run.restore ? { state: run.restore.state } : {}) } } : {}),
     query: run.config.query.slice(0, 2000),
     finishedAt: run.finishedAt,
     alertOn: run.config.alert ? alertEvents(run.config.alert) : undefined,

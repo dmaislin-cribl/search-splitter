@@ -108,9 +108,12 @@ export function flowSources(cfg: Pick<RunConfig, 'query' | 'splunk' | 'vendor'>)
   if (cfg.splunk && !cfg.vendor) {
     if (cfg.splunk.api === 'xsiam') return { sources: ['Cortex XSIAM'], note: 'one XQL query', detail: 'Cortex XSIAM, with your XQL query' };
     const idx = [...new Set([...cfg.splunk.spl.matchAll(/\bindex\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s()|"']+))/gi)].map((m) => m[1] ?? m[2] ?? m[3]))];
+    const r = cfg.splunk.restore;
+    const note = r ? 'DDAA restore, then one SPL search' : 'one Splunk search (SPL)';
+    const first = r ? ' (restored from DDAA first)' : '';
     return idx.length
-      ? { sources: idx.map((i) => `index=${i}`), note: 'one Splunk search (SPL)', detail: `Splunk: ${idx.join(', ')}` }
-      : { sources: ['Splunk search'], note: 'one Splunk search (SPL)', detail: 'Splunk, with your SPL' };
+      ? { sources: idx.map((i) => `index=${i}`), note, detail: `Splunk: ${idx.join(', ')}${first}` }
+      : { sources: ['Splunk search'], note, detail: `Splunk, with your SPL${first}` };
   }
   if (cfg.vendor) {
     const r = resolveVendor(cfg.vendor);

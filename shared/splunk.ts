@@ -17,6 +17,7 @@
 
 import type { Chunk, RunConfig } from './types.js';
 import { kqlArg, templateValue, xsiamCleanup, XSIAM_LIMIT } from './vendors.js';
+import { ddaaEndpoints, type DdaaRole, type RestoreConfig } from './ddaa.js';
 
 export type SplunkMode = 'oneshot' | 'paged';
 
@@ -50,6 +51,8 @@ export interface SplunkConfig {
   pageSize?: number;
   /** Argument names, when the providers use other names than SPLUNK_PARAMS. */
   params?: Partial<SplunkParams>;
+  /** Splunk Cloud: restore the range from DDAA first, then copy (shared/ddaa.ts). */
+  restore?: RestoreConfig;
 }
 
 /** Where a paged chunk is (Chunk.splunk). A new try always starts again at 'job'. */
@@ -251,7 +254,7 @@ export function readStatus(rows: Record<string, unknown>[]): SplunkJobStatus | u
 const isTrue = (v: unknown) => v === true || v === 1 || v === '1' || String(v).toLowerCase() === 'true';
 
 /** What each endpoint is for: the run's three phases, oneshot, and the index list for the wizard. */
-export type SplunkEndpointRole = 'oneshot' | 'job' | 'status' | 'results' | 'indexes';
+export type SplunkEndpointRole = 'oneshot' | 'job' | 'status' | 'results' | 'indexes' | DdaaRole;
 
 export interface SplunkEndpoint {
   role: SplunkEndpointRole;
@@ -270,20 +273,22 @@ export interface SplunkEndpoint {
 const FORM = 'Content-Type: application/x-www-form-urlencoded';
 
 /** The Splunk REST endpoints the app uses, for a search head such as https://splunk.example.com:8089. */
-export function splunkEndpoints(host = 'https://<search-head>:8089'): SplunkEndpoint[] {
+export function splunkEndpoints(host = 'https://<search-head>:8089', ddaa = false): SplunkEndpoint[] {
   return [
     { role: 'oneshot', name: 'oneshot', mode: 'oneshot', method: 'POST_BODY', url: `${host}/services/search/jobs`, body: '`search=${query}&exec_mode=oneshot&output_mode=json&count=0&earliest_time=${startTime}&latest_time=${endTime}`', dataField: 'results', note: `${FORM}. One call per chunk, at most 50,000 events (maxresultrows).` },
     { role: 'job', name: 'job', mode: 'job + pages', method: 'POST_BODY', url: `${host}/services/search/jobs`, body: '`search=${query}&exec_mode=normal&output_mode=json&earliest_time=${startTime}&latest_time=${endTime}&timeout=86400`', dataField: '', note: `${FORM}. Starts the job and returns its sid. Without a status dataset use exec_mode=blocking.` },
     { role: 'status', name: 'status', mode: 'job + pages', method: 'GET', url: `${host}/services/search/v2/jobs/\${sid}?output_mode=json`, dataField: 'entry', note: 'Optional: isDone and resultCount, so each chunk is checked against Splunk\'s own count.' },
     { role: 'results', name: 'results', mode: 'job + pages', method: 'GET', url: `${host}/services/search/v2/jobs/\${sid}/results?output_mode=json&offset=\${offset}&count=\${count}`, dataField: 'results', note: 'One page of the job\'s results.' },
     { role: 'indexes', name: 'indexes', mode: 'indexes', method: 'GET', url: `${host}/services/data/indexes?output_mode=json&count=0`, dataField: 'entry', note: 'The indexes you can search, with event counts and dates (the wizard\'s index list).' },
+    // Splunk Cloud only: the DDAA restore calls (unverified, shared/ddaa.ts).
+    ...(ddaa ? ddaaEndpoints(host).map((e) => ({ ...e, name: e.role, mode: 'ddaa' })) : []),
   ];
 }
 
 /** The provider recipe for setting it up by hand (the run's endpoints, not the index list). */
 export function splunkRecipe(host?: string): Array<{ dataset: string; mode: string; method: string; url: string; body?: string; dataField: string; note: string }> {
   return splunkEndpoints(host)
-    .filter((e) => e.role !== 'indexes')
+    .filter((e) => e.role !== 'indexes' && e.mode !== 'ddaa')
     .map((e) => ({ dataset: `splunk_${e.name}`, mode: e.mode, method: e.method === 'GET' ? 'GET' : 'POST with Body', url: e.url, ...(e.body ? { body: e.body } : {}), dataField: e.dataField, note: e.note }));
 }
 

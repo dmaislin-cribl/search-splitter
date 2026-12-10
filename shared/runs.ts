@@ -7,6 +7,7 @@ import { countChunks, planChunks } from './chunking.js';
 import { checkQuery, validateEventTime, validateExportTarget, validateExtraField, validateSendTarget } from './query.js';
 import { resolveTags, validateTags } from './tags.js';
 import { jobTool, splunkProblems } from './splunk.js';
+import { restoreProblems } from './ddaa.js';
 import { vendorProblems } from './vendors.js';
 import { plannedSetups } from './streamRouting.js';
 import { CACHE_DATASET_PREFIX, type EngineKind, type Run, type RunConfig, type RunSummary, type Settings } from './types.js';
@@ -51,6 +52,7 @@ export function validateSetup(config: RunConfig, settings: Settings): SetupIssue
   errors.push(...validateHistory(config));
   if (config.splunk) {
     errors.push(...splunkProblems(config.splunk, { verifyCounts: config.verifyCounts }));
+    errors.push(...restoreProblems(config.splunk, config, Date.now()));
     if (config.splunk.mode === 'paged' && config.lateRecountMinutes) errors.push(config.splunk.api === 'xsiam' ? 'Migrate from Cortex XSIAM: Recount for late data doesn\'t work with XQL runs (each chunk is checked against its own query\'s count).' : `Migrate from ${jobTool(config.splunk)}: Recount for late data works with oneshot runs only (a job + pages run counts with each chunk's Splunk job).`);
   }
   step = 1;

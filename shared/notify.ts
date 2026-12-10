@@ -182,7 +182,7 @@ function plain(s: string): string {
 }
 
 const STATUS_WORD: Record<string, string> = {
-  progress: 'progress', completed: 'finished', failed: 'failed', completed_with_errors: 'finished with errors', canceled: 'was stopped', test: 'test alert',
+  progress: 'progress', completed: 'finished', failed: 'failed', completed_with_errors: 'finished with errors', canceled: 'was stopped', test: 'test alert', restore_ready: 'restore ready',
 };
 
 const DELIVERY_WORD: Record<string, string> = { direct: 'Direct to Stream', lake: 'Lake cache', search: 'Search only' };

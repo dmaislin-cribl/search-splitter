@@ -7,6 +7,7 @@ import { type EngineDeps, clone, isChunkTerminal, log, resetChunk } from './core
 import { failBatch } from './delivery.js';
 import { reactivateRouting, routingRetryDone, watchCleanup } from './stream.js';
 import { refreshCounts } from './refresh.js';
+import { clearRestore, markRestoreReady, restoreConfig } from './restore.js';
 
 /** A retried run counts again from scratch, including its late recount and its Lake arrival check
  * (it sends again, so the wait starts from its new last send). */
@@ -118,6 +119,9 @@ export async function applyCommand(input: Run, cmd: Command, deps: EngineDeps): 
       break;
     }
     case 'retry': {
+      // A restore that failed or timed out waits again from now; a ready one stays ready.
+      if (run.restore?.state === 'failed') run.restore = { state: 'waiting', since: now, checks: 0 };
+      if (run.restore) delete run.restore.clearReminded;
       let n = 0;
       for (const c of run.chunks) {
         if (c.status === 'failed' || c.status === 'canceled' || c.status === 'pending' || c.status === 'launching') {
@@ -274,6 +278,28 @@ export async function applyCommand(input: Run, cmd: Command, deps: EngineDeps): 
       const r = await refreshCounts(run, deps);
       run.countsRefresh = { at: now, ...r };
       log(run, now, 'info', r.updated || r.missing ? `Refresh counts from Cribl: updated ${r.updated} ${r.updated === 1 ? 'chunk' : 'chunks'}${r.missing ? `; Cribl no longer has statistics for ${r.missing}` : ''}.` : 'Refresh counts from Cribl: nothing to update.');
+      break;
+    }
+    case 'restoreReady': {
+      // Start copying now: the user knows the restore is done (or wants to copy what is there).
+      if (!restoreConfig(run) || run.restore?.state === 'ready' || run.status !== 'running') break;
+      for (const id of [run.restore?.countJob, ...Object.values(run.restore?.statusJobs ?? {})]) if (id) await deps.api.cancelJob(id).catch(() => undefined);
+      await markRestoreReady(run, deps, 'user');
+      break;
+    }
+    case 'restoreFailed': {
+      // Splunk Web says Failed or Expired: stop waiting.
+      if (!restoreConfig(run) || run.restore?.state === 'ready' || run.status !== 'running') break;
+      run.restore = { ...(run.restore ?? { since: now, checks: 0 }), state: 'failed', error: `Marked failed by ${cmd.by ?? 'user'}.` };
+      delete run.restore.countJob;
+      delete run.restore.statusJobs;
+      run.status = 'failed';
+      run.finishedAt = now;
+      log(run, now, 'error', `The DDAA restore was marked failed by ${cmd.by ?? 'user'} (Splunk Web shows Failed or Expired). Restore it again, then Retry.`);
+      break;
+    }
+    case 'clearRestore': {
+      await clearRestore(run, deps);
       break;
     }
     case 'deleteCache': {

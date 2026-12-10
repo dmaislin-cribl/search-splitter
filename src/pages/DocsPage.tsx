@@ -64,7 +64,7 @@ export default function DocsPage() {
           <li><strong>Collect, check, then deliver.</strong> Stage every chunk in a temporary Cribl Lake dataset, verify the totals, then deliver once, with no duplicates, to one or more destinations at the same time.</li>
           <li><strong>Export to a dataset you keep.</strong> Write events to a Cribl Lake dataset or a Lakehouse (Search) dataset, existing or new, with exact per-chunk counts.</li>
           <li><strong>Migrate to Lakehouse.</strong> Copy a Cribl Lake or Amazon S3 dataset into a Lakehouse dataset, chunk by chunk, creating the engine and dataset if needed.</li>
-          <li><strong>Migrate from Splunk.</strong> Copy data out of Splunk: from the search head (hot, warm, cold and restored DDAA data) through Splunk&apos;s search API, one call per chunk or a search job read page by page, or from a DDSS or SmartStore archive on S3. See Migrating from Splunk.</li>
+          <li><strong>Migrate from Splunk.</strong> Copy data out of Splunk Cloud or Splunk Enterprise through Splunk&apos;s search API, one call per chunk or a search job read page by page, or from archived buckets on S3. On Splunk Cloud, data archived in DDAA can be restored first. See Migrating from Splunk.</li>
           <li><strong>Re-partition by hour.</strong> Rewrite a source partitioned only by day, such as Amazon Security Lake, into a Lake dataset partitioned by hour, with each event filed under its own time.</li>
           <li><strong>Summarize a long range.</strong> Run an aggregation over a long range as a chunked run, or build a summary from a dataset&apos;s fields.</li>
           <li><strong>Explore datasets.</strong> See every Search dataset&apos;s fields, types and top values, search it, set up Dataset Intelligence, and delete datasets you created.</li>
@@ -780,13 +780,17 @@ export default function DocsPage() {
         <h3 id="splunk">Migrating from Splunk</h3>
         <p>
           New run → Migrate from another tool → <em>Migrate from Splunk</em> copies Splunk data chunk by chunk without a Splunk migration
-          service. First say where the data is: <strong>In Splunk</strong> (hot, warm or cold buckets, or DDAA data restored to the search
-          head) or <strong>Archived to S3</strong> (DDSS or SmartStore buckets, read through an S3 dataset with the Splunk partitioning type).
+          service. First say which Splunk: <strong>Splunk Cloud Platform</strong> or <strong>Splunk Enterprise</strong> (guessed from the
+          address; <code>*.splunkcloud.com</code> is Splunk Cloud). Then where the data is: <strong>In Splunk</strong> (hot, warm or cold
+          buckets), <strong>Archived to S3</strong> (Splunk Cloud: DDSS; Splunk Enterprise: SmartStore or frozen buckets, read through an S3
+          dataset with the Splunk partitioning type), or, on Splunk Cloud only, <strong>Archived in DDAA: restore it, then copy</strong>.
+          Splunk Enterprise has no DDAA, so the panel shows none of it.
         </p>
         <p>
           <strong>Connect to Splunk</strong> (once): enter the search head (port 8089 unless you give another) and a Splunk token or a user
           and password, then Connect. The app lists what it will create and waits for you: one Generic HTTP API provider,
-          <code> search_splitter_splunk</code>, and five datasets on it (oneshot, job, status, results, indexes). The token is stored in the
+          <code> search_splitter_splunk</code>, and five datasets on it (oneshot, job, status, results, indexes); on Splunk Cloud also the
+          four DDAA restore calls and their datasets (ddaa_size, ddaa_restore, ddaa_status, ddaa_clear). The token is stored in the
           provider&apos;s Authorization header in Cribl; the app keeps no copy. <em>Change</em> asks for the token again, since Cribl
           doesn&apos;t show it back. Your own providers and datasets are never changed.
         </p>
@@ -804,6 +808,27 @@ export default function DocsPage() {
           and Direct to Stream reads the same page again. Pick the chunk size yourself in this mode. You can also use Generic HTTP datasets
           you set up yourself (the endpoints are listed). Keep parallel searches at a time within the Splunk role&apos;s search quota
           (<code>srchJobsQuota</code>); Splunk Cloud needs REST API access and Cribl Cloud&apos;s addresses allowed on port 8089.
+        </p>
+
+        <h3 id="ddaa">Restore from DDAA, then copy</h3>
+        <p>
+          Splunk Cloud only. DDAA data can&apos;t be searched until Splunk restores it into the index, for exactly 30 days (up to 24 hours,
+          against your restore entitlement; Splunk refuses an overlapping range). Choose <em>Archived in DDAA</em>, pick the indexes and set
+          the Time range, and <strong>Restore from DDAA</strong> walks Splunk Web&apos;s steps through the connection: sign in (the token needs{' '}
+          <code>indexes_edit</code>), Settings › Indexes, the indexes, the date range, <em>Check size</em>, an optional email, then{' '}
+          <em>Restore</em> after you confirm, and <em>Restore status</em>. Or choose <em>Me, in Splunk Web</em>, open Settings › Indexes there,
+          and tick <em>I requested the restore</em> (also for data already restored). Splunk documents no restore API: the app sends the
+          calls Splunk Web makes, which aren&apos;t yet tested against a live DDAA stack, so Splunk Web stays the fallback.
+        </p>
+        <p>
+          The run waits before any chunk. Every few minutes it counts the indexes over the range (<code>| tstats count</code>) and reads the
+          restore status. It copies once Splunk says Success, or the count rose above what was there when the restore was asked for and
+          held twice. Then it sends a <em>restore ready</em> alert to the run&apos;s notification targets and copies with any delivery (Lake,
+          Lakehouse, Search only, Direct to Stream, the Lake cache). It fails after the wait you set (48 hours by default) or on Failed,
+          Expired or Cleared; Retry waits again. The run page&apos;s <em>Restore from DDAA</em> card has <em>Start copying now</em>,{' '}
+          <em>Restore failed</em> and, when it ends, <em>Clear restore</em>. The run warns at day 25 of 30, reminds you to clear the restore
+          at the end, and New run warns when another run restored the same indexes and range. Before the restore, Test query and
+          Recommended chunks see only what is searchable now, so pick the chunk size yourself.
         </p>
 
         <h3 id="simple-query">Simple and Advanced query</h3>

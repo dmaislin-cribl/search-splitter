@@ -9,6 +9,7 @@
 // enabledEndpoints: [name]}. Secrets are masked when read back, so a change asks for the token again.
 // Header values are JS expressions (Cribl source: "should evaluate headers as js expressions").
 
+import { DDAA_ROLES } from './ddaa.js';
 import { splunkEndpoints, type SplunkConfig, type SplunkEndpointRole } from './splunk.js';
 import { jsString } from './vendors.js';
 
@@ -51,8 +52,8 @@ export function authProblem(a: SplunkAuth): string | undefined {
   return a.user.trim() && a.password ? undefined : 'Enter the Splunk user and password.';
 }
 
-/** The provider the app creates (or updates) for a search head. */
-export function splunkProviderBody(host: string, auth: SplunkAuth) {
+/** The provider the app creates (or updates). Splunk Cloud (ddaa) also gets the DDAA restore calls. */
+export function splunkProviderBody(host: string, auth: SplunkAuth, ddaa = false) {
   // Cribl evaluates header values as JavaScript (a real provider's key header is 'abc…', quoted), so
   // each value is written as a string literal. 1.3.33 wrote them bare, which Cribl can't evaluate.
   const authorization = { name: 'Authorization', value: jsString(authHeader(auth)) };
@@ -62,7 +63,7 @@ export function splunkProviderBody(host: string, auth: SplunkAuth) {
     description: `Splunk search head ${host}, created by Search Splitter (Migrate from Splunk).`,
     authenticationMethod: 'none',
     paginationMethod: 'none',
-    availableEndpoints: splunkEndpoints(host).map((e) => ({
+    availableEndpoints: splunkEndpoints(host, ddaa).map((e) => ({
       name: e.name,
       method: e.method,
       url: e.url,
@@ -79,6 +80,12 @@ export function splunkDatasetBody(role: SplunkEndpointRole, host: string) {
 
 export const SPLUNK_ROLES: SplunkEndpointRole[] = ['oneshot', 'job', 'status', 'results', 'indexes'];
 
+/** The datasets a connection has: Splunk Cloud adds the DDAA restore ones. */
+export const connectionRoles = (ddaa: boolean): SplunkEndpointRole[] => (ddaa ? [...SPLUNK_ROLES, ...DDAA_ROLES] : SPLUNK_ROLES);
+
+/** The provider has the DDAA restore calls (connected as Splunk Cloud on 1.3.40 or later). */
+export const providerHasDdaa = (p: { endpoints: Array<{ name?: string }> } | undefined): boolean => !!p?.endpoints.some((e) => e.name === 'ddaa_restore');
+
 /** The search head an app-made provider points at (from its first endpoint's URL). */
 export function connectionHost(p: { endpoints: Array<{ url?: string }> } | undefined): string | undefined {
   const url = p?.endpoints.find((e) => e.url)?.url;
@@ -87,15 +94,17 @@ export function connectionHost(p: { endpoints: Array<{ url?: string }> } | undef
 }
 
 /** Lines for the Connect confirmation: exactly what will be created or changed in Cribl. */
-export function describeConnect(host: string, providerExists: boolean, datasetIds: string[]): string[] {
-  const missing = SPLUNK_ROLES.map(splunkDatasetId).filter((id) => !datasetIds.includes(id));
+export function describeConnect(host: string, providerExists: boolean, datasetIds: string[], ddaa = false): string[] {
+  const missing = connectionRoles(ddaa).map(splunkDatasetId).filter((id) => !datasetIds.includes(id));
   return [
     providerExists
       ? `Update the Generic HTTP API provider ${SPLUNK_PROVIDER_ID} to call ${host} with the sign-in you gave.`
-      : `Create a Generic HTTP API provider, ${SPLUNK_PROVIDER_ID}, that calls Splunk's REST API on ${host} (5 endpoints: oneshot search, search job, job status, job results, index list).`,
+      : `Create a Generic HTTP API provider, ${SPLUNK_PROVIDER_ID}, that calls Splunk's REST API on ${host} (${ddaa ? '9 endpoints: oneshot search, search job, job status, job results, index list, and the DDAA restore calls: check size, restore, restore status, clear' : '5 endpoints: oneshot search, search job, job status, job results, index list'}).`,
     missing.length ? `Create ${missing.length === 1 ? 'the dataset' : `${missing.length} datasets`} on it: ${missing.join(', ')}.` : 'Its datasets already exist.',
     'The token or password is stored in the provider\'s Authorization header, in Cribl, like any provider\'s key. The app keeps no copy.',
-    'Nothing is read from Splunk until you list indexes, test or start a run. Nothing of yours is changed or deleted.',
+    ddaa
+      ? 'Nothing is read from Splunk until you list indexes, test or start a run. Splunk changes only when you press Restore or Clear restore, after a confirmation.'
+      : 'Nothing is read from Splunk until you list indexes, test or start a run. Nothing of yours is changed or deleted.',
   ];
 }
 
@@ -146,7 +155,7 @@ export function parseIndexes(rows: Record<string, unknown>[]): SplunkIndex[] {
   return [...out.values()].sort((a, b) => Number(a.internal) - Number(b.internal) || a.name.localeCompare(b.name));
 }
 
-const splValue = (v: string) => (/^[\w.:*-]+$/.test(v) ? v : JSON.stringify(v));
+export const splValue = (v: string) => (/^[\w.:*-]+$/.test(v) ? v : JSON.stringify(v));
 
 /** SPL from the wizard's picks: the indexes, an optional sourcetype and an optional filter. */
 export function splFromPicks(p: { indexes: string[]; sourcetype?: string; filter?: string }): string {

@@ -9,9 +9,11 @@ import { datasetSource } from '../../shared/datasetKinds';
 import { HTTP_DATASET_TYPE, kqlString } from '../../shared/query';
 import { SPLUNK_ONESHOT_LIMIT, SPLUNK_PAGE_DEFAULT, SPLUNK_PAGE_MAX, splunkRecipe, splunkRunQuery, type SplunkConfig } from '../../shared/splunk';
 import {
-  INDEXES_QUERY, SPLUNK_DATASET_PREFIX, SPLUNK_PROVIDER_ID, SPLUNK_ROLES, authProblem, connectedConfig, connectionHost, describeConnect, indexSpan,
-  normalizeHost, parseIndexes, splFromPicks, splunkDatasetBody, splunkDatasetId, splunkProviderBody, type SplunkAuth, type SplunkIndex,
+  INDEXES_QUERY, SPLUNK_DATASET_PREFIX, SPLUNK_PROVIDER_ID, authProblem, connectedConfig, connectionHost, connectionRoles, describeConnect, indexSpan,
+  normalizeHost, parseIndexes, providerHasDdaa, splFromPicks, splunkDatasetBody, splunkDatasetId, splunkProviderBody, type SplunkAuth, type SplunkIndex,
 } from '../../shared/splunkSetup';
+import { DDAA_ROLES, RESTORE_POLL_DEFAULT, RESTORE_WAIT_DEFAULT, indexesInSpl, isSplunkCloudHost } from '../../shared/ddaa';
+import DdaaRestore, { type RestoreDraft } from './DdaaRestore';
 import { api } from '../lib/clients';
 import { confirmWarning } from '../lib/confirm';
 import { HelpHeading } from './HelpTip';
@@ -36,7 +38,16 @@ export interface SplunkDraft {
   pageSize: number;
   archiveDataset: string;
   archiveIndex: string;
+  /** Splunk Cloud or Splunk Enterprise. Unset: guessed from the host (*.splunkcloud.com is Cloud). */
+  deployment?: 'cloud' | 'enterprise';
+  /** Splunk Cloud: the data is archived in DDAA, so restore it first (DdaaRestore). */
+  ddaa: boolean;
+  /** The app connection has the DDAA restore datasets. */
+  ddaaConnected: boolean;
+  restore: RestoreDraft;
 }
+
+export const DEFAULT_RESTORE: RestoreDraft = { via: 'app', email: '', pollMinutes: RESTORE_POLL_DEFAULT, maxWaitHours: RESTORE_WAIT_DEFAULT };
 
 export function draftFromConfig(c?: SplunkConfig): SplunkDraft {
   const own = !!c && !c.dataset.startsWith(SPLUNK_DATASET_PREFIX);
@@ -55,6 +66,29 @@ export function draftFromConfig(c?: SplunkConfig): SplunkDraft {
     pageSize: c?.pageSize ?? SPLUNK_PAGE_DEFAULT,
     archiveDataset: '',
     archiveIndex: '',
+    ...(c?.restore ? { deployment: 'cloud' as const } : {}),
+    ddaa: !!c?.restore,
+    ddaaConnected: false,
+    // Run again asks again: the earlier restore may have expired or been cleared.
+    restore: c?.restore ? { via: c.restore.via, email: c.restore.email ?? '', pollMinutes: c.restore.pollMinutes, maxWaitHours: c.restore.maxWaitHours } : DEFAULT_RESTORE,
+  };
+}
+
+/** The run's restore settings (Splunk Cloud, data in DDAA), or undefined. */
+function restoreConfig(d: SplunkDraft, spl: string): SplunkConfig['restore'] {
+  if (!d.ddaa || d.deployment !== 'cloud') return undefined;
+  const r = d.restore;
+  return {
+    indexes: d.ownSpl ? indexesInSpl(spl) : d.indexes,
+    via: r.via,
+    requestedAt: r.requestedAt ?? 0,
+    ...(r.baseline !== undefined ? { baseline: r.baseline } : {}),
+    pollMinutes: r.pollMinutes,
+    maxWaitHours: r.maxWaitHours,
+    countDataset: d.connected && !d.ownDatasets ? splunkDatasetId('oneshot') : d.source === 'oneshot' && d.ownDatasets ? d.dataset : '',
+    ...(d.ddaaConnected && !d.ownDatasets ? { statusDataset: splunkDatasetId('ddaa_status'), clearDataset: splunkDatasetId('ddaa_clear') } : {}),
+    ...(r.email.trim() && r.via === 'app' ? { email: r.email.trim() } : {}),
+    ...(r.ids ? { restoreIds: r.ids } : {}),
   };
 }
 
@@ -65,19 +99,21 @@ export const draftSpl = (d: SplunkDraft): string => (d.ownSpl ? d.spl : splFromP
 export function draftToConfig(d: SplunkDraft): SplunkConfig | undefined {
   if (d.source === 'archive') return undefined;
   const spl = draftSpl(d);
+  const restore = restoreConfig(d, spl);
+  const withRestore = (c: SplunkConfig): SplunkConfig => (restore ? { ...c, restore } : c);
   if (!d.ownDatasets) {
     const c = connectedConfig(d.source, spl, d.source === 'paged' ? d.pageSize || SPLUNK_PAGE_DEFAULT : undefined);
     // Not connected yet: no datasets, so setup says "Connect to Splunk".
-    return d.connected ? c : { ...c, dataset: '', ...(d.source === 'paged' ? { resultsDataset: '', statusDataset: undefined } : {}) };
+    return withRestore(d.connected ? c : { ...c, dataset: '', ...(d.source === 'paged' ? { resultsDataset: '', statusDataset: undefined } : {}) });
   }
-  return {
+  return withRestore({
     mode: d.source,
     spl,
     dataset: d.dataset,
     ...(d.source === 'paged'
       ? { resultsDataset: d.resultsDataset, ...(d.statusDataset ? { statusDataset: d.statusDataset } : {}), pageSize: d.pageSize || SPLUNK_PAGE_DEFAULT }
       : {}),
-  };
+  });
 }
 
 /** The run's query for the draft, or undefined while there's nothing to read yet. */
@@ -101,14 +137,15 @@ interface Props {
   onDatasetsChanged?: () => Promise<unknown> | void;
   /** Set the run's time range to the picked indexes' span (epoch seconds). */
   onUseRange?: (earliest: number, latest: number) => void;
+  /** The run's time range (epoch seconds), for the DDAA restore. */
+  range?: { earliest?: number; latest?: number };
 }
 
 const fmtCount = (n?: number) => (n === undefined ? '' : `${n.toLocaleString('en-US')} events`);
 const fmtDay = (s?: number) => (s === undefined ? '?' : new Date(s * 1000).toISOString().slice(0, 10));
 
-export default function SplunkPanel({ draft, onChange, datasets, showErrors, onDatasetsChanged, onUseRange }: Props) {
+export default function SplunkPanel({ draft, onChange, datasets, showErrors, onDatasetsChanged, onUseRange, range }: Props) {
   const set = (p: Partial<SplunkDraft>) => onChange({ ...draft, ...p });
-  const where = draft.source === 'archive' ? 'archive' : 'search-head';
 
   // ---- the connection ----------------------------------------------------------------------------
   const appDatasets = useMemo(() => (datasets ?? []).filter((d) => d.id.startsWith(SPLUNK_DATASET_PREFIX)).map((d) => d.id), [datasets]);
@@ -122,12 +159,42 @@ export default function SplunkPanel({ draft, onChange, datasets, showErrors, onD
   const [password, setPassword] = useState('');
   const [connectError, setConnectError] = useState<string>();
   const [tried, setTried] = useState(false);
+  const [providerDdaa, setProviderDdaa] = useState(false);
 
+  // Splunk Cloud or Enterprise: the user's pick, else guessed from the host. DDAA is Cloud only.
+  const deployment = draft.deployment ?? (isSplunkCloudHost(host ?? hostText) ? 'cloud' : 'enterprise');
+  const cloud = deployment === 'cloud';
+  const where = draft.source === 'archive' ? 'archive' : cloud && draft.ddaa ? 'ddaa' : 'search-head';
+  const ddaaDatasets = DDAA_ROLES.every((r) => appDatasets.includes(splunkDatasetId(r)));
+
+  // One update for both flags: two set() calls in a row would each start from the same old draft.
+  useEffect(() => {
+    const patch: Partial<SplunkDraft> = {};
+    if (hasConnection && !draft.connected) patch.connected = true;
+    if (draft.ddaaConnected !== ddaaDatasets) patch.ddaaConnected = ddaaDatasets;
+    if (Object.keys(patch).length) set(patch);
+  }, [hasConnection, ddaaDatasets]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!hasConnection) return;
-    if (!draft.connected) set({ connected: true });
-    api.httpProvider(SPLUNK_PROVIDER_ID).then((p) => setHost(connectionHost(p)), () => setHost(undefined));
+    api.httpProvider(SPLUNK_PROVIDER_ID).then((p) => { setHost(connectionHost(p)); setProviderDdaa(providerHasDdaa(p)); }, () => setHost(undefined));
   }, [hasConnection]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function addDdaaDatasets() {
+    const missing = DDAA_ROLES.filter((r) => !appDatasets.includes(splunkDatasetId(r)));
+    confirmWarning({
+      title: 'Add the restore datasets',
+      confirmButtonText: 'Add',
+      content: <Text variant="body-sm-normal">{`The app creates ${missing.map(splunkDatasetId).join(', ')} in Cribl Search, on the existing ${SPLUNK_PROVIDER_ID} provider. Nothing is sent to Splunk.`}</Text>,
+      onConfirm: async () => {
+        try {
+          for (const r of missing) await api.createHttpDataset(splunkDatasetBody(r, host ?? ''));
+          await onDatasetsChanged?.();
+        } catch (e) {
+          setConnectError(`Cribl didn't create the restore datasets: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      },
+    });
+  }
 
   const auth: SplunkAuth = authKind === 'token' ? { kind: 'token', token } : { kind: 'basic', user, password };
   const hostCheck = normalizeHost(hostText);
@@ -145,14 +212,15 @@ export default function SplunkPanel({ draft, onChange, datasets, showErrors, onD
       content: (
         <div className="stack-sm">
           <Text variant="body-sm-normal">The app will make these changes in Cribl Search:</Text>
-          <ul>{describeConnect(h, providerExists, appDatasets).map((l) => <li key={l}><Text variant="body-sm-normal">{l}</Text></li>)}</ul>
+          <ul>{describeConnect(h, providerExists, appDatasets, cloud).map((l) => <li key={l}><Text variant="body-sm-normal">{l}</Text></li>)}</ul>
         </div>
       ),
       onConfirm: async () => {
         try {
-          await api.saveHttpProvider(splunkProviderBody(h, auth), providerExists);
-          for (const role of SPLUNK_ROLES) if (!appDatasets.includes(splunkDatasetId(role))) await api.createHttpDataset(splunkDatasetBody(role, h));
+          await api.saveHttpProvider(splunkProviderBody(h, auth, cloud), providerExists);
+          for (const role of connectionRoles(cloud)) if (!appDatasets.includes(splunkDatasetId(role))) await api.createHttpDataset(splunkDatasetBody(role, h));
           setHost(h);
+          setProviderDdaa(cloud);
           setEditing(false);
           setToken('');
           setPassword('');
@@ -180,7 +248,7 @@ export default function SplunkPanel({ draft, onChange, datasets, showErrors, onD
     }
   }
   useEffect(() => {
-    if (draft.connected && !draft.ownDatasets && where === 'search-head' && !indexes.list && !indexes.loading && !indexes.error) void loadIndexes();
+    if (draft.connected && !draft.ownDatasets && where !== 'archive' && !indexes.list && !indexes.loading && !indexes.error) void loadIndexes();
   }, [draft.connected, draft.ownDatasets, where]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [showInternal, setShowInternal] = useState(true);
@@ -245,21 +313,37 @@ export default function SplunkPanel({ draft, onChange, datasets, showErrors, onD
     <div className="panel stack-md">
       <HelpHeading help="Copy Splunk data chunk by chunk. The app reads Splunk through its REST API and writes each chunk to the destination you pick in step 4.">Migrate from Splunk</HelpHeading>
 
+      <Text variant="body-sm-semibold">Which Splunk?</Text>
+      <RadioGroup
+        name="splunk-deployment"
+        aria-label="Which Splunk?"
+        value={deployment}
+        onChange={(e) => set(e.target.value === 'cloud' ? { deployment: 'cloud' } : { deployment: 'enterprise', ddaa: false })}
+      >
+        <Radio value="cloud">Splunk Cloud Platform</Radio>
+        <Radio value="enterprise">Splunk Enterprise (your own servers or cloud machines)</Radio>
+      </RadioGroup>
+
       <Text variant="body-sm-semibold">Where is the data?</Text>
       <RadioGroup
         name="splunk-where"
         aria-label="Where is the data?"
         value={where}
-        onChange={(e) => set({ source: e.target.value === 'archive' ? 'archive' : draft.source === 'archive' ? 'oneshot' : draft.source })}
+        onChange={(e) => {
+          const v = e.target.value;
+          const source = v === 'archive' ? 'archive' : draft.source === 'archive' ? 'oneshot' : draft.source;
+          set({ source, ddaa: v === 'ddaa', ...(v === 'ddaa' ? { deployment: 'cloud' as const } : {}) });
+        }}
       >
-        <Radio value="search-head">In Splunk: hot, warm or cold buckets, or DDAA (restored)</Radio>
-        <Radio value="archive">Archived to S3: DDSS or SmartStore buckets</Radio>
+        <Radio value="search-head">In Splunk: hot, warm or cold buckets</Radio>
+        {cloud && <Radio value="ddaa">Archived in DDAA (Dynamic Data Active Archive): restore it, then copy</Radio>}
+        <Radio value="archive">{cloud ? 'Archived to your S3 by DDSS (Dynamic Data Self Storage)' : 'Archived to S3: SmartStore or frozen buckets'}</Radio>
       </RadioGroup>
 
       {where === 'archive' ? (
         <>
           <Text variant="body-sm-normal" color="subtle">Read straight from the buckets with an S3 dataset that uses the Splunk partitioning type. Splunk isn&apos;t involved.</Text>
-          {pick('Archive dataset', draft.archiveDataset, 'archiveDataset', others, 'The S3 (or Azure Blob) dataset over the archived buckets, with the DDSS or SmartStore partitioning type.')}
+          {pick('Archive dataset', draft.archiveDataset, 'archiveDataset', others, `The S3 (or Azure Blob) dataset over the archived buckets, with the ${cloud ? 'DDSS' : 'SmartStore'} partitioning type.`)}
           <TextField label="Index (optional)" value={draft.archiveIndex} onChange={(v) => set({ archiveIndex: v })} placeholder="fw" helperText="Only this Splunk index. Leave empty for every index in the dataset." />
         </>
       ) : (
@@ -324,6 +408,21 @@ export default function SplunkPanel({ draft, onChange, datasets, showErrors, onD
               </>
             )}
           </div>
+
+          {where === 'ddaa' && (
+            <DdaaRestore
+              draft={draft.restore}
+              onChange={(restore) => set({ restore })}
+              indexes={draft.ownSpl ? indexesInSpl(draft.spl) : draft.indexes}
+              range={range ?? {}}
+              host={host}
+              connected={draft.connected && !draft.ownDatasets}
+              ddaaConnected={ddaaDatasets}
+              canAddDatasets={providerDdaa && !ddaaDatasets}
+              onAddDatasets={() => void addDdaaDatasets()}
+              showErrors={showErrors}
+            />
+          )}
 
           <Text variant="body-sm-normal" color="subtle">Where the copy lands: you choose that in step 4, Delivery and checks (Export to a Lake dataset is selected for you).</Text>
 

@@ -14,6 +14,7 @@ import { deliverAll, requestDestinationEngines, sendAndCleanup } from './deliver
 import { createExportDataset, verifyExport } from './exports.js';
 import { lateRecountDue, runLateRecount, scheduleLateRecount } from './late.js';
 import { arrivalDue, runArrival, scheduleArrival } from './arrival.js';
+import { restoreChoreDue, restoreChores, restoreHolding, stepRestore } from './restore.js';
 import { checkCleanupLive, cleanupStreamRouting, routingCleanupDue, routingPending, setupStreamRouting } from './stream.js';
 
 export interface StepResult {
@@ -32,7 +33,8 @@ export async function stepRun(input: Run, deps: EngineDeps): Promise<StepResult>
   const cleanupDue = TERMINAL.has(input.status) && routingCleanupDue(input, deps.now());
   const lateDue = TERMINAL.has(input.status) && lateRecountDue(input, deps.now());
   const arrival = TERMINAL.has(input.status) && arrivalDue(input, deps.now());
-  if (input.status !== 'running' && !paused && !sendPending && !cancels && !alertDue && !cleanupDue && !lateDue && !arrival) return { run: input, changed: false };
+  const restoreChore = restoreChoreDue(input, deps.now());
+  if (input.status !== 'running' && !paused && !sendPending && !cancels && !alertDue && !cleanupDue && !lateDue && !arrival && !restoreChore) return { run: input, changed: false };
 
   const run = clone(input);
   const before = JSON.stringify(run);
@@ -41,7 +43,7 @@ export async function stepRun(input: Run, deps: EngineDeps): Promise<StepResult>
 
   try {
     await retryCancels(run, deps);
-    if ((run.status === 'running' || (run.status === 'waiting_to_send' && run.cache?.sendRequested)) && routingPending(run).length && !waitingToStart(run, now)) {
+    if ((run.status === 'running' || (run.status === 'waiting_to_send' && run.cache?.sendRequested)) && routingPending(run).length && !waitingToStart(run, now) && !restoreHolding(run)) {
       // Stream Routes go live before any chunk or delivery sends.
       const ready = await setupStreamRouting(run, deps);
       if (!ready) return finishAfterAlert(run, before, now, deps);
@@ -50,6 +52,12 @@ export async function stepRun(input: Run, deps: EngineDeps): Promise<StepResult>
       // Staggered or delayed start: nothing to do until then.
       if (!run.log.some((l) => l.message.startsWith('Starts at'))) log(run, now, 'info', `Starts at ${new Date(run.startAt!).toISOString().replace('T', ' ').slice(0, 16)} UTC.`);
       return finish(run, before, now, deps);
+    }
+    if (run.status === 'running' && restoreHolding(run)) {
+      // Restore from DDAA first: nothing launches until the restored data is searchable.
+      const r = await stepRestore(run, deps);
+      if (r === 'failed') return finishAfterAlert(run, before, now, deps);
+      if (r === 'wait') return finish(run, before, now, deps);
     }
     if (run.status === 'running' || run.status === 'paused') {
       if (run.status === 'running' && run.cache && run.config.lake && run.cache.create !== 'completed') {
@@ -105,6 +113,7 @@ export async function stepRun(input: Run, deps: EngineDeps): Promise<StepResult>
       await checkCleanupLive(run, deps);
     }
     if (TERMINAL.has(run.status) && finishAlertDue(run)) await raiseAlert(run, deps);
+    if (restoreChoreDue(run, deps.now())) restoreChores(run, deps.now());
     if (TERMINAL.has(run.status) && lateRecountDue(run, deps.now())) await runLateRecount(run, deps);
   } catch (e) {
     // Unexpected error: keep the run alive; the next step retries. Log once per distinct message.
@@ -123,6 +132,7 @@ async function finishAfterAlert(run: Run, before: string, now: number, deps: Eng
     await checkCleanupLive(run, deps).catch(() => undefined);
   }
   if (TERMINAL.has(run.status) && finishAlertDue(run)) await raiseAlert(run, deps).catch(() => undefined);
+  if (restoreChoreDue(run, deps.now())) restoreChores(run, deps.now());
   await postStageMessage(run, deps).catch(() => undefined);
   return finish(run, before, now, deps);
 }

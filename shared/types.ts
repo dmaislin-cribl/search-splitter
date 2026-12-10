@@ -3,6 +3,7 @@
 
 import type { SplunkChunk, SplunkConfig } from './splunk.js';
 import type { VendorConfig } from './vendors.js';
+import type { RestoreState } from './ddaa.js';
 
 /** Where a run's engine executes. */
 export type EngineKind = 'backend' | 'browser';
@@ -711,6 +712,8 @@ export interface Run {
   arrivalCheck?: ArrivalCheck;
   /** Jobs the engine asked Cribl to cancel without success yet; retried on later steps. */
   pendingCancels?: string[];
+  /** Restore from DDAA first (RunConfig.splunk.restore): the wait before any chunk (shared/engine/restore.ts). */
+  restore?: RestoreState;
   /** When the finish alert was handled, and how. */
   alerted?: { at: number; sent?: boolean; error?: string; notified?: string[] };
   /** Lake cache runs alerting on cache_ready: the alert sent when the cache was complete and checked. */
@@ -750,6 +753,8 @@ export interface RunSummary {
   target?: string;
   /** The query, first 2,000 characters (duplicate checks). */
   query?: string;
+  /** Restore from DDAA first: the indexes, when it was asked for and where the wait is (overlap checks, Runs page). */
+  restore?: { indexes: string[]; requestedAt: number; state?: 'waiting' | 'ready' | 'failed' };
   finishedAt?: number;
   /** What the run alerts on (empty or missing = no alert). */
   alertOn?: AlertEvent[];
@@ -767,7 +772,7 @@ export interface RunSummary {
 }
 
 /** `retryFailed` only resets chunks that already failed, so it is safe while a run is going. */
-export type CommandType = 'stop' | 'retry' | 'retryFailed' | 'rerunChunks' | 'send' | 'deleteCache' | 'pause' | 'resume' | 'resize' | 'cleanupStream' | 'checkCleanup' | 'refreshCounts';
+export type CommandType = 'stop' | 'retry' | 'retryFailed' | 'rerunChunks' | 'send' | 'deleteCache' | 'pause' | 'resume' | 'resize' | 'cleanupStream' | 'checkCleanup' | 'refreshCounts' | 'restoreReady' | 'restoreFailed' | 'clearRestore';
 
 export interface Command {
   id: string;

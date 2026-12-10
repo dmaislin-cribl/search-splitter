@@ -19,10 +19,10 @@ There are three ways to install. All three give you the same app, and upgrading 
 Choose **Import from URL** and paste:
 
 ```
-https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.39/search-splitter-1.3.39.tgz
+https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.40/search-splitter-1.3.40.tgz
 ```
 
-That link installs version 1.3.39. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
+That link installs version 1.3.40. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
 
 ### Option 2: Import from Git
 
@@ -37,10 +37,10 @@ Leave the branch or tag empty. [search-splitter-app](https://github.com/dmaislin
 ### Option 3: Download the release and import from file
 
 1. Open the [latest release](https://github.com/dmaislin-cribl/search-splitter/releases/latest).
-2. Under **Assets**, download `search-splitter-1.3.39.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
+2. Under **Assets**, download `search-splitter-1.3.40.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
 3. In Cribl, choose **Import from file** and select the downloaded `.tgz`.
 
-To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.39.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
+To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.40.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
 
 ### After installing
 
@@ -124,7 +124,7 @@ Search Splitter is a Cribl app for pulling back more data than a single search m
   * Scheduled runs. From New run, choose **Schedule…** to start the run once at a set time, or repeat it every N hours, days or weeks over the period that just ended (with an optional wait for late data), so repeated runs leave no gaps or overlaps. Keep as many schedules as you need on the **Schedules** page; missed starts catch up one a minute. **Edit** changes a schedule's name, timing and alert in place; **Edit run settings** opens it in New run, where **Update schedule…** saves into the same schedule.
   * Chunk plan preview before you start. Windows never overlap and never leave a gap.
   * Test the query (Test query: `| limit 20` over the first window, nothing sent) before starting.
-  * Migrate from Splunk. A **Migrate from another tool** tile that copies data out of Splunk, chunk by chunk, without Splunk Professional Services. **Connect to Splunk** takes your search head and a token and sets up the Cribl Search connection itself (you confirm first); then pick indexes from Splunk's own list. It reads from the search head (hot, warm and cold buckets, and DDAA data restored to it) through Splunk's REST search API, or from a DDSS or SmartStore archive on S3. Two ways to read the search head: **one search call per chunk** (oneshot, at most 50,000 events a call, so chunks are sized under it from Splunk's own count, and a chunk that hits it is flagged) and **job and pages** for large volumes (each chunk starts a Splunk search job, waits for it, and reads its results a page at a time; every chunk is checked against Splunk's own result count). The app builds the query, keeps each event's own time and drops Splunk's internal fields.
+  * Migrate from Splunk. A **Migrate from another tool** tile that copies data out of Splunk, chunk by chunk, without Splunk Professional Services. **Connect to Splunk** takes your search head and a token and sets up the Cribl Search connection itself (you confirm first); then pick indexes from Splunk's own list. It reads from the search head (hot, warm and cold buckets, and DDAA data restored to it) through Splunk's REST search API, or from a DDSS or SmartStore archive on S3. Two ways to read the search head: **one search call per chunk** (oneshot, at most 50,000 events a call, so chunks are sized under it from Splunk's own count, and a chunk that hits it is flagged) and **job and pages** for large volumes (each chunk starts a Splunk search job, waits for it, and reads its results a page at a time; every chunk is checked against Splunk's own result count). The app builds the query, keeps each event's own time and drops Splunk's internal fields. On Splunk Cloud it can also restore data archived in DDAA first: it walks Splunk Web's restore steps (or you restore in Splunk Web), waits until the data is searchable, sends a restore-ready alert, then copies it with any delivery.
   * Migrate from another tool: **Exabeam**, **Grafana** (Loki logs, Prometheus or Mimir metrics, Tempo traces), **Elastic**, **Datadog** (logs, spans, metrics, events, audit), **Databricks** and **Cortex XSIAM** each have their own tile under **Migrate from another tool**, and **Any API** covers New Relic (NRQL), Microsoft Sentinel (Log Analytics), CrowdStrike Falcon LogScale, OpenSearch, Graylog, Jaeger and any other JSON API you describe. Same three steps as Splunk: **Connect** (the app sets up its own Generic HTTP API provider and datasets after you confirm), **What to copy** (the tool's own query language: Exabeam search filters, LogQL, PromQL, TraceQL, Lucene, Datadog search syntax, SQL, XQL, NRQL, KQL…), and where it lands (step 4). Each chunk asks the tool for its own window, keeps each event's own time and is sized under the API's limit per call.
   * Generic HTTP API datasets. The app reads the dataset's provider and adds the API's time arguments as `{{earliest}}` and `{{latest}}`, so each chunk asks the API for its own window. It warns when an endpoint takes no time range (every chunk would return the same events), and **API limit per request** keeps chunks under an API's cap per call (Exabeam: 3,000) and flags chunks it cut off.
   * Automatic retries with growing delays. Throttling does not use up a retry.
@@ -275,8 +275,8 @@ Lake exports include `_raw`. Add `| project-away _raw` to the query if the targe
 
 Customers leaving Splunk can copy their data with Cribl instead of paying for a Splunk migration service. Choose **New run** → **Migrate from another tool** → **Migrate from Splunk**. The panel asks three things:
 
-1. **Where is the data?** **In Splunk** (hot, warm or cold buckets, or DDAA data restored to the search head), or **Archived to S3** (DDSS or SmartStore buckets).
-2. **Connect to Splunk** (once). Enter your search head (`splunk.example.com`; port 8089 unless you give another) and a Splunk token (Splunk Web: Settings › Tokens) or a user and password, then **Connect**. The app shows exactly what it will create and waits for you to confirm: one Generic HTTP API provider, `search_splitter_splunk`, that calls Splunk's REST API, and five datasets on it (`search_splitter_splunk_oneshot`, `_job`, `_status`, `_results`, `_indexes`). The token goes into the provider's Authorization header in Cribl, like any provider's key; the app keeps no copy. Next time the panel says **Connected to …**; **Change** points it at another search head or sign-in (the token is asked for again, because Cribl doesn't show it back). The app never changes or deletes a provider or dataset you made.
+1. **Which Splunk?** **Splunk Cloud Platform** or **Splunk Enterprise**. The app picks one from the address (`*.splunkcloud.com` is Splunk Cloud); change it if it guessed wrong. **Where is the data?** **In Splunk** (hot, warm or cold buckets), **Archived to S3** (Splunk Cloud: DDSS; Splunk Enterprise: SmartStore or frozen buckets), and on Splunk Cloud only, **Archived in DDAA: restore it, then copy** (see [Restore from DDAA, then copy](#restore-from-ddaa-then-copy)). Splunk Enterprise has no DDAA, so the panel shows none of it.
+2. **Connect to Splunk** (once). Enter your search head (`splunk.example.com`; port 8089 unless you give another) and a Splunk token (Splunk Web: Settings › Tokens) or a user and password, then **Connect**. The app shows exactly what it will create and waits for you to confirm: one Generic HTTP API provider, `search_splitter_splunk`, that calls Splunk's REST API, and five datasets on it (`search_splitter_splunk_oneshot`, `_job`, `_status`, `_results`, `_indexes`). On Splunk Cloud it also adds the four DDAA restore calls and their datasets (`_ddaa_size`, `_ddaa_restore`, `_ddaa_status`, `_ddaa_clear`). The token goes into the provider's Authorization header in Cribl, like any provider's key; the app keeps no copy. Next time the panel says **Connected to …**; **Change** points it at another search head or sign-in (the token is asked for again, because Cribl doesn't show it back). The app never changes or deletes a provider or dataset you made.
 3. **What to copy.** Type the Splunk search (SPL) in the **Search** box, on its **Simple (SPL)** tab, as you would in Splunk's search bar (`index=_internal sourcetype=splunkd`); **Advanced (KQL)** shows the full query the app builds around it. To fill it for you, pick one or more **Indexes** from Splunk's own list, with how many events each holds and their dates (internal indexes such as `_internal` and `_audit` are listed too; untick **Show internal indexes** to hide them). Optionally add a **Sourcetype** and more search terms (**Narrow it down**), or choose **Write the Splunk search myself** for any SPL without `earliest=` or `latest=`. **Use their full range** sets the run's time range to the picked indexes' first and last events.
 
 **Test over** (under Test query) picks the window Test query and Fields use: the run's time range (the default; its Start and End come first in step 1's Search panel and carry over to step 2), the first chunk's window, or the last 15 minutes, hour, 24 hours or 7 days. A test that finds nothing says Splunk answered and held nothing for that window. A run's page shows its SPL under **Basic** and the full query under **Advanced**.
@@ -292,6 +292,32 @@ Where the copy lands is the run's delivery in step 4: **Export to a Lake dataset
 Splunk limits searches per role (`srchJobsQuota`), so keep **Parallel searches at a time** at or under it. Splunk Cloud needs REST API access turned on and Cribl Cloud's addresses allowed on port 8089. Ask Billy plans the same runs (`spec.splunk`, using the connection).
 
 For an archive, pick the S3 dataset that reads the buckets with the Splunk partitioning type (DDSS or SmartStore), and optionally one index. Splunk isn't involved.
+
+#### Restore from DDAA, then copy
+
+Splunk Cloud only. Data archived in DDAA (Dynamic Data Active Archive) can't be searched until Splunk restores it. A restore brings a date range of an index back into the index itself for exactly 30 days. It can take up to 24 hours, counts against your DDAA restore entitlement, and Splunk refuses a range that overlaps a restore already in place. Choose **Archived in DDAA: restore it, then copy**, pick the archived indexes in **What to copy**, set the Time range, and **3. Restore from DDAA** walks Splunk Web's own steps:
+
+1. **Sign in**: the Splunk connection above. Its token or user needs the `indexes_edit` capability.
+2. **Settings › Indexes**: Splunk's index list.
+3. **The archived indexes**: the ones you picked.
+4. **Restore › Date range**: the run's Time range.
+5. **Check size**: how much each index would bring back, and Splunk's warning when it's too large (restore a shorter range, or split the run by time).
+6. **Email** (optional): Splunk's own email when it finishes.
+7. **Restore**: after you confirm, the app asks Splunk to restore each index. **Restore status** reads Splunk's status (Pending, In progress, Success, Cleared, Expired, Failed).
+
+Or choose **Me, in Splunk Web**: **Open Settings › Indexes** opens Splunk Web, and you tick **I requested the restore in Splunk Web** once you have. It's also the way to reuse data that's already restored. Either way, the app counts what's searchable at that moment (`| tstats count` over the range), so it can tell restored data from what was already there.
+
+Splunk documents no API for restores. The app sends the calls Splunk Web makes, through the connection (`shared/ddaa.ts`). These haven't been tested against a live DDAA stack yet. If Splunk doesn't take them, restore in Splunk Web instead; the rest works the same.
+
+The run then waits before any chunk. Every **Check Splunk every** minutes (10 by default) it counts the indexes over the range with `| tstats count`, and reads the restore status when the app started the restore. It copies once Splunk says Success, or the count rose above what was there when the restore was asked for and held for two checks. Then it sends a **restore ready** alert to the run's notification targets (step 5) and copies with whatever delivery you chose: a Lake dataset, Lakehouse, Search only (results kept in Search history), Direct to Stream, or the Lake cache. The run fails after **Give up after** hours (48 by default), or when Splunk reports Failed, Expired or Cleared; **Retry** waits again. On the run page, **Restore from DDAA** shows the checks, and offers **Start copying now** (skip the wait) and **Restore failed** (Splunk Web shows Failed or Expired).
+
+Limits the app keeps to:
+* **30 days.** Restored data goes away 30 days after it becomes searchable. The run logs a warning at day 25 if it's still copying.
+* **Overlaps.** New run warns when another run asked to restore the same indexes over an overlapping range in the last 30 days.
+* **Past data only.** The range must end before now.
+* **Sizing.** Before the restore, Test query and Recommended chunks see only what's searchable now, so pick the chunk size yourself.
+
+When the run ends, it reminds you to clear the restore. **Clear restore** on the run page asks Splunk to clear it, after a confirmation; or use Splunk Web (Settings › Indexes › the index › Restore › Clear). Ask Billy can't start a restore: it points you to this panel.
 
 ### Migrating from other tools
 
@@ -762,7 +788,7 @@ npm run package    # build and pack build/search-splitter-<version>.tgz (bumps t
 |---|---|
 | App Name | Search Splitter |
 | App ID | search-splitter |
-| Version | 1.3.39 |
+| Version | 1.3.40 |
 | Author | David Maislin & Kevin Morris |
 | Support Model | community-built |
 | Support Label | Community Built |

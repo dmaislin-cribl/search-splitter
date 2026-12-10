@@ -34,6 +34,7 @@ import LiveFlow from '../components/flow/LiveFlow';
 import LateDataCard from '../components/LateDataCard';
 import { canDrive, NEWER_RUN_TEXT } from '../../shared/migrate';
 import StreamRoutingCard from '../components/StreamRoutingCard';
+import RestoreCard from '../components/RestoreCard';
 import RunProgressDialog from '../components/RunProgressDialog';
 import { routedTargets as routedTargetsOf } from '../../shared/streamRouting';
 import { runAgainState } from '../lib/templates';
@@ -565,6 +566,11 @@ export default function RunDetailPage() {
           <RunOverview run={run} next={next} onOpen={openTarget} />
         </div>
         <RunProgressDialog run={run} />
+        {run.config.splunk?.restore && (
+          <div className="span-12" id="run-restore">
+            <RestoreCard run={run} busy={busy} onCommand={(type, label, done) => void command(type, label, done)} />
+          </div>
+        )}
         {streamNeedsYou && (run.streamSetup?.length || routedTargetsOf(run.config).length) ? (
           <div className="span-12" id="run-stream">
             <StreamRoutingCard run={run} busy={busy === 'Clean up the Stream Route'} onCleanup={(mode) => act('Clean up the Stream Route', () => sendCommand(run, 'cleanupStream', mode ? { cleanupMode: mode } : {}), 'Cleanup requested. The engine does it within a minute.')} onCheckCleanup={() => act('Check the Stream cleanup', () => sendCommand(run, 'checkCleanup'), 'The app checks Stream within a minute.')} />

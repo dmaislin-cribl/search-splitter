@@ -1174,6 +1174,7 @@ export default function NewRunPage() {
               showErrors={submitted || triedStep === 0}
               onDatasetsChanged={() => api.searchDatasets().then(setSearchDatasets)}
               onUseRange={(e, l) => { setStartText(toInputValue(e, tz)); setEndText(toInputValue(l, tz)); }}
+              range={{ earliest, latest }}
             />
           )}
           <div className="panel stack-md">

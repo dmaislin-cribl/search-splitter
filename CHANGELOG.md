@@ -3,6 +3,25 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.40
+
+- **Restore from DDAA, then copy (Splunk Cloud).** Migrate from Splunk asks **Which Splunk?**: Splunk Cloud Platform or
+  Splunk Enterprise, guessed from the address. On Splunk Cloud, **Archived in DDAA: restore it, then copy** walks Splunk
+  Web's seven restore steps through the app's Splunk connection: sign in, Settings › Indexes, the index, the date
+  range (the run's Time range), **Check size**, email, **Restore** (you confirm first), with **Restore status** after.
+  Or restore in Splunk Web and tick **I requested the restore**. Splunk documents no restore API, so the app sends the
+  calls Splunk Web makes. They are untested against a live DDAA stack; Splunk Web stays the fallback.
+- **The run waits for the restore.** Before any chunk, it counts the indexes over the range with `| tstats count`
+  every 10 minutes (and reads Splunk's restore status). It copies once Splunk says Success, or the count rose and held
+  twice. Then it sends a **restore ready** alert to the run's notification targets and copies with any delivery: Lake,
+  Lakehouse, Search only, Direct to Stream or the Lake cache. It gives up after 48 hours (you can change it), or on
+  Failed, Expired or Cleared.
+- **The run page's Restore from DDAA card** shows the checks, with **Start copying now**, **Restore failed** and, at
+  the end, **Clear restore**. The run warns at day 25 of the 30 that Splunk keeps restored data, and reminds you to
+  clear the restore when it's done. New run warns when another run already restored the same indexes and range.
+- **Splunk Enterprise shows no DDAA at all.** Its archive option reads **SmartStore or frozen buckets**, and its
+  connection gets no restore calls.
+
 ## 1.3.39
 
 - **The New run diagram fills in as you go.** Steps you haven't reached yet are drawn dashed with **Not chosen yet**
