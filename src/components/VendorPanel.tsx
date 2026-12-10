@@ -12,7 +12,6 @@ import {
 import type { SplunkConfig } from '../../shared/splunk';
 import { api } from '../lib/clients';
 import { confirmWarning } from '../lib/confirm';
-import { SaveSignInOption, SavedSignInPicker, useSavedSignIns, type SaveChoice } from './SavedSignIns';
 import { HelpHeading } from './HelpTip';
 
 export interface VendorDraft {
@@ -84,8 +83,6 @@ export default function VendorPanel({ goal, draft, onChange, datasets, showError
   const [values, setValues] = useState<Record<string, string>>({});
   const [connectError, setConnectError] = useState<string>();
   const [tried, setTried] = useState(false);
-  const saved = useSavedSignIns(draft.vendor === CUSTOM_ID ? `custom:${draft.customName}` : draft.vendor);
-  const [saveChoice, setSaveChoice] = useState<SaveChoice>({ save: false, name: '' });
   useEffect(() => {
     setHostText(backend?.host.default ?? '');
     setAuthId(backend?.auth[0]?.id ?? 'none');
@@ -127,12 +124,6 @@ export default function VendorPanel({ goal, draft, onChange, datasets, showError
         try {
           await api.saveHttpProvider(vendorProviderBody(conn), providerExists);
           for (const d of vendorDatasetBodies(conn)) if (!ids.includes(d.id)) await api.createHttpDataset(d);
-          if (saveChoice.save) {
-            const keep = Object.fromEntries(auth.fields.filter((f) => values[f.key]).map((f) => [f.key, values[f.key]]));
-            await saved.save({ name: saveChoice.name.trim() || `${vendor!.name} ${new URL(hostCheck.host!).host}`, tool: custom ? `custom:${draft.customName}` : vendor!.id, method: auth.id, values: keep, host: new URL(hostCheck.host!).host })
-              .catch((e: unknown) => setConnectError(`Connected, but the sign-in wasn't saved: ${e instanceof Error ? e.message : String(e)}`));
-            setSaveChoice({ save: false, name: '' });
-          }
           setHost(new URL(hostCheck.host!).host);
           setEditing(false);
           setValues({});
@@ -160,8 +151,6 @@ export default function VendorPanel({ goal, draft, onChange, datasets, showError
   const connectForm = (
     <div className="stack-sm">
       {field(backend.host, hostText, setHostText, tried ? hostCheck.error : undefined)}
-      <SavedSignInPicker list={saved.list} methodLabel={(m) => backend.auth.find((a) => a.id === m)?.label ?? m}
-        onPick={(c) => { if (backend.auth.some((a) => a.id === c.method)) setAuthId(c.method); setValues({ ...c.values }); }} />
       {backend.auth.length > 1 && (
         <>
           <Text variant="body-sm-semibold">Sign in with</Text>
@@ -171,7 +160,6 @@ export default function VendorPanel({ goal, draft, onChange, datasets, showError
         </>
       )}
       {auth.fields.map((f) => field(f, values[f.key] ?? '', (v) => setValues((o) => ({ ...o, [f.key]: v })), tried && f.check && !(f.optional && !values[f.key]) ? f.check(values[f.key] ?? '') : undefined))}
-      {auth.fields.length > 0 && <SaveSignInOption value={saveChoice} onChange={(v) => setSaveChoice(v.save && !v.name ? { ...v, name: `${vendor.name}${hostCheck.host ? ` ${new URL(hostCheck.host).host}` : ''}` } : v)} />}
       <div className="row">
         <Button variant="primary" onClick={() => void connect()}>{hasConnection ? 'Update connection' : 'Connect'}</Button>
         {hasConnection && <Button variant="secondary" onClick={() => setEditing(false)}>Cancel</Button>}

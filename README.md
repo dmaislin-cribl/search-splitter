@@ -319,10 +319,6 @@ For a custom API, give the endpoint path with `${startTime}`, `${endTime}` and (
 
 Cortex XSIAM's XQL runs like Splunk's job and pages: each chunk starts an XQL query, waits for it, then reads up to 1,000 results; a chunk whose query found more is split before anything is read. Databricks runs one SQL statement per chunk that must finish within 50 seconds, so keep chunks small. Use **Test query** before a long run; Ask Billy plans the same runs (`spec.vendor`, using the connection).
 
-### Saved sign-ins
-
-Connect (Migrate from Splunk or another tool) can keep the sign-in you type: tick **Save this sign-in for next time** and name it. Next time, **Use a saved sign-in** fills the fields (they stay hidden); this helps with **Change** too, since Cribl doesn't show a provider's key back. Each person's are their own, kept in the app's KV store at `creds/<user>`. **Settings › Saved sign-ins** lists them by name, tool and which fields they hold (never the values) and deletes them; connections already made keep working, because Cribl holds their key. The KV store isn't encrypted: anyone who can use the app can read it through the app's store API, as they can the provider's own header.
-
 ### Re-partitioning by hour
 
 Some sources are partitioned only by day. Amazon Security Lake stores objects as `…/region=us-west-2/accountId=…/eventDay=20230428/part-000.parquet`, so a search for one hour still lists and reads every object of that day. **Datasets** shows each dataset's partitions (read from its path template) and marks the ones coarser than an hour **By day**.
@@ -512,7 +508,7 @@ None. The app makes no calls outside Cribl.
 
 ## Known Limitations
 
-* Saved sign-ins are kept in the app's KV store, which isn't encrypted: anyone who can use the app can read them through its store API. Save only sign-ins you would also put in a provider header, and delete them in Settings when done.
+* Connect doesn't keep the sign-in you type anywhere but in the provider's header, which Cribl masks on read: **Change** asks for it again. Saved sign-ins are not offered: Cribl Search providers didn't resolve `C.Secret()` in a header when tested live (Splunk answered 401), and the app's KV store isn't encrypted, so credentials aren't stored there.
 * Migrate from another tool (Exabeam, Grafana, Elastic, Datadog, Databricks, Cortex XSIAM and Any API) follows each vendor's published API and Cribl's Generic HTTP provider rules, and is tested against an in-memory Cribl; it has not been run against those tools yet, so use Test query first. Databricks statements over 50 seconds are cancelled and return nothing. XSIAM XQL reads at most 1,000 results per query (chunks that find more are split) and needs a Standard API key (Advanced keys sign each call and aren't supported). Datadog metrics come at the rollup Datadog picks for the window. Tokens the tool hands out that expire (Exabeam, Sentinel) are fetched by Cribl's provider sign-in.
 * Migrate from Splunk is built and tested against an in-memory Cribl, not yet against a live Splunk search head, and Connect to Splunk's provider create hasn't run on a live workspace yet. Job and pages depends on Cribl's Generic HTTP provider taking `${sid}`, `${offset}` and `${count}` in a GET URL. Splunk jobs left by a run expire on their own (`timeout`); the app doesn't delete them.
 * Retrying a Direct to Stream chunk that failed part-way can deliver some of its events twice. The Lake cache avoids this.
@@ -677,7 +673,6 @@ shared/       TypeScript shared by the UI, the backend and the tests
   limits.ts     Which deliveries the row limit cuts off, the API limit per request, which re-runs are safe
   httpProvider.ts  Generic HTTP providers: endpoint arguments, missing time arguments, the window-end stamp check
   splunk.ts     Migrate from Splunk: SPL, the oneshot and job-and-pages queries, sid and status readers, the Splunk endpoints
-  credentials.ts  Saved sign-ins for Connect (per user, KV creds/<user>)
   testWindow.ts   Test query's window (first chunk, recent spans, custom)
   vendors.ts    Migrate from another tool: the catalog (Exabeam, Grafana, Elastic, Datadog, Databricks, XSIAM, Any API), provider and dataset bodies, run queries
   splunkSetup.ts  Connect to Splunk: the provider and datasets the app creates, the index list, SPL from picks

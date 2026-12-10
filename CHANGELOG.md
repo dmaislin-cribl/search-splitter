@@ -14,11 +14,11 @@ latest release is kept. The release workflow takes its notes from the section fo
 - **Fields works for Splunk and other tools.** It sampled `dataset=… | limit 500`, which a provider needing a query
   and a time range refuses ("must be set to exact values by Provider"). It now samples through the run's query over the
   test window (Splunk: `| head 500`).
-- **Saved sign-ins.** Connect offers **Save this sign-in for next time** and, later, **Use a saved sign-in** (Splunk
-  token or user and password, and every other tool's keys). Kept per user in the app's KV store; never shown back;
-  **Settings › Saved sign-ins** lists and deletes them. The KV store isn't encrypted (see Known limitations).
+- **No saved sign-ins.** Built and then taken out before release: the KV store isn't encrypted, and a Cribl Search
+  group secret read with `C.Secret()` in the provider header didn't reach Splunk when tested live (401). Connect asks
+  for the sign-in each time, as before.
 - Checked live: Cribl Cloud reached a real Splunk 10.6 search head through the app's provider (quoted Bearer header,
-  index list), and user and password sign-in ran a oneshot search.
+  index list), and user and password sign-in ran a oneshot search. A test secret was created, used and deleted.
 
 ## 1.3.34
 

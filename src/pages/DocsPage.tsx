@@ -814,12 +814,6 @@ export default function DocsPage() {
           query, picks the window to test (the first chunk&apos;s, the last 15 minutes to 7 days, or one you type); Fields samples the same
           window through the run&apos;s query.
         </p>
-        <h3 id="saved-signins">Saved sign-ins</h3>
-        <p>
-          On Connect, tick <em>Save this sign-in for next time</em>; next time <em>Use a saved sign-in</em> fills the fields (hidden). Each
-          person&apos;s are their own, in the app&apos;s KV store; Settings › Saved sign-ins lists and deletes them and never shows a value.
-          The store isn&apos;t encrypted: anyone who can use the app can read it through its API, as they can the provider&apos;s header.
-        </p>
 
         <h3 id="vendors">Migrating from other tools</h3>
         <p>
