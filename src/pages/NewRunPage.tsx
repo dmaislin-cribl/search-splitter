@@ -1175,6 +1175,7 @@ export default function NewRunPage() {
           )}
           <div className="panel stack-md">
             <HelpHeading help="The KQL query each chunk runs. Pick a dataset to set dataset=, open Fields to keep only some fields, and Test query to check results before starting. Don't add export or send yourself; Delivery adds them.">Search</HelpHeading>
+            {view === 'wizard' && <div className="stack-sm">{rangePicker}</div>}
             <TextField label="Run name" value={name} onChange={setName} placeholder="Backfill firewall logs" helperText="Shown in the Runs list and in the cache dataset description." />
             {!builtBy && <SelectField
               label="Datasets"
@@ -1261,8 +1262,7 @@ export default function NewRunPage() {
             <div className="row">
               <SelectField label="Test over" items={TEST_OVER_ITEMS} value={testOver} onChange={(k: Key | null) => setTestOver((k ?? 'range') as TestOver)} />
             </div>
-            {testOver === 'range' && view === 'wizard' && <div className="stack-sm">{rangePicker}</div>}
-            <Text variant="body-sm-normal" color="subtle">{`Test query runs it with | limit 20 over ${testLabel}${builtBy ? `, asking ${builtBy} for that window` : ", with {{earliest}} and {{latest}} filled from it"}. Nothing is sent or copied. ${testOver === 'range' ? (view === 'wizard' ? 'The run covers the same time range: step 2 shows it, with the chunk size.' : 'The time range is set below.') : 'The run itself covers the time range in step 2.'}${builtBy && !splunkPaged ? ' Fields samples the same window.' : ''}`}</Text>
+            <Text variant="body-sm-normal" color="subtle">{`Test query runs it with | limit 20 over ${testLabel}${builtBy ? `, asking ${builtBy} for that window` : ", with {{earliest}} and {{latest}} filled from it"}. Nothing is sent or copied. ${testOver === 'range' ? (view === 'wizard' ? 'That is the Time range at the top of this step, which the run covers too (step 2 shows it with the chunk size).' : 'The time range is set below.') : 'The run itself covers the time range in step 2.'}${builtBy && !splunkPaged ? ' Fields samples the same window.' : ''}`}</Text>
             <FieldsDrawer datasetIds={queryDatasets} query={query} isOpen={fieldsOpen} onClose={() => setFieldsOpen(false)} onCountBy={countBy} {...(fieldsSample ? { sample: fieldsSample } : {})}
               onProject={(q) => setQuery(q)} />
             <BillyDrawer

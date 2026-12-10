@@ -3,6 +3,11 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.38
+
+- **Time comes first in step 1.** The time range now sits at the top of the Search panel, above Run name and the
+  query, instead of under Test query. Test query still runs over it by default, and step 2 shows the same range.
+
 ## 1.3.37
 
 - **Time range in step 1.** Start, End and the quick ranges now show in step 1 under Test query, and Test query runs
