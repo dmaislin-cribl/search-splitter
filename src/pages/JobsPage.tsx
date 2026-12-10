@@ -300,6 +300,7 @@ export default function JobsPage() {
             {view.items.length === 0 ? (
               <EmptyState illustration="EmptyFolder" title="No jobs match" description="Change the filter or choose All." />
             ) : (
+            <div className="table-scroll">
             <Table
               aria-label="Search jobs"
               columns={columns}
@@ -320,6 +321,7 @@ export default function JobsPage() {
                 </div>
               )}
             />
+            </div>
             )}
             </>
           ) : null}

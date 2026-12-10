@@ -251,12 +251,24 @@ export class RunStore {
     this.kv = kv;
   }
 
-  async settings(): Promise<Settings> {
-    return { ...DEFAULT_SETTINGS, ...(await this.kv.get<Partial<Settings>>('settings')) };
+  // Reads within a few seconds share one request (start-up, StrictMode, the assistant's tool calls).
+  private settingsRead?: { at: number; value: Promise<Settings> };
+  static readonly SETTINGS_TTL_MS = 5000;
+
+  settings(): Promise<Settings> {
+    const now = Date.now();
+    if (this.settingsRead && now - this.settingsRead.at < RunStore.SETTINGS_TTL_MS) return this.settingsRead.value.then((s) => ({ ...s }));
+    const value = this.kv.get<Partial<Settings>>('settings').then((v) => ({ ...DEFAULT_SETTINGS, ...v }));
+    const read = { at: now, value };
+    this.settingsRead = read;
+    value.catch(() => { if (this.settingsRead === read) this.settingsRead = undefined; });
+    return value.then((s) => ({ ...s }));
   }
 
-  saveSettings(s: Settings): Promise<void> {
-    return this.kv.put('settings', s);
+  async saveSettings(s: Settings): Promise<void> {
+    this.settingsRead = undefined;
+    await this.kv.put('settings', s);
+    this.settingsRead = undefined;
   }
 
   /** One user's own preferences (for example, whether the tour has been dismissed). */

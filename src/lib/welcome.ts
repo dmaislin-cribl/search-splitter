@@ -5,7 +5,7 @@
 export const WELCOME_TITLE = 'Search any amount of data, over any time range, and deliver all of it.';
 
 export const WELCOME_LEAD =
-  'Backfilling a new tool, migrating to Cribl Lake, answering an audit or rebuilding a SIEM after an outage can mean searching months or years of data, often terabytes or petabytes spread across Lake, Lakehouse, S3 and other federated sources. One search that big runs for hours, hits row limits and can time out before it returns. Search Splitter turns it into many small searches that each finish quickly. You choose how to split it: by time window (minutes, hours, days or weeks) or by how many results each search should return, or let it measure the data and recommend a size. It runs them in parallel on Cribl, now or on a schedule, retries and re-splits what fails, checks every count, and delivers the results to Cribl Stream, Cribl Lake, Lakehouse or up to five destinations at once.';
+  'Backfilling a new tool, migrating to Cribl Lake or off Splunk, Exabeam, Datadog, Elastic and other tools, answering an audit or rebuilding a SIEM after an outage can mean searching months or years of data, often terabytes or petabytes spread across Lake, Lakehouse, S3 and other federated sources. One search that big runs for hours, hits row limits and can time out before it returns. Search Splitter turns it into many small searches that each finish quickly. You choose how to split it: by time window (minutes, hours, days or weeks) or by how many results each search should return, or let it measure the data and recommend a size. It runs them in parallel on Cribl, now or on a schedule, retries and re-splits what fails, checks every count, and delivers the results to Cribl Stream, Cribl Lake, Lakehouse or up to five destinations at once.';
 
 export const WELCOME_WHY: Array<{ title: string; body: string }> = [
   {
@@ -23,7 +23,7 @@ export const WELCOME_WHY: Array<{ title: string; body: string }> = [
 ];
 
 export const WELCOME_STEPS: Array<{ title: string; body: string }> = [
-  { title: 'Pick the data', body: 'Write one query, or pick one or more datasets: Lake, Lakehouse, S3, a Generic HTTP API (the app passes each chunk\'s time range to the API), Splunk (its search head or a DDSS or SmartStore archive) or any federated source Cribl Search can read.' },
+  { title: 'Pick the data', body: 'Start from a goal, or write one query over one or more datasets: Lake, Lakehouse, S3, a Generic HTTP API (the app passes each chunk\'s time range to the API) or any federated source Cribl Search can read. To migrate, pick the tool: Splunk (its search head or a DDSS or SmartStore archive), Exabeam, Grafana (Loki, Prometheus, Tempo), Elastic, Datadog, Databricks, Cortex XSIAM, or any API (New Relic, Sentinel, LogScale, OpenSearch, Graylog, Jaeger, or your own endpoint). Connect once and the app sets up the Cribl side.' },
   { title: 'Plan the chunks', body: 'Recommended chunks measures the data and picks a size, or you set a time window or a target number of results.' },
   { title: 'Run the searches', body: 'Chunks run in parallel on Cribl Search, now or on a schedule, with retries, pause, resume and resize.' },
   { title: 'Validate', body: 'Optionally collect everything in a temporary Lake cache and compare its totals with the source before anything is delivered.' },

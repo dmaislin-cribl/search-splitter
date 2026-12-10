@@ -58,7 +58,7 @@ type Row = {
 
 const DELIVERY: Record<string, string> = { search: 'Search only', direct: 'Direct to Stream', lake: 'Lake cache', export: 'Export to dataset' };
 
-const ICONS: Record<TemplateId, ReactNode> = {
+const ICONS: Partial<Record<TemplateId, ReactNode>> = {
   backfill: <Stream />,
   stage: <Database />,
   migrate: <Lakehouse />,
@@ -236,7 +236,7 @@ export default function RunsPage() {
             <EmptyState size="lg" illustration="EmptySuitcase" title="Move more data than one search allows"
               description="Pick what you want to do. The app splits the time range into chunks, runs them in parallel, retries failures, and keeps going after you close the browser." />
             <div className="goal-grid">
-              {TEMPLATES.map((t) => (
+              {TEMPLATES.filter((t) => !t.migrate).map((t) => (
                 <Card key={t.id}>
                   <Card.Header>
                     <div className="row-tight"><span className="goal-icon" aria-hidden="true">{ICONS[t.id]}</span><Card.Title>{t.title}</Card.Title></div>
@@ -247,14 +247,31 @@ export default function RunsPage() {
                   </Card.Content>
                 </Card>
               ))}
+              <Card>
+                <Card.Header>
+                  <div className="row-tight"><span className="goal-icon" aria-hidden="true"><Upload /></span><Card.Title>Migrate from another tool</Card.Title></div>
+                  <Card.Description>Copy data out of Splunk, Exabeam, Grafana, Elastic, Datadog, Databricks, Cortex XSIAM or any API, chunk by chunk. The app sets up the connection for you. Uses Export to a dataset.</Card.Description>
+                </Card.Header>
+                <Card.Content>
+                  <div className="row-tight">
+                    {TEMPLATES.filter((t) => t.migrate).map((t) => <Button key={t.id} size="sm" variant="secondary" onClick={() => start(t.id)}>{t.title.replace(/^Migrate from /, '')}</Button>)}
+                  </div>
+                </Card.Content>
+              </Card>
             </div>
           </div>
         ) : (
           <>
             <div className="span-12 row">
               <WithHelp label="Start from a goal" help="Each goal opens New run with the delivery already chosen. You still pick the query and time range."><Text variant="body-sm-semibold" color="subtle">Start</Text></WithHelp>
-              {TEMPLATES.map((t) => (
+              {TEMPLATES.filter((t) => !t.migrate).map((t) => (
                 <Button key={t.id} size="sm" variant="secondary" onClick={() => start(t.id)}>{t.title}</Button>
+              ))}
+            </div>
+            <div className="span-12 row">
+              <WithHelp label="Migrate from" help="Copy data out of another tool through its API. The app sets up the Cribl connection for it; you confirm first."><Text variant="body-sm-semibold" color="subtle">Migrate from</Text></WithHelp>
+              {TEMPLATES.filter((t) => t.migrate).map((t) => (
+                <Button key={t.id} size="sm" variant="secondary" onClick={() => start(t.id)}>{t.title.replace(/^Migrate from /, '')}</Button>
               ))}
             </div>
             <div className="span-12 stack-sm">

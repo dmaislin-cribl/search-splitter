@@ -19,10 +19,10 @@ There are three ways to install. All three give you the same app, and upgrading 
 Choose **Import from URL** and paste:
 
 ```
-https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.33/search-splitter-1.3.33.tgz
+https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.34/search-splitter-1.3.34.tgz
 ```
 
-That link installs version 1.3.33. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
+That link installs version 1.3.34. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
 
 ### Option 2: Import from Git
 
@@ -37,10 +37,10 @@ Leave the branch or tag empty. [search-splitter-app](https://github.com/dmaislin
 ### Option 3: Download the release and import from file
 
 1. Open the [latest release](https://github.com/dmaislin-cribl/search-splitter/releases/latest).
-2. Under **Assets**, download `search-splitter-1.3.33.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
+2. Under **Assets**, download `search-splitter-1.3.34.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
 3. In Cribl, choose **Import from file** and select the downloaded `.tgz`.
 
-To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.33.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
+To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.34.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
 
 ### After installing
 
@@ -124,7 +124,8 @@ Search Splitter is a Cribl app for pulling back more data than a single search m
   * Scheduled runs. From New run, choose **Schedule…** to start the run once at a set time, or repeat it every N hours, days or weeks over the period that just ended (with an optional wait for late data), so repeated runs leave no gaps or overlaps. Keep as many schedules as you need on the **Schedules** page; missed starts catch up one a minute. **Edit** changes a schedule's name, timing and alert in place; **Edit run settings** opens it in New run, where **Update schedule…** saves into the same schedule.
   * Chunk plan preview before you start. Windows never overlap and never leave a gap.
   * Test the query (Test query: `| limit 20` over the first window, nothing sent) before starting.
-  * Migrate from Splunk. A **Start from a goal** tile that copies data out of Splunk, chunk by chunk, without Splunk Professional Services. **Connect to Splunk** takes your search head and a token and sets up the Cribl Search connection itself (you confirm first); then pick indexes from Splunk's own list. It reads from the search head (hot, warm and cold buckets, and DDAA data restored to it) through Splunk's REST search API, or from a DDSS or SmartStore archive on S3. Two ways to read the search head: **one search call per chunk** (oneshot, at most 50,000 events a call, so chunks are sized under it from Splunk's own count, and a chunk that hits it is flagged) and **job and pages** for large volumes (each chunk starts a Splunk search job, waits for it, and reads its results a page at a time; every chunk is checked against Splunk's own result count). The app builds the query, keeps each event's own time and drops Splunk's internal fields.
+  * Migrate from Splunk. A **Migrate from another tool** tile that copies data out of Splunk, chunk by chunk, without Splunk Professional Services. **Connect to Splunk** takes your search head and a token and sets up the Cribl Search connection itself (you confirm first); then pick indexes from Splunk's own list. It reads from the search head (hot, warm and cold buckets, and DDAA data restored to it) through Splunk's REST search API, or from a DDSS or SmartStore archive on S3. Two ways to read the search head: **one search call per chunk** (oneshot, at most 50,000 events a call, so chunks are sized under it from Splunk's own count, and a chunk that hits it is flagged) and **job and pages** for large volumes (each chunk starts a Splunk search job, waits for it, and reads its results a page at a time; every chunk is checked against Splunk's own result count). The app builds the query, keeps each event's own time and drops Splunk's internal fields.
+  * Migrate from another tool: **Exabeam**, **Grafana** (Loki logs, Prometheus or Mimir metrics, Tempo traces), **Elastic**, **Datadog** (logs, spans, metrics, events, audit), **Databricks** and **Cortex XSIAM** each have their own tile under **Migrate from another tool**, and **Any API** covers New Relic (NRQL), Microsoft Sentinel (Log Analytics), CrowdStrike Falcon LogScale, OpenSearch, Graylog, Jaeger and any other JSON API you describe. Same three steps as Splunk: **Connect** (the app sets up its own Generic HTTP API provider and datasets after you confirm), **What to copy** (the tool's own query language: Exabeam search filters, LogQL, PromQL, TraceQL, Lucene, Datadog search syntax, SQL, XQL, NRQL, KQL…), and where it lands (step 4). Each chunk asks the tool for its own window, keeps each event's own time and is sized under the API's limit per call.
   * Generic HTTP API datasets. The app reads the dataset's provider and adds the API's time arguments as `{{earliest}}` and `{{latest}}`, so each chunk asks the API for its own window. It warns when an endpoint takes no time range (every chunk would return the same events), and **API limit per request** keeps chunks under an API's cap per call (Exabeam: 3,000) and flags chunks it cut off.
   * Automatic retries with growing delays. Throttling does not use up a retry.
   * Auto-split. A Search only chunk that reaches the row limit is halved and re-run, down to one-minute windows. Lake exports and the Lake cache write every event whatever the row limit, so they aren't split.
@@ -133,7 +134,7 @@ Search Splitter is a Cribl app for pulling back more data than a single search m
   * Migrate to Lakehouse. Copy a Cribl Lake or Amazon S3 dataset into a Lakehouse (Search) dataset as a chunked, retried and counted run.
   * Datasets page. See every Search dataset, its field schema (inferred from a sample), build a `summarize` without writing KQL, and turn Dataset Intelligence on or off.
   * Exactly-once Lake delivery. Only the latest successful attempt of each chunk is counted and sent, so retried or split chunks are never sent twice.
-  * Start from a goal. The Runs page and New run offer six starting points (Backfill to Stream, Collect, check, then deliver, Migrate to Lakehouse, Export to a Lake dataset, Summarize a long range, Search a long range) that preselect the delivery. On New run they are tiles that name the delivery each one uses (Summarize and Search a long range both use Search only, and only the one you pick is selected). Picking a goal, a Delivery option, or a method in Welcome's example run shows the same explanation underneath: what it does, why you'd choose it, what to watch for, and what is left afterwards. Help shows it above each method's diagram.
+  * Start from a goal. The Runs page and New run offer six starting points (Backfill to Stream, Collect, check, then deliver, Migrate to Lakehouse, Export to a Lake dataset, Summarize a long range, Search a long range) that preselect the delivery, and a second group, **Migrate from another tool** (Splunk, Exabeam, Grafana, Elastic, Datadog, Databricks, Cortex XSIAM, Any API). On New run they are tiles that name the delivery each one uses (Summarize and Search a long range both use Search only, and only the one you pick is selected). Welcome's How it works shows the same two groups of tiles. Picking a goal, a Delivery option, or a method in Welcome's example run shows the same explanation underneath: what it does, why you'd choose it, what to watch for, and what is left afterwards. Help shows it above each method's diagram.
   * Run again. Copy any run's settings into a new run in one click.
   * Live run page: a timeline strip of every chunk across the time range (select a segment to filter the chunk table), percent done, events per minute, time left, and failures grouped by cause with a one-click retry, even while the run is still going (only the failed chunks are retried). The browser tab title shows progress, and a notice appears when the run finishes.
   * Filters everywhere. Filter runs by name and status (Running, Needs attention, Ready to send), and chunks by status, retries or row limit. Datasets, Search jobs and the Cleanup tabs have a filter box, kind or status pills, and sortable column headers.
@@ -272,7 +273,7 @@ Lake exports include `_raw`. Add `| project-away _raw` to the query if the targe
 
 ### Migrating from Splunk
 
-Customers leaving Splunk can copy their data with Cribl instead of paying for a Splunk migration service. Choose **New run** → **Start from a goal** → **Migrate from Splunk**. The panel asks three things:
+Customers leaving Splunk can copy their data with Cribl instead of paying for a Splunk migration service. Choose **New run** → **Migrate from another tool** → **Migrate from Splunk**. The panel asks three things:
 
 1. **Where is the data?** **In Splunk** (hot, warm or cold buckets, or DDAA data restored to the search head), or **Archived to S3** (DDSS or SmartStore buckets).
 2. **Connect to Splunk** (once). Enter your search head (`splunk.example.com`; port 8089 unless you give another) and a Splunk token (Splunk Web: Settings › Tokens) or a user and password, then **Connect**. The app shows exactly what it will create and waits for you to confirm: one Generic HTTP API provider, `search_splitter_splunk`, that calls Splunk's REST API, and five datasets on it (`search_splitter_splunk_oneshot`, `_job`, `_status`, `_results`, `_indexes`). The token goes into the provider's Authorization header in Cribl, like any provider's key; the app keeps no copy. Next time the panel says **Connected to …**; **Change** points it at another search head or sign-in (the token is asked for again, because Cribl doesn't show it back). The app never changes or deletes a provider or dataset you made.
@@ -289,6 +290,32 @@ Where the copy lands is the run's delivery in step 4: **Export to a Lake dataset
 Splunk limits searches per role (`srchJobsQuota`), so keep **Parallel searches at a time** at or under it. Splunk Cloud needs REST API access turned on and Cribl Cloud's addresses allowed on port 8089. Ask Billy plans the same runs (`spec.splunk`, using the connection).
 
 For an archive, pick the S3 dataset that reads the buckets with the Splunk partitioning type (DDSS or SmartStore), and optionally one index. Splunk isn't involved.
+
+### Migrating from other tools
+
+New run → **Migrate from another tool** has a tile per tool. Each works like Migrate from Splunk:
+
+1. **Connect to the tool** (once). Give its address (or region or site) and a way to sign in. The app shows what it will create and waits for you to confirm: one Generic HTTP API provider, `search_splitter_<tool>` (Grafana: one per part, `search_splitter_grafana_loki`, `_prometheus`, `_tempo`; Any API custom: `search_splitter_api_<name>`), and one dataset per kind of data, `<provider>_<endpoint>`. Keys go into the provider's headers or sign-in in Cribl; the app keeps no copy. Header values are JavaScript expressions in Cribl, so the app writes them quoted.
+2. **What to copy.** Pick the kind of data and write the query in the tool's own language. The app builds the KQL query (shown read-only in the Data step) that passes your query and each chunk's window to the dataset.
+3. **Where it lands** is step 4, Delivery and checks (Export to a Lake dataset is selected for you).
+
+| Tool | What it copies | Sign-in | Most per call |
+|---|---|---|---|
+| Exabeam New-Scale | Events (Search API), alerts and cases (Threat Center) | API key (client ID and secret) | 3,000 |
+| Grafana | Loki log lines (LogQL), Prometheus or Mimir samples (PromQL), Tempo traces (TraceQL) | Instance ID and access policy token, bearer token, or none | Loki 5,000; Tempo 1,000 traces |
+| Elastic | Documents in an index or data stream (logs, APM, metrics), with a Lucene query | API key, user and password, or bearer | 10,000 |
+| Datadog | Logs, APM spans, metrics, events, Audit Trail | API key and application key, by site | Logs 5,000; others 1,000 |
+| Databricks | Rows of a table or SQL query, through a SQL warehouse | Personal access token | 20,000 rows, 50 seconds |
+| Cortex XSIAM | Any dataset with XQL; alerts, incidents, management audit logs | Standard API key and its ID | XQL 1,000 per chunk; others 100 |
+| Any API: New Relic | NRQL through NerdGraph | User key | 5,000 |
+| Any API: Microsoft Sentinel | Any Log Analytics table with KQL | App registration (client credentials) | 500,000 rows |
+| Any API: Falcon LogScale | A repository with a query | API token | whole window |
+| Any API: OpenSearch, Graylog, Jaeger | Index documents; messages; spans of a service | Per tool | 10,000; 10,000; 1,000 traces |
+| Any API: custom | Any HTTPS JSON API that takes a time range | None, bearer, basic, an API key header, or OAuth client credentials | what you set |
+
+For a custom API, give the endpoint path with `${startTime}`, `${endTime}` and (optionally) `${query}` in it or in the body, the method (GET, POST with JSON, POST with a form), the JSON path of the events array, the time format the API takes, the event time field, and the most events it returns per call. Chunks that reach that limit are flagged and split where that is safe.
+
+Cortex XSIAM's XQL runs like Splunk's job and pages: each chunk starts an XQL query, waits for it, then reads up to 1,000 results; a chunk whose query found more is split before anything is read. Databricks runs one SQL statement per chunk that must finish within 50 seconds, so keep chunks small. Use **Test query** before a long run; Ask Billy plans the same runs (`spec.vendor`, using the connection).
 
 ### Re-partitioning by hour
 
@@ -441,11 +468,11 @@ If an admin turns Strict mode on, the browser engine is limited to `policies.yml
 | POST, PATCH | `/products/stream/groups/:group/deploy`, `/master/groups/:group/deploy` | Deploy that commit to the group, on the same press |
 | GET, POST | `/products/lake/lakes/:lakeId/datasets` | List Lake datasets; create one per Lake cache run, export and destination datasets you ask for (Parquet unless you choose JSON), and the `search_splitter_alerts` dataset on the first alert to a target |
 | GET, PATCH, DELETE | `/products/lake/lakes/:lakeId/datasets/:id` | Write to and delete a run's cache dataset |
-| GET, POST | `/m/default_search/search/datasets` | List Search datasets, their kind, engine and Dataset Intelligence status; create a Lakehouse dataset on an engine (an export run or a Lake cache destination), or the Splunk connection's Generic HTTP datasets |
+| GET, POST | `/m/default_search/search/datasets` | List Search datasets, their kind, engine and Dataset Intelligence status; create a Lakehouse dataset on an engine (an export run or a Lake cache destination), or the Generic HTTP datasets of a Connect (Splunk or another tool) |
 | GET, POST | `/m/default_search/search/local_search/engines` | List lakehouse engines with size and status; create one when you choose New engine (an export run or a Lake cache destination) |
 | GET | `/m/default_search/search/local_search/engines/:id` | Wait for an engine to be Ready before creating a dataset on it |
-| GET, PATCH | `/m/default_search/search/dataset-providers/*` | Read a Generic HTTP API dataset's provider, to see which time arguments its endpoint takes; update the app's own Splunk provider (Connect to Splunk, Change) |
-| POST | `/m/default_search/search/dataset-providers` | Create the app's Splunk provider, `search_splitter_splunk`, after you confirm Connect to Splunk |
+| GET, PATCH | `/m/default_search/search/dataset-providers/*` | Read a Generic HTTP API dataset's provider, to see which time arguments its endpoint takes; update the app's own providers (Connect, Change) |
+| POST | `/m/default_search/search/dataset-providers` | Create the app's own provider (`search_splitter_splunk`, `search_splitter_exabeam`, `search_splitter_<tool>`…) after you confirm Connect |
 | GET, PATCH, DELETE | `/m/default_search/search/datasets/*` | Read and write the cache and export datasets from Search; delete a Lakehouse dataset you confirm on the Datasets page |
 | GET | `/m/default_search/search/srr/exportToLake`, `…/exportToSearchEngine` | Let the server-side engine run `export to lake` and `export to search` |
 | GET | `/m/default_search/search/srr/sendToCustomWorkerGroup`, `…/sendToUrl` | Let the server-side engine `send` to a named Worker Group or a custom URL |
@@ -479,6 +506,7 @@ None. The app makes no calls outside Cribl.
 
 ## Known Limitations
 
+* Migrate from another tool (Exabeam, Grafana, Elastic, Datadog, Databricks, Cortex XSIAM and Any API) follows each vendor's published API and Cribl's Generic HTTP provider rules, and is tested against an in-memory Cribl; it has not been run against those tools yet, so use Test query first. Databricks statements over 50 seconds are cancelled and return nothing. XSIAM XQL reads at most 1,000 results per query (chunks that find more are split) and needs a Standard API key (Advanced keys sign each call and aren't supported). Datadog metrics come at the rollup Datadog picks for the window. Tokens the tool hands out that expire (Exabeam, Sentinel) are fetched by Cribl's provider sign-in.
 * Migrate from Splunk is built and tested against an in-memory Cribl, not yet against a live Splunk search head, and Connect to Splunk's provider create hasn't run on a live workspace yet. Job and pages depends on Cribl's Generic HTTP provider taking `${sid}`, `${offset}` and `${count}` in a GET URL. Splunk jobs left by a run expire on their own (`timeout`); the app doesn't delete them.
 * Retrying a Direct to Stream chunk that failed part-way can deliver some of its events twice. The Lake cache avoids this.
 * Cribl Search does not always report a result count, for example for send-only queries. Those chunks can't be flagged for the row limit.
@@ -531,6 +559,10 @@ The dataset's Generic HTTP provider uses a variable the query doesn't set, so Cr
 ### Migrate from Splunk: "Splunk didn't return a search job id (sid)"
 
 The job dataset's endpoint didn't answer with a job. Check it is `POST /services/search/jobs` with `output_mode=json` and an empty data field, and that the token can run searches. Test query shows the error before a run starts.
+
+### Migrate from another tool: Test query returns nothing or an error
+
+Open **Advanced: how the app reads …** in the panel to see the provider's endpoints, then check the address (region or site), the key's scopes, and the query in the tool's own language. A 401 or 403 means the key; **Change** re-enters it. If every chunk returns the same events, the endpoint doesn't take the time range: for a custom API, put `${startTime}` and `${endTime}` in the path or body.
 
 ### Migrate from Splunk: chunks are flagged "Splunk found N events; M came through"
 
@@ -634,6 +666,7 @@ shared/       TypeScript shared by the UI, the backend and the tests
   limits.ts     Which deliveries the row limit cuts off, the API limit per request, which re-runs are safe
   httpProvider.ts  Generic HTTP providers: endpoint arguments, missing time arguments, the window-end stamp check
   splunk.ts     Migrate from Splunk: SPL, the oneshot and job-and-pages queries, sid and status readers, the Splunk endpoints
+  vendors.ts    Migrate from another tool: the catalog (Exabeam, Grafana, Elastic, Datadog, Databricks, XSIAM, Any API), provider and dataset bodies, run queries
   splunkSetup.ts  Connect to Splunk: the provider and datasets the app creates, the index list, SPL from picks
   datasetKinds.ts  Dataset kinds by type, and the provider label
   optimize.ts   Query tips from syntax and the size scan
@@ -721,7 +754,7 @@ npm run package    # build and pack build/search-splitter-<version>.tgz (bumps t
 |---|---|
 | App Name | Search Splitter |
 | App ID | search-splitter |
-| Version | 1.3.33 |
+| Version | 1.3.34 |
 | Author | David Maislin & Kevin Morris |
 | Support Model | community-built |
 | Support Label | Community Built |

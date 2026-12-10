@@ -52,6 +52,7 @@ import { engineSizingGuide, recommendEngineSize } from '../engineSizing.js';
 import { ENGINE_ID } from '../query.js';
 import { SPLUNK_ONESHOT_LIMIT, splunkRunQuery } from '../splunk.js';
 import { connectedConfig, splunkDatasetId } from '../splunkSetup.js';
+import { VENDORS, datasetIdFor, providerId, resolve as resolveVendor, vendorProblems, vendorRunParts } from '../vendors.js';
 import { ENGINE_SIZES, ENGINE_SIZE_INFO, type EngineSize } from '../types.js';
 import type { CommandType, EngineKind, Run, RunConfig, Settings } from '../types.js';
 import { configFromSpec, parseChunk, parseTime, SPEC_DELIVERIES, type RunSpec } from './spec.js';
@@ -214,6 +215,18 @@ const SPEC_SCHEMA: Json = {
       },
       required: ['mode', 'spl'],
     },
+    vendor: {
+      type: 'object',
+      description: `Migrate from another tool through the app's own connection (New run's Migrate from … goal, Connect). Give this instead of query: the app builds the query, the per-call limit and, for Cortex XSIAM XQL, the job settings. Tools (vendor id: backend ids: stream ids): ${VENDORS.filter((v) => v.id !== 'custom').map((v) => `${v.id}: ${v.backends.map((b) => `${b.id} [${b.streams.map((x) => x.id).join(', ')}]`).join('; ')}`).join(' | ')}.`,
+      properties: {
+        vendor: { type: 'string' },
+        backend: { type: 'string', description: 'Only for tools with several (grafana: loki, prometheus, tempo). Default the first.' },
+        stream: { type: 'string', description: 'What to copy (logs, spans, metrics…). Default the first.' },
+        query: { type: 'string', description: 'In the tool\'s own language, without a time range: Exabeam filter, LogQL, PromQL, TraceQL, Lucene, Datadog search, a Databricks table or SELECT, XQL, NRQL, Log Analytics KQL…' },
+        params: { type: 'object', description: 'The stream\'s other arguments: esIndex, esTimeField (elastic, opensearch), promStep (grafana prometheus), dbWarehouse, dbTimeColumn (databricks), nrAccount (newrelic), laWorkspace (sentinel), lsRepo (logscale).' },
+      },
+      required: ['vendor', 'query'],
+    },
     sourceLimit: { type: 'number', description: 'Generic HTTP API sources only: most events the API returns per call when it cannot page (Exabeam Search API: 3000). Chunks are sized under it; a chunk returning that many is marked cut off.' },
     retries: { type: 'number' },
     timeoutMinutes: { type: 'number' },
@@ -328,10 +341,23 @@ async function planRun(ctx: ToolContext, args: Json): Promise<Plan | ToolOutcome
     }
     spec = { ...spec, query: splunkRunQuery(s), sourceLimit: s.mode === 'oneshot' ? spec.sourceLimit || SPLUNK_ONESHOT_LIMIT : undefined };
   }
+  if (spec && typeof spec === 'object' && spec.vendor) {
+    // Migrate from another tool: the app's own connection (New run's Connect) builds everything.
+    const r = resolveVendor(spec.vendor);
+    if (!r.vendor || !r.backend || !r.stream) return fail(`Unknown tool or stream: ${JSON.stringify(spec.vendor)}. Tools: ${VENDORS.map((v) => v.id).join(', ')}.`);
+    const pid = providerId(r.vendor, r.backend);
+    const ids = new Set((await ctx.api.searchDatasets().catch(() => [])).map((d) => d.id));
+    if (!ids.has(datasetIdFor(pid, r.stream.id))) return fail(`No ${r.vendor.name} connection yet: ask the user to open New run, choose Migrate from ${r.vendor.generic ? 'another tool (any API)' : r.vendor.name} and press Connect (address and sign-in). The app then creates ${pid}.`);
+    const v = { ...spec.vendor, backend: r.backend.id, stream: r.stream.id, provider: pid };
+    const problems = vendorProblems(v);
+    if (problems.length) return fail(problems.join(' '));
+    const parts = vendorRunParts(v);
+    spec = { ...spec, vendor: v, query: parts.query, ...(parts.splunk ? { splunk: parts.splunk } : {}), sourceLimit: parts.sourceLimit };
+  }
   if (!spec || typeof spec !== 'object' || typeof spec.query !== 'string') return fail('Give spec with at least query and earliest.');
   // Generic HTTP API sources: Cribl doesn't fill the API's time arguments, so add the provider's
   // missing ones as {{earliest}}/{{latest}} before anything measures (each chunk then asks for its own window).
-  const http = spec.splunk ? [] : await httpDatasets(ctx, spec.query);
+  const http = spec.splunk || spec.vendor ? [] : await httpDatasets(ctx, spec.query);
   let timeArgsAdded: string | undefined;
   for (const d of http) {
     const a = await httpDatasetCheck(ctx, d, spec.query);
@@ -354,6 +380,8 @@ async function planRun(ctx: ToolContext, args: Json): Promise<Plan | ToolOutcome
     if (typeof args.events === 'number' && args.events >= 0) {
       est = { rate: args.events / range, events: args.events, bytes: typeof args.bytes === 'number' ? args.bytes : undefined, peak: 1, coverage: 1 };
       estimateNote = 'Using the event count you gave.';
+    } else if (spec.vendor) {
+      estimateNote = `Not estimated: each sample would call ${spec.vendor.vendor}'s API. Give events (from the tool's own count) to size chunks under its per-call limit; chunks that reach it are split.`;
     } else if (spec.splunk) {
       estimateNote = spec.splunk.mode === 'oneshot'
         ? 'Not estimated (a oneshot call stops at 50,000 events). Chunks that return 50,000 are marked cut off. Give events (from Splunk: | tstats count where index=…) to size chunks under the limit.'
@@ -367,7 +395,7 @@ async function planRun(ctx: ToolContext, args: Json): Promise<Plan | ToolOutcome
   const exportKind = delivery === 'export-lake' ? 'lake' : delivery === 'export-search' ? 'search' : undefined;
   // Generic HTTP API sources: no time estimate from the window (a call's time follows what it returns),
   // and chunks sized under the API's limit per request when the spec gives one.
-  const sourceLimit = (http.length || spec.splunk) && spec.sourceLimit && spec.sourceLimit > 0 ? spec.sourceLimit : undefined;
+  const sourceLimit = (http.length || spec.splunk || spec.vendor) && spec.sourceLimit && spec.sourceLimit > 0 ? spec.sourceLimit : undefined;
   let recommendation: string | undefined;
   let size = parseChunk(spec.chunk);
   if (!size && earliest !== undefined && latest !== undefined && latest > earliest) {
@@ -423,7 +451,10 @@ async function planRun(ctx: ToolContext, args: Json): Promise<Plan | ToolOutcome
       ? `Chunks are sized so the busiest stays at half of the API's ${num(sourceLimit)} events per request; a chunk that returns ${num(sourceLimit)} is marked as cut off by the API${built.config && retrySafe({ config: built.config }) ? ' and split' : ''}.`
       : `${http.map((d) => d.id).join(', ')} ${http.length > 1 ? 'are Generic HTTP API datasets' : 'is a Generic HTTP API dataset'}. If the API returns at most N events per call and can't page (Exabeam's Search API: 3,000), give spec.sourceLimit so chunks stay under it; otherwise the API silently cuts chunks off. Search time isn't estimated for HTTP APIs.`);
   }
-  if (spec.splunk) {
+  if (spec.vendor) {
+    const r = resolveVendor(spec.vendor);
+    plan.warnings.push(`Migrate from ${r.vendor?.name}: ${r.stream?.note ?? ''} The query was built from the user's ${r.stream?.query?.label ?? 'settings'}; it was not run against ${r.vendor?.name} yet, so suggest Test query in New run (or a short run) first.`);
+  } else if (spec.splunk) {
     plan.warnings.push(spec.splunk.mode === 'oneshot'
       ? `Migrate from Splunk, oneshot: each chunk is one call to ${spec.splunk.dataset}, at most ${num(SPLUNK_ONESHOT_LIMIT)} events; Verify counts asks Splunk to count each window.`
       : `Migrate from Splunk, job and pages: each chunk starts a Splunk search job on ${spec.splunk.dataset}, waits for it${spec.splunk.statusDataset ? ` (${spec.splunk.statusDataset})` : ''}, then reads ${spec.splunk.resultsDataset} a page at a time. Keep parallel searches at a time within the Splunk role's search quota (srchJobsQuota).`);

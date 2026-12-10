@@ -31,8 +31,8 @@ describe('the provider and datasets', () => {
   it('has five endpoints in Cribl\'s shape, with the Authorization header', () => {
     expect(body).toMatchObject({ id: SPLUNK_PROVIDER_ID, type: 'api_http', authenticationMethod: 'none', paginationMethod: 'none' });
     expect(body.availableEndpoints.map((e) => [e.name, e.method])).toEqual([['oneshot', 'POST_BODY'], ['job', 'POST_BODY'], ['status', 'GET'], ['results', 'GET'], ['indexes', 'GET']]);
-    for (const e of body.availableEndpoints) expect(e.headers).toContainEqual({ name: 'Authorization', value: 'Bearer t0k' });
-    expect(body.availableEndpoints[0].headers).toContainEqual({ name: 'Content-Type', value: 'application/x-www-form-urlencoded' });
+    for (const e of body.availableEndpoints) expect(e.headers).toContainEqual({ name: 'Authorization', value: "'Bearer t0k'" });
+    expect(body.availableEndpoints[0].headers).toContainEqual({ name: 'Content-Type', value: "'application/x-www-form-urlencoded'" });
     expect(body.availableEndpoints[3].url).toBe('https://splunk.example.com:8089/services/search/v2/jobs/${sid}/results?output_mode=json&offset=${offset}&count=${count}');
     expect(body.availableEndpoints[4]).toMatchObject({ url: 'https://splunk.example.com:8089/services/data/indexes?output_mode=json&count=0', dataField: 'entry' });
   });

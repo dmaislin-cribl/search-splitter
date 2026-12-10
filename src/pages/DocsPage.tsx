@@ -113,7 +113,7 @@ export default function DocsPage() {
         <h3 id="page-runs">Runs</h3>
         <p>
           The home page. Cards show runs going now (and chunks left), runs that need attention, Lake cache runs ready to send, and
-          events moved. <em>Start from a goal</em> lists six common jobs, each opening New run with the delivery chosen. On New run the goals are tiles
+          events moved. <em>Start from a goal</em> lists six common jobs, each opening New run with the delivery chosen, and <em>Migrate from another tool</em> has one per tool (Splunk, Exabeam, Grafana, Elastic, Datadog, Databricks, Cortex XSIAM, Any API). On New run, and in Welcome&apos;s How it works, the goals are tiles
           that say which delivery each one uses; picking one explains it underneath: what it does, why you&apos;d choose it, what to
           watch for and what is left afterwards. The Delivery choice and Welcome&apos;s example run show the same explanation. The table
           lists every run with status, progress, delivery, time range and events. Filter by text or status, open a run, use the row
@@ -779,7 +779,7 @@ export default function DocsPage() {
 
         <h3 id="splunk">Migrating from Splunk</h3>
         <p>
-          New run → Start from a goal → <em>Migrate from Splunk</em> copies Splunk data chunk by chunk without a Splunk migration
+          New run → Migrate from another tool → <em>Migrate from Splunk</em> copies Splunk data chunk by chunk without a Splunk migration
           service. First say where the data is: <strong>In Splunk</strong> (hot, warm or cold buckets, or DDAA data restored to the search
           head) or <strong>Archived to S3</strong> (DDSS or SmartStore buckets, read through an S3 dataset with the Splunk partitioning type).
         </p>
@@ -804,6 +804,33 @@ export default function DocsPage() {
           and Direct to Stream reads the same page again. Pick the chunk size yourself in this mode. You can also use Generic HTTP datasets
           you set up yourself (the endpoints are listed). Keep parallel searches at a time within the Splunk role&apos;s search quota
           (<code>srchJobsQuota</code>); Splunk Cloud needs REST API access and Cribl Cloud&apos;s addresses allowed on port 8089.
+        </p>
+
+        <h3 id="vendors">Migrating from other tools</h3>
+        <p>
+          New run → <em>Migrate from another tool</em> has a tile for <strong>Exabeam</strong> (events, alerts, cases),
+          <strong> Grafana</strong> (Loki logs with LogQL, Prometheus or Mimir metrics with PromQL, Tempo traces with TraceQL),
+          <strong> Elastic</strong> (documents in an index, with a Lucene query), <strong>Datadog</strong> (logs, spans, metrics, events,
+          audit), <strong>Databricks</strong> (rows of a table or SQL query) and <strong>Cortex XSIAM</strong> (XQL over any dataset;
+          alerts, incidents, audit). <em>Any API</em> covers New Relic (NRQL), Microsoft Sentinel (Log Analytics KQL), Falcon LogScale,
+          OpenSearch, Graylog, Jaeger, and <em>Another API (custom)</em> for any JSON API that takes a time range.
+        </p>
+        <p>
+          Same three steps as Splunk. <strong>1. Connect</strong> (once): the address, region or site and a key. The app lists what it
+          will create and waits for you: one Generic HTTP API provider, <code>search_splitter_&lt;tool&gt;</code>, and one dataset per kind
+          of data. Keys stay in the provider in Cribl; the app keeps no copy. <strong>2. What to copy</strong>: the kind of data and a
+          query in the tool&apos;s own language; the app builds the KQL query from it (read-only in the Data step). <strong>Where it lands</strong>
+          is step 4. Each chunk asks for its own window and keeps each event&apos;s own time. Chunks are sized under each API&apos;s limit per
+          call (Exabeam 3,000; Elastic 10,000; Datadog logs 5,000; XSIAM alerts 100) and a chunk that reaches it is flagged and split where
+          that is safe.
+        </p>
+        <p>
+          For a custom API give the endpoint path with <code>${'{'}startTime{'}'}</code>, <code>${'{'}endTime{'}'}</code> and optionally
+          <code> ${'{'}query{'}'}</code>, the method and body, where the events are in the response, the time format, the event time field
+          and the most events per call. XSIAM&apos;s XQL starts a query per chunk, waits for it and reads up to 1,000 results (chunks that find
+          more are split first). Databricks statements must finish within 50 seconds. These connectors follow each vendor&apos;s API docs and
+          haven&apos;t been run against the tools yet: use <em>Test query</em> before a long run. <em>Advanced: how the app reads …</em> lists the
+          endpoints.
         </p>
 
         <h3>Re-partitioning by hour</h3>

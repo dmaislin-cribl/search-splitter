@@ -68,7 +68,8 @@ export default function FlowDiagram({ model, selected, onSelect, showSteps, badg
           },
         }
       : {};
-  const label = (step: FlowStepId) => `${FLOW_STEPS.indexOf(step) + 1}. ${STEP_TITLE[step]}: ${STATE_WORD[m.steps[step].state]}. ${m.steps[step].detail}`;
+  // Each box is named by an SVG <title> that starts with its visible title (WCAG 2.5.3) and also shows on hover; the drawing inside is hidden.
+  const label = (step: FlowStepId) => `${STEP_TITLE[step]}, step ${FLOW_STEPS.indexOf(step) + 1}: ${STATE_WORD[m.steps[step].state]}. ${m.steps[step].detail}`;
   const stepClass = (step: FlowStepId) =>
     `flow-step fs-${step} is-${m.steps[step].state}${selected === step ? ' is-selected' : ''}${interactive ? ' is-button' : ''}`;
   const live = (step: FlowStepId) => m.steps[step].state === 'active';
@@ -80,17 +81,19 @@ export default function FlowDiagram({ model, selected, onSelect, showSteps, badg
     const n = FLOW_STEPS.indexOf(step) + 1;
     const p = s.progress;
     return (
-      <g className={stepClass(step)} {...btn(step)} aria-label={label(step)}>
+      <g className={stepClass(step)} {...btn(step)}>
+        <title>{label(step)}</title>
         <rect className="flow-ring" x={x - 5} y={TOP - 5} width={w + 10} height={H + 10} rx={16} />
         <rect className="flow-box" x={x} y={TOP} width={w} height={H} rx={12} />
         <rect className="flow-head" x={x} y={TOP} width={w} height={44} rx={12} />
         <rect className="flow-head" x={x} y={TOP + 30} width={w} height={14} />
         <circle className="flow-badge" cx={x + 22} cy={TOP + 22} r={12} />
-        <text className="flow-badge-n" x={x + 22} y={TOP + 26.5} textAnchor="middle">{BADGE_MARK[s.state] ?? n}</text>
+        <text className="flow-badge-n" aria-hidden="true" x={x + 22} y={TOP + 26.5} textAnchor="middle">{BADGE_MARK[s.state] ?? n}</text>
         <text className="flow-head-text" x={x + 42} y={TOP + 27}>{STEP_TITLE[step]}</text>
-        {children}
+        {/* The drawing inside repeats what the label says (state and detail), so it is hidden from the accessible name. */}
+        <g aria-hidden="true">{children}</g>
         {p !== undefined && s.state !== 'skipped' && (
-          <g>
+          <g aria-hidden="true">
             <rect className="flow-track" x={x + 14} y={TOP + H - 20} width={w - 28} height={6} rx={3} />
             <rect className="flow-fill" x={x + 14} y={TOP + H - 20} width={Math.max(p > 0 ? 6 : 0, (w - 28) * p)} height={6} rx={3} />
           </g>
@@ -278,14 +281,14 @@ export default function FlowDiagram({ model, selected, onSelect, showSteps, badg
             {arrow('run', 'check')}
             {arrow('check', 'deliver')}
   
-            <g className={stepClass('notify')} {...btn('notify')} aria-label={label('notify')}>
+            <g className={stepClass('notify')} {...btn('notify')}>
+              <title>{`${label('notify')}${m.notifyAll.length > 0 ? `. Notify: ${m.notifyAll.join('; ')}` : ''}`}</title>
               <line className="flow-line" x1={BOX.deliver.x + 99} y1={TOP + H + 2} x2={BOX.deliver.x + 99} y2={NOTIFY_Y - 6} markerEnd="url(#flow-arrow)" aria-hidden="true" />
               <rect className="flow-ring" x={BOX.plan.x - 5} y={NOTIFY_Y - 5} width={BOX.deliver.x + BOX.deliver.w - BOX.plan.x + 10} height={54} rx={14} />
               <rect className="flow-box" x={BOX.plan.x} y={NOTIFY_Y} width={BOX.deliver.x + BOX.deliver.w - BOX.plan.x} height={44} rx={10} />
               <circle className="flow-badge" cx={BOX.plan.x + 24} cy={NOTIFY_Y + 22} r={12} />
-              <text className="flow-badge-n" x={BOX.plan.x + 24} y={NOTIFY_Y + 26.5} textAnchor="middle">{BADGE_MARK[m.steps.notify.state] ?? 6}</text>
-              {m.notifyAll.length > 0 && <title>{`Notify: ${m.notifyAll.join('; ')}`}</title>}
-              <text className="flow-pill-text" x={BOX.plan.x + 46} y={NOTIFY_Y + 27}>{m.notifyLine}</text>
+              <text className="flow-badge-n" aria-hidden="true" x={BOX.plan.x + 24} y={NOTIFY_Y + 26.5} textAnchor="middle">{BADGE_MARK[m.steps.notify.state] ?? 6}</text>
+              <text className="flow-pill-text" aria-hidden="true" x={BOX.plan.x + 46} y={NOTIFY_Y + 27}>{m.notifyLine}</text>
             </g>
           </svg>
         </div>

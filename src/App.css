@@ -493,3 +493,8 @@ button.flow-steps-btn:focus-visible { outline: 2px solid token('color.border.foc
 .popout-root { padding: token('spacing.md'); }
 .popout-blocked { margin-block-end: token('spacing.sm'); }
 .popout-note { padding-block: token('spacing.sm'); }
+
+/* New run's stepper: six steps with subtitles are wider than a 1024px window. Let it scroll inside
+   its panel instead of widening the page (found with the dev-tools audit, 1.3.34). */
+.stepper-fit { position: relative; max-width: 100%; overflow-x: auto; }
+.stepper-fit > * { min-width: max-content; }

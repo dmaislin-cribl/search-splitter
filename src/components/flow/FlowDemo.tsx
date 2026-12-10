@@ -1,6 +1,9 @@
 import { BooleanPillter, Button, Pill, Text, ToggleButtonGroup, type Key } from '@capra/core';
 import { Pause, Play, Reload } from '@capra/icons';
 import { useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import GoalTiles from '../GoalTiles';
+import { TEMPLATES, type Template } from '../../lib/templates';
 import {
   DEMO_DATASETS, DEMO_DEFAULTS, demoModel, METHOD_LABEL, STEP_TITLE, stepExplanation, type DemoChoices, type FlowMethod, type FlowStepId,
 } from '../../../shared/flowModel';
@@ -24,6 +27,17 @@ interface Props {
   periodMs?: number;
   /** Lets the user minimize the demo (remembered per user under this key). */
   collapseKey?: string;
+  /** Pick a goal, exactly as New run lists them (Welcome), instead of a delivery method. */
+  goals?: boolean;
+}
+
+/** Made-up source names for a goal's demo, so a migration shows where it reads from. */
+function goalDatasets(t: Template): string[] | undefined {
+  if (t.id === 'splunk') return ['splunk_oneshot'];
+  if (t.vendor === 'api') return ['search_splitter_api_logs'];
+  if (t.vendor) return [`search_splitter_${t.vendor}_logs`];
+  if (t.id === 'repartition') return ['security_lake'];
+  return undefined;
 }
 
 const one = (k: Set<Key>) => String([...k][0]);
@@ -33,7 +47,9 @@ const one = (k: Set<Key>) => String([...k][0]);
  * datasets, range, chunk size and parallel searches at a time, and the diagram redraws; click a step to read
  * what it does for that method.
  */
-export default function FlowDemo({ method = DEMO_DEFAULTS.method, fixed, controls, periodMs = 16_000, collapseKey }: Props) {
+export default function FlowDemo({ method = DEMO_DEFAULTS.method, fixed, controls, periodMs = 16_000, collapseKey, goals }: Props) {
+  const navigate = useNavigate();
+  const [goal, setGoal] = useState<Template | undefined>(goals ? TEMPLATES.find((t) => t.delivery === method) : undefined);
   const view = usePanelView(collapseKey ?? 'flow:demo');
   const collapsed = !!collapseKey && view.collapsed;
   const ref = useRef<HTMLDivElement>(null);
@@ -71,7 +87,15 @@ export default function FlowDemo({ method = DEMO_DEFAULTS.method, fixed, control
   // A week of 1-hour chunks is fine; a year of hours is 8,760 chunks, still drawn as grouped squares.
   return (
     <div className="stack-md" ref={ref}>
-      {!fixed && !collapsed && (
+      {!fixed && !collapsed && goals && (
+        <>
+          <Text variant="body-sm-semibold" color="subtle">Start from a goal</Text>
+          <GoalTiles name="demo-goal" value={goal?.id ?? ''} onChange={(t) => { setGoal(t); set({ method: t.delivery, ...(goalDatasets(t) ? { datasets: goalDatasets(t)! } : { datasets: DEMO_DEFAULTS.datasets }) }); }} />
+          <DeliveryExplainer method={c.method} {...(goal ? { goal } : {})} />
+          {goal && <div className="row"><Button variant="secondary" onClick={() => navigate('/runs/new', { state: { template: goal.id } })}>{`Start ${goal.title} in New run`}</Button></div>}
+        </>
+      )}
+      {!fixed && !collapsed && !goals && (
         <>
           <DeliveryTiles value={c.method} onChange={(m) => set({ method: m })} />
           <DeliveryExplainer method={c.method} />
@@ -82,7 +106,7 @@ export default function FlowDemo({ method = DEMO_DEFAULTS.method, fixed, control
           <div className="stack-xs">
             <Text variant="body-sm-semibold">1. Datasets</Text>
             <div className="row-tight">
-              {DEMO_DATASETS.map((d) => (
+              {[...new Set([...c.datasets.filter((d) => !(DEMO_DATASETS as readonly string[]).includes(d)), ...DEMO_DATASETS])].map((d) => (
                 <BooleanPillter key={d} label={d} checked={c.datasets.includes(d)}
                   onPress={() => set({ datasets: c.datasets.includes(d) ? c.datasets.filter((x) => x !== d) : [...c.datasets, d] })} />
               ))}

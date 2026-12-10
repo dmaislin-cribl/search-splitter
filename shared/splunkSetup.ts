@@ -7,9 +7,10 @@
 // dataField?, headers: [{name, value}]}]}; PATCH /dataset-providers/:id takes a partial provider;
 // a dataset is POST /m/default_search/search/datasets {id, type: 'api_http', provider,
 // enabledEndpoints: [name]}. Secrets are masked when read back, so a change asks for the token again.
-// Not yet run against a live workspace.
+// Header values are JS expressions (Cribl source: "should evaluate headers as js expressions").
 
 import { splunkEndpoints, type SplunkConfig, type SplunkEndpointRole } from './splunk.js';
+import { jsString } from './vendors.js';
 
 export const SPLUNK_PROVIDER_ID = 'search_splitter_splunk';
 export const SPLUNK_DATASET_PREFIX = 'search_splitter_splunk_';
@@ -52,7 +53,9 @@ export function authProblem(a: SplunkAuth): string | undefined {
 
 /** The provider the app creates (or updates) for a search head. */
 export function splunkProviderBody(host: string, auth: SplunkAuth) {
-  const authorization = { name: 'Authorization', value: authHeader(auth) };
+  // Cribl evaluates header values as JavaScript (a real provider's key header is 'abc…', quoted), so
+  // each value is written as a string literal. 1.3.33 wrote them bare, which Cribl can't evaluate.
+  const authorization = { name: 'Authorization', value: jsString(authHeader(auth)) };
   return {
     id: SPLUNK_PROVIDER_ID,
     type: 'api_http',
@@ -65,7 +68,7 @@ export function splunkProviderBody(host: string, auth: SplunkAuth) {
       url: e.url,
       ...(e.body ? { body: e.body } : {}),
       ...(e.dataField ? { dataField: e.dataField } : {}),
-      headers: e.method === 'POST_BODY' ? [{ name: 'Content-Type', value: 'application/x-www-form-urlencoded' }, authorization] : [authorization],
+      headers: e.method === 'POST_BODY' ? [{ name: 'Content-Type', value: jsString('application/x-www-form-urlencoded') }, authorization] : [authorization],
     })),
   };
 }

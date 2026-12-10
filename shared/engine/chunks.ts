@@ -4,7 +4,7 @@ import { isUnstarted, launchOrder, leafChunks, splitChunk } from '../chunking.js
 import { isStalled, launchAllowance, progressDue, recordProgress, tuneFlow } from '../flow.js';
 import { keptResultsCapCount, retrySafe, rowLimitApplies, sourceCapped } from '../limits.js';
 import { chunkQuery, newCacheTag, writesAsItRuns } from '../query.js';
-import { readSid, readStatus, runPageSize } from '../splunk.js';
+import { jobTool, readSid, readStatus, runPageSize } from '../splunk.js';
 import type { Chunk, Run, RunStatus } from '../types.js';
 import { type EngineDeps, LAUNCH_GRACE_MS, MAX_POLL_ERRORS, type PollErrors, backoffMs, errMessage, failAttempt, isQueryError, log, permissionFailure, permissionHint, queryErrorText } from './core.js';
 
@@ -229,50 +229,62 @@ async function splunkControlDone(run: Run, c: Chunk, deps: EngineDeps): Promise<
   const now = deps.now();
   const st = c.splunk!;
   const s = run.config.splunk!;
+  const tool = jobTool(s);
+  const xsiam = s.api === 'xsiam';
   let rows: Record<string, unknown>[] = [];
   try {
     rows = (await deps.api.results(c.jobId!, 5)).rows;
   } catch (e) {
-    failAttempt(run, c, now, `Could not read the Splunk ${st.phase === 'job' ? 'search job id' : 'job status'}: ${errMessage(e)}`, true);
+    failAttempt(run, c, now, `Could not read the ${tool} ${st.phase === 'job' ? (xsiam ? 'query id' : 'search job id') : 'job status'}: ${errMessage(e)}`, true);
     return;
   }
   const next = (phase: 'wait' | 'page', notBefore?: number) => {
     st.phase = phase;
     c.status = 'pending';
-    c.jobStatus = phase === 'wait' ? 'waiting for Splunk' : 'reading pages';
+    c.jobStatus = phase === 'wait' ? `waiting for ${tool}` : 'reading pages';
     delete c.jobId;
     if (notBefore) c.notBefore = notBefore; else delete c.notBefore;
   };
   if (st.phase === 'job') {
     const sid = readSid(rows);
     if (!sid) {
-      failAttempt(run, c, now, `Splunk didn't return a search job id (sid). Check that ${s.dataset} creates a job (POST /services/search/jobs with output_mode=json and no data field).`, true);
+      failAttempt(run, c, now, xsiam
+        ? `XSIAM didn't return a query id. Check the XQL, the API key and its ID (${JSON.stringify(rows[0] ?? {}).slice(0, 300)}).`
+        : `Splunk didn't return a search job id (sid). Check that ${s.dataset} creates a job (POST /services/search/jobs with output_mode=json and no data field).`, true);
       return;
     }
     Object.assign(st, { sid, offset: 0, pages: 0, total: {}, jobs: [], since: now });
-    log(run, now, 'info', `Splunk search job ${sid} started.`, c.id);
+    log(run, now, 'info', `${tool} ${xsiam ? 'XQL query' : 'search job'} ${sid} started.`, c.id);
     next(s.statusDataset ? 'wait' : 'page');
     return;
   }
   const status = readStatus(rows);
   if (!status) {
-    failAttempt(run, c, now, `Could not read the Splunk job's status from ${s.statusDataset}. It should return the job's entry (isDone, resultCount): GET /services/search/v2/jobs/\${sid}?output_mode=json with data field entry.`, true);
+    failAttempt(run, c, now, xsiam
+      ? `Could not read the XSIAM query's status from ${s.statusDataset} (get_query_results should return reply.status).`
+      : `Could not read the Splunk job's status from ${s.statusDataset}. It should return the job's entry (isDone, resultCount): GET /services/search/v2/jobs/\${sid}?output_mode=json with data field entry.`, true);
     return;
   }
   if (status.failed) {
-    failAttempt(run, c, now, `Splunk: ${status.failed}`, true);
+    failAttempt(run, c, now, `${tool}: ${status.failed}`, true);
     return;
   }
   if (!status.done) {
     if (now - (st.since ?? now) > run.config.jobTimeoutMinutes * 60_000) {
-      failAttempt(run, c, now, `Splunk's search job ${st.sid} didn't finish within ${run.config.jobTimeoutMinutes} minutes.`, true);
+      failAttempt(run, c, now, `${tool}'s ${xsiam ? 'query' : 'search job'} ${st.sid} didn't finish within ${run.config.jobTimeoutMinutes} minutes.`, true);
       return;
     }
     next('wait', now + SPLUNK_WAIT_MS);
     return;
   }
   if (status.resultCount !== undefined) st.expected = status.resultCount;
-  log(run, now, 'info', `Splunk finished the search${st.expected !== undefined ? `: ${st.expected.toLocaleString()} events` : ''}; reading them ${runPageSize(run.config).toLocaleString()} at a time.`, c.id);
+  // XSIAM returns at most 1,000 results per query in one read: split a chunk that found more before
+  // reading anything (nothing was delivered yet, so this is always safe).
+  if (xsiam && st.expected !== undefined && st.expected > runPageSize(run.config)) {
+    c.eventCount = st.expected;
+    if (trySplit(run, c, now, 'source')) return;
+  }
+  log(run, now, 'info', `${tool} finished the ${xsiam ? 'query' : 'search'}${st.expected !== undefined ? `: ${st.expected.toLocaleString()} events` : ''}; reading them ${xsiam ? 'in one call' : `${runPageSize(run.config).toLocaleString()} at a time`}.`, c.id);
   next('page');
 }
 
@@ -298,9 +310,12 @@ function splunkPageDone(run: Run, c: Chunk, now: number): boolean {
   c.eventCount = t.events; c.sentCount = t.sent; c.droppedCount = t.dropped; c.writtenCount = t.written; c.bytesRead = t.bytes; c.eventsScanned = t.scanned;
   for (const k of PAGE_FIELDS) if (c[k] === undefined) delete c[k];
   let more: boolean;
-  if (st.expected !== undefined) more = offset + size < st.expected;
+  const tool = jobTool(run.config.splunk);
+  // XSIAM: one read per query, no offsets.
+  if (run.config.splunk?.api === 'xsiam') more = false;
+  else if (st.expected !== undefined) more = offset + size < st.expected;
   else if (got === undefined) {
-    failAttempt(run, c, now, 'Could not tell how many events the Splunk page had, so the next page is unknown.', retrySafe(run));
+    failAttempt(run, c, now, `Could not tell how many events the ${tool} page had, so the next page is unknown.`, retrySafe(run));
     return true;
   } else more = got >= size;
   if (more) {
@@ -308,7 +323,7 @@ function splunkPageDone(run: Run, c: Chunk, now: number): boolean {
     c.status = 'pending';
     c.jobStatus = 'reading pages';
     delete c.jobId;
-    if (st.pages % 10 === 0) log(run, now, 'info', `Read ${st.pages} pages from Splunk (${(st.offset).toLocaleString()} events so far).`, c.id);
+    if (st.pages % 10 === 0) log(run, now, 'info', `Read ${st.pages} pages from ${tool} (${(st.offset).toLocaleString()} events so far).`, c.id);
     return true;
   }
   const delivered = d === 'lake' ? t.written : d === 'direct' ? t.sent : t.events;
@@ -316,10 +331,10 @@ function splunkPageDone(run: Run, c: Chunk, now: number): boolean {
     c.check = { ...c.check, source: st.expected };
     if (delivered !== undefined && delivered < st.expected) {
       c.maybeTruncated = true;
-      log(run, now, 'warn', `Splunk found ${st.expected.toLocaleString()} events; ${delivered.toLocaleString()} came through its ${st.pages} pages.`, c.id);
+      log(run, now, 'warn', `${tool} found ${st.expected.toLocaleString()} events; ${delivered.toLocaleString()} came through its ${st.pages} ${st.pages === 1 ? 'page' : 'pages'}.`, c.id);
     }
   }
-  log(run, now, 'info', `Read all ${st.pages} ${st.pages === 1 ? 'page' : 'pages'} of Splunk job ${st.sid}${delivered !== undefined ? ` (${delivered.toLocaleString()} events)` : ''}.`, c.id);
+  log(run, now, 'info', `Read all ${st.pages} ${st.pages === 1 ? 'page' : 'pages'} of ${tool} job ${st.sid}${delivered !== undefined ? ` (${delivered.toLocaleString()} events)` : ''}.`, c.id);
   return false;
 }
 

@@ -6,7 +6,8 @@ import { TARGET_SEP } from './store.js';
 import { countChunks, planChunks } from './chunking.js';
 import { checkQuery, validateEventTime, validateExportTarget, validateExtraField, validateSendTarget } from './query.js';
 import { resolveTags, validateTags } from './tags.js';
-import { splunkProblems } from './splunk.js';
+import { jobTool, splunkProblems } from './splunk.js';
+import { vendorProblems } from './vendors.js';
 import { plannedSetups } from './streamRouting.js';
 import { CACHE_DATASET_PREFIX, type EngineKind, type Run, type RunConfig, type RunSummary, type Settings } from './types.js';
 
@@ -45,11 +46,12 @@ export function validateSetup(config: RunConfig, settings: Settings): SetupIssue
   const errors = { push: (...m: string[]) => void out.push(...m.map((message) => ({ step, message }))) };
   if (!config.name.trim()) errors.push('Give the run a name.');
   // Migrate from Splunk builds the query; until its datasets are chosen, splunkProblems says what's missing.
-  if (!(config.splunk && !config.query.trim())) for (const i of checkQuery(config.query, config.delivery)) if (i.level === 'error') errors.push(i.message);
+  if (config.vendor) errors.push(...vendorProblems(config.vendor).filter((m) => !(config.splunk && /XQL|connect/.test(m))));
+  if (!(config.splunk && !config.query.trim()) && !(config.vendor && !config.vendor.provider)) for (const i of checkQuery(config.query, config.delivery)) if (i.level === 'error') errors.push(i.message);
   errors.push(...validateHistory(config));
   if (config.splunk) {
     errors.push(...splunkProblems(config.splunk, { verifyCounts: config.verifyCounts }));
-    if (config.splunk.mode === 'paged' && config.lateRecountMinutes) errors.push('Migrate from Splunk: Recount for late data works with oneshot runs only (a job + pages run counts with each chunk\'s Splunk job).');
+    if (config.splunk.mode === 'paged' && config.lateRecountMinutes) errors.push(config.splunk.api === 'xsiam' ? 'Migrate from Cortex XSIAM: Recount for late data doesn\'t work with XQL runs (each chunk is checked against its own query\'s count).' : `Migrate from ${jobTool(config.splunk)}: Recount for late data works with oneshot runs only (a job + pages run counts with each chunk's Splunk job).`);
   }
   step = 1;
   if (!(config.latest > config.earliest)) errors.push('The end time must be after the start time.');

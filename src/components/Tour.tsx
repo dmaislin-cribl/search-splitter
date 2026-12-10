@@ -22,14 +22,14 @@ export const TOUR_STEPS: TourStep[] = [
     to: '/',
     body: [
       'The Runs page shows what is running, what needs attention, what is ready to send and how many events have moved.',
-      'Start from a goal (for example, backfill to Stream, migrate to Lakehouse or migrate from Splunk) to open New run with the delivery already chosen; New run explains what that delivery does, why to pick it and what it leaves behind. Select runs to delete them, or open one to follow it.',
+      'Start from a goal (for example, backfill to Stream or migrate to Lakehouse), or migrate from another tool (Splunk, Exabeam, Datadog, Elastic and more), to open New run with the delivery already chosen; New run explains what that delivery does, why to pick it and what it leaves behind. Select runs to delete them, or open one to follow it.',
     ],
   },
   {
     title: 'New run, step by step',
     to: '/runs/new',
     body: [
-      'New run walks through five steps: Data, Time and chunks, How it runs, Delivery and checks, and Notify and review. A preview below the step draws your run with your dates and destinations and plays it as an animation; click any box to jump to its step. Start from a goal includes Migrate from Splunk. All on one page, at the top right, shows every setting at once.',
+      'New run walks through five steps: Data, Time and chunks, How it runs, Delivery and checks, and Notify and review. A preview below the step draws your run with your dates and destinations and plays it as an animation; click any box to jump to its step. Start from a goal, or Migrate from another tool: Splunk, Exabeam, Grafana, Elastic, Datadog, Databricks, Cortex XSIAM or any API; you connect once and the app sets up the Cribl side. All on one page, at the top right, shows every setting at once.',
       'In the Data step, write the KQL query, or pick one or more datasets and the app sets dataset="…" for you. Pick several to send all their events to the same destination in one run. Open Fields to choose which fields to keep with | project.',
       'Query tips suggest faster syntax with one-click fixes, Ask Billy writes a query from plain English, and Test query checks the results over a short window at the start of the range. For a Generic HTTP API dataset, the app reads its provider and adds the API\'s time arguments as {{earliest}} and {{latest}} (Undo takes them out): every search fills in its own window.',
     ],

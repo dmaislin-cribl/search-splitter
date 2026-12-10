@@ -2,6 +2,7 @@
 // so the browser and the server-side engine always agree on the shape of a run.
 
 import type { SplunkChunk, SplunkConfig } from './splunk.js';
+import type { VendorConfig } from './vendors.js';
 
 /** Where a run's engine executes. */
 export type EngineKind = 'backend' | 'browser';
@@ -497,6 +498,9 @@ export interface RunConfig {
   /** Migrate from Splunk (shared/splunk.ts): the SPL and the Generic HTTP datasets that read Splunk.
    * oneshot runs use `query` as built from it; paged runs read each chunk's Splunk job a page at a time. */
   splunk?: SplunkConfig;
+  /** Migrate from another tool (shared/vendors.ts): the tool, the kind of data and its query. `query`
+   * (and sourceLimit, or splunk for XSIAM XQL) are built from it; kept to show and re-open the run. */
+  vendor?: VendorConfig;
   autoSplit: boolean;
   /** Smallest chunk auto-split may create, in seconds. */
   minChunkSeconds: number;

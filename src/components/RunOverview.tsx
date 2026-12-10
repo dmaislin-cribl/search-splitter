@@ -153,7 +153,7 @@ export default function RunOverview({ run, next, onOpen }: { run: Run; next: Nex
           <ol className="status-board" aria-label="Run stages">
             {tiles.map((t) => (
               <li key={t.id} className={`status-tile is-${t.state}`}>
-                <button type="button" className="flow-steps-btn" onClick={() => t.open && onOpen(t.open)} aria-label={`${t.title}: ${STATE_WORD[t.state]}. ${t.lines.join('. ')}`}>
+                <button type="button" className="flow-steps-btn" onClick={() => t.open && onOpen(t.open)}>
                   {t.n ? <span className={`flow-steps-n fs-${t.id}`} aria-hidden="true">{t.n}</span> : <span className="flow-steps-n status-extra" aria-hidden="true">•</span>}
                   <div className="stack-xs grow">
                     <div className="row-between">

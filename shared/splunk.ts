@@ -16,6 +16,7 @@
 // Splunk's earliest_time is inclusive and latest_time exclusive, like each chunk's window.
 
 import type { Chunk, RunConfig } from './types.js';
+import { kqlArg, templateValue, xsiamCleanup, XSIAM_LIMIT } from './vendors.js';
 
 export type SplunkMode = 'oneshot' | 'paged';
 
@@ -32,6 +33,9 @@ export interface SplunkParams {
 export const SPLUNK_PARAMS: SplunkParams = { spl: 'query', start: 'startTime', end: 'endTime', sid: 'sid', offset: 'offset', count: 'count' };
 
 export interface SplunkConfig {
+  /** Whose search jobs: Splunk (default) or Cortex XSIAM's XQL (shared/vendors.ts), which starts a
+   * query, waits for it and returns at most 1,000 results in one read (no offsets). */
+  api?: 'xsiam';
   mode: SplunkMode;
   /** SPL without a time range, for example `search index=fw sourcetype=pan:traffic`. */
   spl: string;
@@ -78,8 +82,14 @@ export const SPLUNK_TIME_FIELD = '_splunk_time';
 
 export const params = (s: Pick<SplunkConfig, 'params'>): SplunkParams => ({ ...SPLUNK_PARAMS, ...s.params });
 
+/** The tool whose jobs these are, for messages. */
+export const jobTool = (s: Pick<SplunkConfig, 'api'> | undefined) => (s?.api === 'xsiam' ? 'XSIAM' : 'Splunk');
+const isXsiam = (s: Pick<SplunkConfig, 'api'> | undefined) => s?.api === 'xsiam';
+
 /** Events per page, never above what the page job keeps when the row limit applies. */
-export function pageSize(s: Pick<SplunkConfig, 'pageSize'>, rowCap?: number): number {
+export function pageSize(s: Pick<SplunkConfig, 'pageSize' | 'api'>, rowCap?: number): number {
+  // XSIAM reads a query's results in one call (no offsets): the page is its limit.
+  if (isXsiam(s)) return XSIAM_LIMIT;
   const p = Math.min(SPLUNK_PAGE_MAX, Math.max(1, Math.floor(s.pageSize ?? SPLUNK_PAGE_DEFAULT)));
   return rowCap && rowCap > 0 ? Math.min(p, rowCap) : p;
 }
@@ -128,6 +138,7 @@ export function oneshotQuery(s: SplunkConfig): string {
 
 /** paged: the run's query (what each page searches before the delivery stages). Shown to the user. */
 export function pagedQuery(s: SplunkConfig): string {
+  if (isXsiam(s)) return `${ds(s.resultsDataset ?? '')}${xsiamCleanup()}`;
   return `${ds(s.resultsDataset ?? '')}${cleanupStage()}`;
 }
 
@@ -138,6 +149,7 @@ export function splunkRunQuery(s: SplunkConfig): string {
 
 /** paged, phase job: creates the Splunk search job for the chunk's window. */
 export function jobQuery(s: SplunkConfig): string {
+  if (isXsiam(s)) return `${ds(s.dataset)} ${kqlArg('query', templateValue(s.spl.trim()))} startTime='{{earliest:epoch_ms}}' endTime='{{latest:epoch_ms}}'`;
   const p = params(s);
   return `${ds(s.dataset)} ${arg(p.spl, encodeSpl(splForSearch(s.spl)))} ${p.start}='{{earliest:epoch}}' ${p.end}='{{latest:epoch}}'`;
 }
@@ -149,6 +161,7 @@ export function statusQuery(s: SplunkConfig, sid: string): string {
 
 /** paged, phase page: one page of the job's results, then the run's stages (cleanup included). */
 export function pageQuery(s: SplunkConfig, sid: string, offset: number, size: number): string {
+  if (isXsiam(s)) return `${ds(s.resultsDataset ?? '')} ${arg('sid', sid)}${xsiamCleanup()}`;
   const p = params(s);
   return `${ds(s.resultsDataset ?? '')} ${arg(p.sid, sid)} ${p.offset}='${offset}' ${p.count}='${size}'${cleanupStage()}`;
 }
@@ -197,7 +210,8 @@ export function splunkCountQuery(s: SplunkConfig): string {
 /** The sid in the job phase's result (`{"sid": "…"}`), wherever the provider put it. */
 export function readSid(rows: Record<string, unknown>[]): string | undefined {
   for (const r of rows) {
-    const v = r.sid ?? (r.entry as { name?: unknown }[] | undefined)?.[0]?.name ?? r.name;
+    // Splunk: {sid} or an entry; XSIAM start_xql_query: {reply: "<query id>"}.
+    const v = r.sid ?? (r.entry as { name?: unknown }[] | undefined)?.[0]?.name ?? r.name ?? r.reply;
     if (typeof v === 'string' && v.trim()) return v.trim();
   }
   return undefined;
@@ -216,6 +230,14 @@ export function readStatus(rows: Record<string, unknown>[]): SplunkJobStatus | u
     const entry = Array.isArray(r0.entry) ? (r0.entry[0] as Record<string, unknown>) : r0;
     const c = (entry?.content as Record<string, unknown> | undefined) ?? entry ?? {};
     const get = (k: string) => c[k] ?? (r0 as Record<string, unknown>)[`content.${k}`] ?? (r0 as Record<string, unknown>)[k];
+    // XSIAM get_query_results (data field reply): {status: PENDING|SUCCESS|FAIL, number_of_results}.
+    const xs = String(get('status') ?? '').toUpperCase();
+    if (/^(PENDING|SUCCESS|PARTIAL_SUCCESS|FAIL|FAILED|CANCELED|CANCELLED)$/.test(xs)) {
+      const n = Number(get('number_of_results'));
+      const bad = /^(FAIL|FAILED|CANCELED|CANCELLED)$/.test(xs);
+      const err = (get('error') as { message?: string } | string | undefined);
+      return { done: xs !== 'PENDING', ...(bad ? { failed: (typeof err === 'string' ? err : err?.message) || `XSIAM reports the query ${xs.toLowerCase()}.` } : {}), ...(Number.isFinite(n) ? { resultCount: n } : {}) };
+    }
     const state = String(get('dispatchState') ?? '').toUpperCase();
     const isDone = get('isDone');
     if (isDone === undefined && !state) continue;
@@ -273,6 +295,12 @@ export function isSplunkUrl(url: string | undefined): boolean {
 /** Problems with a Splunk setup, for validateSetup. */
 export function splunkProblems(s: SplunkConfig, opts: { verifyCounts?: boolean } = {}): string[] {
   const out: string[] = [];
+  if (isXsiam(s)) {
+    if (!s.spl.trim()) out.push('Migrate from Cortex XSIAM: enter the XQL query.');
+    if (/\b(timeframe|_time\s*(>|<|>=|<=)|config\s+timeframe)/i.test(s.spl)) out.push('Migrate from Cortex XSIAM: take the time filter out of the XQL. Each chunk passes its own window.');
+    if (!s.dataset || !s.resultsDataset) out.push('Migrate from Cortex XSIAM: connect to XSIAM first (step 1 of the panel).');
+    return out;
+  }
   if (!s.spl.trim()) out.push('Migrate from Splunk: choose what to copy (one or more indexes, or your own Splunk search).');
   if (/\b(earliest|latest)\s*=/i.test(s.spl)) out.push('Migrate from Splunk: take earliest= and latest= out of the SPL. Each chunk passes its own window.');
   if (!s.dataset) out.push('Migrate from Splunk: connect to Splunk (or, under Advanced, choose your own Splunk datasets).');
@@ -300,16 +328,17 @@ interface Runner {
 export async function testPaged(api: Runner, s: SplunkConfig, earliest: number, latest: number, limit = 20, waitMs = 120_000, sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))): Promise<{ rows: Record<string, unknown>[]; sid: string; expected?: number }> {
   const job = await api.runAndWait(jobQuery(s), earliest, latest, 5, waitMs);
   const sid = readSid(job.rows);
-  if (!sid) throw new Error(`Splunk didn't return a search job id (sid) from ${s.dataset}. Check that its endpoint creates a job (POST /services/search/jobs, output_mode=json, no data field).`);
+  const tool = jobTool(s);
+  if (!sid) throw new Error(isXsiam(s) ? `XSIAM didn't return a query id from ${s.dataset}. Check the API URL, the key and its ID, and the XQL (job rows: ${JSON.stringify(job.rows[0] ?? {}).slice(0, 300)}).` : `Splunk didn't return a search job id (sid) from ${s.dataset}. Check that its endpoint creates a job (POST /services/search/jobs, output_mode=json, no data field).`);
   let expected: number | undefined;
   if (s.statusDataset) {
     const t0 = Date.now();
     for (;;) {
       const st = readStatus((await api.runAndWait(statusQuery(s, sid), earliest, latest, 5, waitMs)).rows);
-      if (!st) throw new Error(`Could not read the Splunk job's status from ${s.statusDataset} (it should return the job's entry: isDone, resultCount).`);
-      if (st.failed) throw new Error(`Splunk: ${st.failed}`);
+      if (!st) throw new Error(`Could not read the ${tool} job's status from ${s.statusDataset}${isXsiam(s) ? '' : ' (it should return the job\'s entry: isDone, resultCount)'}.`);
+      if (st.failed) throw new Error(`${tool}: ${st.failed}`);
       if (st.done) { expected = st.resultCount; break; }
-      if (Date.now() - t0 > waitMs) throw new Error(`Splunk's search job ${sid} is still running after ${Math.round(waitMs / 1000)} seconds.`);
+      if (Date.now() - t0 > waitMs) throw new Error(`${tool}'s ${isXsiam(s) ? 'query' : 'search job'} ${sid} is still running after ${Math.round(waitMs / 1000)} seconds.`);
       await sleep(3000);
     }
   }

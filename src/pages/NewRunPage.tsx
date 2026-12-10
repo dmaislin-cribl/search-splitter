@@ -90,11 +90,13 @@ import { DEFAULT_LAUNCH_GAP_SECONDS, DEFAULT_STALL_MINUTES, flowStartLimit } fro
 import { floorToHour, quickRange, fmtDuration, fmtNum, fmtTime, fromInputValue, toInputValue, tzLabel } from '../lib/format';
 import { useAppState } from '../lib/hooks';
 import { TEMPLATES, choiceFor, templateRunState, type NewRunState, type TemplateId } from '../lib/templates';
-import DeliveryExplainer, { DELIVERY_ICON } from '../components/DeliveryExplainer';
-import { DELIVERY_GUIDE } from '../../shared/deliveryGuide';
+import DeliveryExplainer from '../components/DeliveryExplainer';
 import HelpTip, { HelpHeading, WithHelp } from '../components/HelpTip';
 import SplunkPanel, { draftFromConfig, draftQuery, draftToConfig, type SplunkDraft } from '../components/SplunkPanel';
-import { SPLUNK_ONESHOT_LIMIT, splunkSizeQuery, testPaged } from '../../shared/splunk';
+import { SPLUNK_ONESHOT_LIMIT, jobTool, splunkSizeQuery, testPaged } from '../../shared/splunk';
+import GoalTiles from '../components/GoalTiles';
+import VendorPanel, { vendorDraftFrom, vendorDraftParts, type VendorDraft } from '../components/VendorPanel';
+import { vendorById } from '../../shared/vendors';
 import DraftPreview from '../components/flow/DraftPreview';
 import type { FlowStepId } from '../../shared/flowModel';
 import StartOptions, { DEFAULT_START, REFRESH_SECONDS, runStartOf, startLine, type StartChoice } from '../components/newrun/StartOptions';
@@ -412,7 +414,20 @@ export default function NewRunPage() {
   // Migrate from Splunk: the goal's panel builds the query and RunConfig.splunk (components/SplunkPanel).
   const [splunkDraft, setSplunkDraft] = useState<SplunkDraft>(() => draftFromConfig(from?.splunk));
   const splunkOn = !hist && (goalId === 'splunk' || (goalId === undefined && !!from?.splunk));
-  const splunkCfg = splunkOn ? draftToConfig(splunkDraft) : undefined;
+  // Migrate from another tool (Exabeam, Grafana, … or any API): components/VendorPanel and shared/vendors.ts.
+  const goalVendor = TEMPLATES.find((t) => t.id === goalId)?.vendor;
+  const [vendorDraft, setVendorDraft] = useState<VendorDraft>(() => vendorDraftFrom(from?.vendor, goalVendor));
+  const vendorOn = !hist && !splunkOn && (!!goalVendor || (goalId === undefined && !!from?.vendor));
+  useEffect(() => {
+    // A different tool's goal: start its panel afresh (any API keeps the tool picked inside it).
+    if (goalVendor && goalVendor !== 'api' && vendorDraft.vendor !== goalVendor) setVendorDraft(vendorDraftFrom(undefined, goalVendor));
+    if (goalVendor === 'api' && !vendorById(vendorDraft.vendor)?.generic) setVendorDraft(vendorDraftFrom(undefined, 'api'));
+  }, [goalVendor]); // eslint-disable-line react-hooks/exhaustive-deps
+  const vendorParts = useMemo(() => (vendorOn ? vendorDraftParts(vendorDraft, (searchDatasets ?? []).map((d) => d.id)) : undefined), [vendorOn, vendorDraft, searchDatasets]);
+  const vendorName = vendorOn ? vendorById(vendorDraft.vendor)?.name : undefined;
+  /** The tool whose panel builds the query (it is read-only then). */
+  const builtBy = splunkOn ? 'Splunk' : vendorName;
+  const splunkCfg = splunkOn ? draftToConfig(splunkDraft) : vendorParts?.splunk;
   const splunkPaged = splunkCfg?.mode === 'paged';
   useEffect(() => {
     if (!splunkOn) return;
@@ -420,6 +435,11 @@ export default function NewRunPage() {
     if (q !== undefined) setQuery((old) => (old === q ? old : q));
     if (splunkDraft.source === 'oneshot') setSourceLimit((v) => v || SPLUNK_ONESHOT_LIMIT);
   }, [splunkOn, splunkDraft]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!vendorParts) return;
+    setQuery((old) => (old === vendorParts.query ? old : vendorParts.query));
+    setSourceLimit(vendorParts.sourceLimit ?? 0);
+  }, [vendorParts?.query, vendorParts?.sourceLimit]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A Generic HTTP API dataset in the query: its time arguments and limit per call need care (SEARCH-15283).
   const httpSource = !hist && datasetsInQuery(query).some((id) => searchDatasets?.find((d) => d.id === id)?.type === HTTP_DATASET_TYPE);
@@ -474,6 +494,7 @@ export default function NewRunPage() {
     rowLimit,
     sourceLimit: httpSource && !splunkPaged && sourceLimit > 0 ? sourceLimit : undefined,
     ...(splunkCfg ? { splunk: splunkCfg } : {}),
+    ...(vendorParts ? { vendor: vendorParts.config } : {}),
     autoSplit: autoSplit && delivery === 'search',
     minChunkSeconds: 60,
     retries,
@@ -501,7 +522,7 @@ export default function NewRunPage() {
     else if (lakeWait !== LAKE_ARRIVAL_MIN_SECONDS) config.lakeArrivalWaitSeconds = lakeWait;
   }
 
-  const issues = hist || (splunkCfg && !query.trim()) ? [] : checkQuery(query, delivery);
+  const issues = hist || (builtBy && !query.trim()) ? [] : checkQuery(query, delivery);
   // Each problem with the step it is fixed on, so Still needed can say where (no step: not yours to fix).
   const queryDatasets = useMemo(() => datasetsInQuery(query), [query]);
   const queryDataset = queryDatasets[0];
@@ -649,7 +670,7 @@ export default function NewRunPage() {
         // Job + pages: start the Splunk job for the first window, wait for it, read the first 20 events.
         const window = `${fmtTime(first.earliest, tz)} to ${fmtTime(first.latest, tz)} (${tzLabel(tz)})`;
         const r = await testPaged(api, splunkCfg, first.earliest, first.latest, 20);
-        setTest({ state: 'done', rows: r.rows, total: r.expected ?? r.rows.length, ms: Date.now() - t0, window: `${window}; Splunk job ${r.sid}${r.expected !== undefined ? `, ${r.expected.toLocaleString()} events in this window` : ''}` });
+        setTest({ state: 'done', rows: r.rows, total: r.expected ?? r.rows.length, ms: Date.now() - t0, window: `${window}; ${jobTool(splunkCfg)} ${splunkCfg.api === 'xsiam' ? 'query' : 'job'} ${r.sid}${r.expected !== undefined ? `, ${r.expected.toLocaleString()} events in this window` : ''}` });
         return;
       }
       const q = previewQuery(query, 'first', 20);
@@ -690,7 +711,7 @@ export default function NewRunPage() {
     const range = latest - earliest;
     const sampled = range > FULL_COUNT_MAX_SECONDS;
     // Storage objects (Lake, S3 and other object stores): a listing, no data read, so run it alongside.
-    const dsIds = splunkCfg ? [] : datasetsInQuery(query).filter((d) => !d.includes('*'));
+    const dsIds = splunkCfg || vendorOn ? [] : datasetsInQuery(query).filter((d) => !d.includes('*'));
     if (dsIds.length) {
       setStorage({ key });
       api
@@ -1032,6 +1053,16 @@ export default function NewRunPage() {
   // both edit one draft and follow the same rules.
   const searchPanel = (
         <>
+          {vendorOn ? (
+            <VendorPanel
+              goal={goalVendor ?? (vendorById(vendorDraft.vendor)?.generic ? 'api' : vendorDraft.vendor)}
+              draft={vendorDraft}
+              onChange={setVendorDraft}
+              datasets={searchDatasets}
+              showErrors={submitted || triedStep === 0}
+              onDatasetsChanged={() => api.searchDatasets().then(setSearchDatasets)}
+            />
+          ) : null}
           {splunkOn && (
             <SplunkPanel
               draft={splunkDraft}
@@ -1045,7 +1076,7 @@ export default function NewRunPage() {
           <div className="panel stack-md">
             <HelpHeading help="The KQL query each chunk runs. Pick a dataset to set dataset=, open Fields to keep only some fields, and Test query to check results before starting. Don't add export or send yourself; Delivery adds them.">Search</HelpHeading>
             <TextField label="Run name" value={name} onChange={setName} placeholder="Backfill firewall logs" helperText="Shown in the Runs list and in the cache dataset description." />
-            {!splunkCfg && <SelectField
+            {!builtBy && <SelectField
               label="Datasets"
               selectionMode="multiple"
               canSearch
@@ -1068,17 +1099,19 @@ export default function NewRunPage() {
               autoSize={{ minRows: 4, maxRows: 14 }}
               value={query}
               onChange={setQuery}
-              readOnly={!!splunkCfg}
-              placeholder={splunkCfg ? 'Built from the Splunk settings above' : 'dataset="my_dataset" | where status >= 500'}
-              appearance={showErr(!query.trim()) && !splunkCfg ? 'danger' : 'default'}
-              helperText={splunkCfg
+              readOnly={!!builtBy}
+              placeholder={builtBy ? `Built from the ${builtBy} settings above${vendorOn && !vendorParts?.connected ? ', once you connect' : ''}` : 'dataset="my_dataset" | where status >= 500'}
+              appearance={showErr(!query.trim()) && !builtBy ? 'danger' : 'default'}
+              helperText={splunkOn
                 ? 'Built from the Splunk settings above (change them there). It passes your SPL to Splunk, gives each event its own time and drops Splunk\'s internal fields.'
+                : builtBy
+                ? `Built from the ${builtBy} settings above (change them there). It passes your query and each chunk's window to ${builtBy}'s API, gives each event its own time and drops the call's arguments.`
                 : "Don't add a time range (each chunk supplies its own) or a send operator (Delivery adds it). For a Generic HTTP API dataset, pass the range as arguments with startTime='{{earliest}}' endTime='{{latest}}': each search fills in its own window."}
             />
             {issues.map((i) => (
               <Alert key={i.message} layout="inline" appearance={i.level === 'error' ? 'danger' : 'warning'}>{i.message}</Alert>
             ))}
-            {httpSource && !splunkPaged && (
+            {httpSource && !splunkPaged && !vendorOn && (
               <div className="field-pair">
                 <NumberField label="API limit per request (optional)" min={0} value={sourceLimit}
                   onChange={(v) => setSourceLimit(Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0)}
@@ -1674,7 +1707,7 @@ export default function NewRunPage() {
 
   // ---- Step-by-step wizard (Capra Setup template: Stepper, then one section per step).
   const WIZARD: Array<{ title: string; flow: FlowStepId; intro: string }> = [
-    { title: 'Data', flow: 'data', intro: splunkOn ? 'Connect to Splunk once, then choose the indexes to copy. The app turns that into the search each chunk runs; you set the time range in step 2 and where the copy lands in step 4.' : 'Choose the datasets and write the query each chunk runs. For a Generic HTTP API dataset, the app adds the API\'s time arguments with {{earliest}} and {{latest}} when its provider takes them; the range itself is set in step 2. Check it with Test query before going on.' },
+    { title: 'Data', flow: 'data', intro: splunkOn ? 'Connect to Splunk once, then choose the indexes to copy. The app turns that into the search each chunk runs; you set the time range in step 2 and where the copy lands in step 4.' : vendorOn ? `Choose what to copy, connect to ${vendorName ?? 'the tool'} once, then write the query in its own language. The app turns that into the search each chunk runs; you set the time range in step 2 and where the copy lands in step 4. Check it with Test query before going on.` : 'Choose the datasets and write the query each chunk runs. For a Generic HTTP API dataset, the app adds the API\'s time arguments with {{earliest}} and {{latest}} when its provider takes them; the range itself is set in step 2. Check it with Test query before going on.' },
     { title: 'Time and chunks', flow: 'plan', intro: 'Set the range, then how to split it. Recommended chunks measures your data and picks a size for you.' },
     { title: 'How it runs', flow: 'run', intro: 'How many searches run in parallel, when the run starts, and how it recovers from failures and slow searches.' },
     { title: 'Delivery and checks', flow: 'deliver', intro: 'Where the events go, and how the app proves they all arrived.' },
@@ -1822,32 +1855,26 @@ export default function NewRunPage() {
       <div className="content">
         <div className="span-12"><EngineBanner /></div>
         <div className="span-12 panel stack-md">
-          {view === 'wizard' ? wizardStepper : (
+          <div className="stepper-fit">{view === 'wizard' ? wizardStepper : (
           <Stepper aria-label="Run setup">
             <Step title="Query" subtitle={queryOk ? (queryDatasets.length > 1 ? `${queryDatasets.length} datasets` : (queryDataset ?? 'Ready')) : 'Enter a KQL query'} variant={stepVariant(queryOk, !!query)} />
             <Step title="Time and chunks" subtitle={timeOk ? `${fmtNum(n)} chunks of ${config.chunkLabel}` : 'Set a range and size'} variant={stepVariant(timeOk, true)} />
             <Step title="Delivery" subtitle={DELIVERY_LABEL[choice]} variant={stepVariant(deliveryOk, delivery !== 'direct')} />
             <Step title="Start" subtitle={errors.length ? `${errors.length} to fix` : 'Ready'} variant={!errors.length ? 'current' : 'waiting'} />
           </Stepper>
-          )}
+          )}</div>
           {fresh && (
             <div className="row">
               <WithHelp label="Start from a goal" help="Pick a common job to choose its delivery for you. You can change anything afterwards."><Text variant="body-sm-semibold" color="subtle">Start from a goal</Text></WithHelp>
             </div>
           )}
           {fresh && (
-            <RadioGroup name="goal" aria-label="Start from a goal" layout="horizontal" FORCE__className="tile-grid tile-grid-4" value={goal?.id ?? ''} onChange={(e) => {
-              const t = TEMPLATES.find((x) => x.id === e.target.value);
-              if (!t) return;
+            <GoalTiles value={goal?.id ?? ''} onChange={(t) => {
               setGoalId(t.id);
               setChoice(t.delivery);
               if (t.id === 'repartition') { setExportCreate(true); setEventTimeOn(true); if (!lakeFormat) setLakeFormat('parquet'); }
               if (t.query && !query.trim()) setQuery(t.query);
-            }}>
-              {TEMPLATES.map((t) => (
-                <RadioTile key={t.id} value={t.id} FORCE__className="tile-even" icon={DELIVERY_ICON[t.delivery]} description={`Uses ${DELIVERY_GUIDE[t.delivery].label}`}>{t.title}</RadioTile>
-              ))}
-            </RadioGroup>
+            }} />
           )}
           {fresh && goal && <DeliveryExplainer method={goal.delivery} goal={goal} />}
           {fresh && saved.length > 0 && (

@@ -3,6 +3,29 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.34
+
+- **Migrate from another tool.** New run has a second group of goals, **Migrate from another tool**: Splunk, plus new
+  tiles for **Exabeam** (events, alerts, cases), **Grafana** (Loki logs, Prometheus or Mimir metrics, Tempo traces),
+  **Elastic** (index documents: logs, APM, metrics), **Datadog** (logs, spans, metrics, events, audit), **Databricks**
+  (rows of a table or SQL query through a SQL warehouse) and **Cortex XSIAM** (XQL over any dataset; alerts, incidents,
+  audit). **Any API** covers New Relic (NRQL), Microsoft Sentinel (Log Analytics), Falcon LogScale, OpenSearch, Graylog,
+  Jaeger, and any other JSON API you describe (endpoint, body, where the events are, time format, limit per call).
+- Same three steps as Splunk: **Connect** (the app creates its own Generic HTTP API provider and datasets after you
+  confirm; keys stay in Cribl), **What to copy** in the tool's own query language, and where it lands (step 4). Each
+  chunk asks for its own window, keeps each event's own time, and is sized under the API's limit per call; chunks that
+  reach it are flagged and split. XSIAM XQL starts a query per chunk, waits for it and reads its results. Ask Billy
+  plans the same runs (`spec.vendor`). Built from each vendor's API docs and tested against an in-memory Cribl; not yet
+  run against the tools, so use Test query first.
+- **Welcome's How it works** now shows the same goal tiles as New run, both groups, and opens New run on the one you pick.
+- **Fix: Connect to Splunk's headers.** Cribl evaluates provider header values as JavaScript, so the Authorization
+  header 1.3.33 wrote (`Bearer …` unquoted) couldn't be read. Header values are now written quoted. Press **Change** and
+  Connect again on a connection made with 1.3.33.
+- From a browser audit: New run's steps scroll instead of overflowing at 1024 pixels, the Search jobs table scrolls
+  inside its card, the flow diagram's and run overview's accessible names now start with their visible text, and
+  settings are read once per load (reads within 5 seconds share one request). Heap after a forced GC stays flat over
+  repeated in-app navigation.
+
 ## 1.3.33
 
 - **Migrate from Splunk is now three plain questions.** Where is the data (in Splunk: hot, warm, cold or restored DDAA;
