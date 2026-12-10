@@ -309,6 +309,9 @@ body { background: token('color.background.application'); }
 .flow-step.is-waiting .flow-box { stroke-dasharray: 8 5; stroke-width: 2.5; }
 .flow-step.is-skipped { opacity: 0.5; }
 .flow-step.is-skipped .flow-box { stroke-dasharray: 6 5; }
+/* New run: a step not chosen yet is drawn dashed and dimmed until its wizard step is reached. */
+.flow-step.is-pending .flow-box { stroke-dasharray: 6 5; animation: none; stroke-width: 1.5; }
+.flow-step.is-pending .flow-head, .flow-step.is-pending .flow-badge { opacity: 0.55; }
 .flow-step.is-error .flow-box { stroke: token('color.border.danger.default'); stroke-width: 3; }
 .flow-step.is-error .flow-badge { fill: token('color.background.danger.solid.default'); }
 .flow-step.is-error .flow-badge-n { fill: token('color.foreground.danger.contrast'); }

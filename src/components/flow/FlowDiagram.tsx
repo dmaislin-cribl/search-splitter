@@ -48,6 +48,17 @@ const NOTIFY_Y = TOP + H + 46;
 const BADGE_MARK: Partial<Record<FlowStepState, string>> = { done: '✓', warning: '!', error: '×', waiting: '‖' };
 export const STATE_WORD: Record<FlowStepState, string> = { idle: 'Not started', active: 'In progress', waiting: 'Waiting', done: 'Done', warning: 'Done with warnings', error: 'Stopped', skipped: 'Not used' };
 
+/** Splits text into lines of at most `n` characters, at spaces. */
+function wrap(text: string, n: number): string[] {
+  const lines: string[] = [];
+  for (const w of text.split(' ')) {
+    const last = lines[lines.length - 1];
+    if (last !== undefined && `${last} ${w}`.length <= n) lines[lines.length - 1] = `${last} ${w}`;
+    else lines.push(w);
+  }
+  return lines.slice(0, 4);
+}
+
 const fmtShort = (n?: number) => (n === undefined ? '—' : n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}K` : fmtNum(n));
 
 export default function FlowDiagram({ model, selected, onSelect, showSteps, badge, title, collapsed, onToggleCollapsed, size = 'medium', onSizeChange, onPopOut }: Props) {
@@ -69,10 +80,11 @@ export default function FlowDiagram({ model, selected, onSelect, showSteps, badg
         }
       : {};
   // Each box is named by an SVG <title> that starts with its visible title (WCAG 2.5.3) and also shows on hover; the drawing inside is hidden.
-  const label = (step: FlowStepId) => `${STEP_TITLE[step]}, step ${FLOW_STEPS.indexOf(step) + 1}: ${STATE_WORD[m.steps[step].state]}. ${m.steps[step].detail}`;
+  const pending = (step: FlowStepId) => m.pending?.[step];
+  const label = (step: FlowStepId) => pending(step) ? `${STEP_TITLE[step]}, step ${FLOW_STEPS.indexOf(step) + 1}: not chosen yet. ${pending(step)}.` : `${STEP_TITLE[step]}, step ${FLOW_STEPS.indexOf(step) + 1}: ${STATE_WORD[m.steps[step].state]}. ${m.steps[step].detail}`;
   const stepClass = (step: FlowStepId) =>
-    `flow-step fs-${step} is-${m.steps[step].state}${selected === step ? ' is-selected' : ''}${interactive ? ' is-button' : ''}`;
-  const live = (step: FlowStepId) => m.steps[step].state === 'active';
+    `flow-step fs-${step} is-${m.steps[step].state}${pending(step) ? ' is-pending' : ''}${selected === step ? ' is-selected' : ''}${interactive ? ' is-button' : ''}`;
+  const live = (step: FlowStepId) => !pending(step) && m.steps[step].state === 'active';
 
   // A plain function, not a component: a component defined here would remount every render and restart the animations.
   const frame = (step: Exclude<FlowStepId, 'notify'>, children: ReactNode) => {
@@ -88,11 +100,16 @@ export default function FlowDiagram({ model, selected, onSelect, showSteps, badg
         <rect className="flow-head" x={x} y={TOP} width={w} height={44} rx={12} />
         <rect className="flow-head" x={x} y={TOP + 30} width={w} height={14} />
         <circle className="flow-badge" cx={x + 22} cy={TOP + 22} r={12} />
-        <text className="flow-badge-n" aria-hidden="true" x={x + 22} y={TOP + 26.5} textAnchor="middle">{BADGE_MARK[s.state] ?? n}</text>
+        <text className="flow-badge-n" aria-hidden="true" x={x + 22} y={TOP + 26.5} textAnchor="middle">{pending(step) ? n : (BADGE_MARK[s.state] ?? n)}</text>
         <text className="flow-head-text" x={x + 42} y={TOP + 27}>{STEP_TITLE[step]}</text>
         {/* The drawing inside repeats what the label says (state and detail), so it is hidden from the accessible name. */}
-        <g aria-hidden="true">{children}</g>
-        {p !== undefined && s.state !== 'skipped' && (
+        <g aria-hidden="true">{pending(step) ? (
+          <>
+            <text className="flow-small flow-subtle" x={x + 14} y={TOP + 74}>Not chosen yet</text>
+            {wrap(pending(step)!, step === 'run' ? 30 : 25).map((line, i) => <text key={i} className="flow-small flow-subtle" x={x + 14} y={TOP + 96 + i * 18}>{line}</text>)}
+          </>
+        ) : children}</g>
+        {p !== undefined && s.state !== 'skipped' && !pending(step) && (
           <g aria-hidden="true">
             <rect className="flow-track" x={x + 14} y={TOP + H - 20} width={w - 28} height={6} rx={3} />
             <rect className="flow-fill" x={x + 14} y={TOP + H - 20} width={Math.max(p > 0 ? 6 : 0, (w - 28) * p)} height={6} rx={3} />
@@ -175,7 +192,7 @@ export default function FlowDiagram({ model, selected, onSelect, showSteps, badg
                 </g>
               ))}
               {m.moreSources > 0 && <text className="flow-small flow-subtle" x={BOX.data.x + 14} y={TOP + 222}>{`+${m.moreSources} more datasets`}</text>}
-              <text className="flow-small flow-subtle" x={BOX.data.x + 14} y={TOP + 240}>{sources.length > 1 ? 'read together in one search' : 'one KQL query'}</text>
+              <text className="flow-small flow-subtle" x={BOX.data.x + 14} y={TOP + 240}>{m.sourceNote}</text>
             </>)}
   
             {frame('plan', <>
@@ -287,8 +304,8 @@ export default function FlowDiagram({ model, selected, onSelect, showSteps, badg
               <rect className="flow-ring" x={BOX.plan.x - 5} y={NOTIFY_Y - 5} width={BOX.deliver.x + BOX.deliver.w - BOX.plan.x + 10} height={54} rx={14} />
               <rect className="flow-box" x={BOX.plan.x} y={NOTIFY_Y} width={BOX.deliver.x + BOX.deliver.w - BOX.plan.x} height={44} rx={10} />
               <circle className="flow-badge" cx={BOX.plan.x + 24} cy={NOTIFY_Y + 22} r={12} />
-              <text className="flow-badge-n" aria-hidden="true" x={BOX.plan.x + 24} y={NOTIFY_Y + 26.5} textAnchor="middle">{BADGE_MARK[m.steps.notify.state] ?? 6}</text>
-              <text className="flow-pill-text" aria-hidden="true" x={BOX.plan.x + 46} y={NOTIFY_Y + 27}>{m.notifyLine}</text>
+              <text className="flow-badge-n" aria-hidden="true" x={BOX.plan.x + 24} y={NOTIFY_Y + 26.5} textAnchor="middle">{pending('notify') ? 6 : (BADGE_MARK[m.steps.notify.state] ?? 6)}</text>
+              <text className="flow-pill-text" aria-hidden="true" x={BOX.plan.x + 46} y={NOTIFY_Y + 27}>{pending('notify') ? `Notify: not chosen yet. ${pending('notify')}` : m.notifyLine}</text>
             </g>
           </svg>
         </div>

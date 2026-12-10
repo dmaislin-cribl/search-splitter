@@ -159,7 +159,7 @@ export default function DocsPage() {
           New run opens <strong>step by step</strong>: five steps (Data, Time and chunks, How it runs, Delivery and checks, Notify and
           review), one section at a time, with <em>Previous</em> and <em>Next</em> at the bottom. Below the step, a preview of the run
           draws your datasets, chunk dates, parallel searches at a time and destinations, and plays the run as an animation, labelled
-          <em> Preview</em> because nothing runs until you start it. Click any box in the preview to jump to its step. The last step
+          <em> Preview</em> because nothing runs until you start it. Click any box in the preview to jump to its step. It fills in as you go: steps you haven&apos;t reached yet are drawn dashed, <em>Not chosen yet</em>, with the wizard step that sets them. <em>Pick the data</em> shows what the run reads: Splunk indexes from your SPL, or the tool and what it copies. The last step
           lists every choice with a <em>Change</em> link, then <em>Start run</em> or <em>Schedule…</em>. <em>Still needed</em>, in the
           Summary, groups what blocks Start by the step it is fixed on, each with the step&apos;s number and a <em>Go to step</em> link:
           the current step&apos;s first, then later steps, so a reminder about a later step (such as choosing a Stream Destination) says

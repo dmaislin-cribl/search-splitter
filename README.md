@@ -19,10 +19,10 @@ There are three ways to install. All three give you the same app, and upgrading 
 Choose **Import from URL** and paste:
 
 ```
-https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.38/search-splitter-1.3.38.tgz
+https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.39/search-splitter-1.3.39.tgz
 ```
 
-That link installs version 1.3.38. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
+That link installs version 1.3.39. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
 
 ### Option 2: Import from Git
 
@@ -37,10 +37,10 @@ Leave the branch or tag empty. [search-splitter-app](https://github.com/dmaislin
 ### Option 3: Download the release and import from file
 
 1. Open the [latest release](https://github.com/dmaislin-cribl/search-splitter/releases/latest).
-2. Under **Assets**, download `search-splitter-1.3.38.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
+2. Under **Assets**, download `search-splitter-1.3.39.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
 3. In Cribl, choose **Import from file** and select the downloaded `.tgz`.
 
-To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.38.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
+To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.39.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
 
 ### After installing
 
@@ -81,7 +81,7 @@ Search Splitter is a Cribl app for pulling back more data than a single search m
 
 * Primary purpose: Run a KQL search over a long time range as many smaller searches, so each stays under a data source's row limit, and deliver the results reliably.
 * Key capabilities:
-  * Step-by-step New run. New run is a five-step wizard (Data, Time and chunks, How it runs, Delivery and checks, Notify and review) with **Previous** and **Next**, so only one section shows at a time. Below the step, a preview draws the run you are setting up (your datasets, chunk dates, parallel searches at a time, check and destinations) and plays it as an animation, labelled Preview because nothing runs until you start it; click any box to jump to that step. The last step lists every choice with **Change** links before **Start run** or **Schedule…**. **Still needed** in the Summary groups what blocks Start by the step it is fixed on, with the step's number and a **Go to step** link: the current step's first, then later steps ("Nothing more on this step. Later steps still need:"). **Next** is blocked until the step on screen is complete; it then says **Finish this step before going on** and lists what is missing. A Lake dataset or Stream destination you picked but didn't add (**Add Lake dataset**, **Add Stream destination**, **Add Lakehouse dataset**) counts as missing, so it isn't silently left out. **All on one page** shows every setting at once; both layouts edit the same run.
+  * Step-by-step New run. New run is a five-step wizard (Data, Time and chunks, How it runs, Delivery and checks, Notify and review) with **Previous** and **Next**, so only one section shows at a time. Below the step, a preview draws the run you are setting up (your datasets, chunk dates, parallel searches at a time, check and destinations) and plays it as an animation, labelled Preview because nothing runs until you start it; click any box to jump to that step. It fills in as you go: a step you haven't reached yet is drawn dashed with **Not chosen yet** and the wizard step that sets it, instead of the defaults. **Pick the data** names what the run reads: the Splunk indexes from your SPL (`index=_audit`), or the tool and what it copies, with the kind of query (one Splunk search, one XQL query…). The last step lists every choice with **Change** links before **Start run** or **Schedule…**. **Still needed** in the Summary groups what blocks Start by the step it is fixed on, with the step's number and a **Go to step** link: the current step's first, then later steps ("Nothing more on this step. Later steps still need:"). **Next** is blocked until the step on screen is complete; it then says **Finish this step before going on** and lists what is missing. A Lake dataset or Stream destination you picked but didn't add (**Add Lake dataset**, **Add Stream destination**, **Add Lakehouse dataset**) counts as missing, so it isn't silently left out. **All on one page** shows every setting at once; both layouts edit the same run.
   * Live flow on every run. A run's page shows the same diagram live: running chunks pulse, data moves into the step that is working, the count check and each destination fill, and a progress bar under each step shows how far it has got, next to events, events a minute, parallel searches at a time and time left. Click a step to open its detail. The Notify box names each alert target and what it gets, for example "email someuser@co.com via system_email; a Slack message via slack_soc" (hover it for the full list when they don't all fit).
   * Background execution. Runs always execute on Cribl: a backend function advances them every minute with no browser open. New runs can't start until backend functions are available.
   * True parallelism. Run 1 to 8 parallel searches at a time (configurable), with automatic back-off when Cribl Search throttles new searches. Parallel searches at a time warns when it is above your Usage Group's concurrent-search limit. The server-side engine has 25 Cribl calls a minute, so it starts every free slot in one step with one save (1.3.21; before, a run set to 3 at a time could run only 1 when its searches took about a minute). On **How it runs**, **Room to start now** shows what running runs are set to use and how many searches are running right now; it updates every 15 seconds while the step is open, and **Refresh** reads it at once.
@@ -762,7 +762,7 @@ npm run package    # build and pack build/search-splitter-<version>.tgz (bumps t
 |---|---|
 | App Name | Search Splitter |
 | App ID | search-splitter |
-| Version | 1.3.38 |
+| Version | 1.3.39 |
 | Author | David Maislin & Kevin Morris |
 | Support Model | community-built |
 | Support Label | Community Built |

@@ -11,6 +11,7 @@ import { deliveryProgress, runDestinations } from './deliver.js';
 import { datasetsInQuery } from './query.js';
 import { waitProgress } from './progress.js';
 import { alertWhenText, normalizeRecipients, SYSTEM_MESSAGES_TARGET } from './notify.js';
+import { resolve as resolveVendor } from './vendors.js';
 import type { CacheDestination, Chunk, DeliveryBatch, NotifyTarget, Run, RunConfig, SendTarget } from './types.js';
 
 export type FlowMethod = 'direct' | 'lake' | 'export-lake' | 'export-search' | 'search';
@@ -45,6 +46,10 @@ export interface FlowModel {
   method: FlowMethod;
   sources: string[];
   moreSources: number;
+  /** The line under the sources: "one KQL query", "one Splunk search (SPL)"… */
+  sourceNote: string;
+  /** New run: steps not chosen yet, with what to say instead ("Chosen in step 4: Delivery and checks"). */
+  pending?: Partial<Record<FlowStepId, string>>;
   rangeLabel: string;
   chunkLabel: string;
   chunks: number;
@@ -95,6 +100,26 @@ const MAX_SOURCES = 4;
 const MAX_DESTS = 4;
 
 const clamp = (x: number) => Math.min(1, Math.max(0, x));
+/**
+ * What the run reads, as the Pick the data box shows it: Splunk indexes from the SPL, the tool and
+ * what it copies for other migrations, else the datasets in the KQL. Pure; tested in flowModel.test.ts.
+ */
+export function flowSources(cfg: Pick<RunConfig, 'query' | 'splunk' | 'vendor'>): { sources: string[]; note: string; detail?: string } {
+  if (cfg.splunk && !cfg.vendor) {
+    if (cfg.splunk.api === 'xsiam') return { sources: ['Cortex XSIAM'], note: 'one XQL query', detail: 'Cortex XSIAM, with your XQL query' };
+    const idx = [...new Set([...cfg.splunk.spl.matchAll(/\bindex\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s()|"']+))/gi)].map((m) => m[1] ?? m[2] ?? m[3]))];
+    return idx.length
+      ? { sources: idx.map((i) => `index=${i}`), note: 'one Splunk search (SPL)', detail: `Splunk: ${idx.join(', ')}` }
+      : { sources: ['Splunk search'], note: 'one Splunk search (SPL)', detail: 'Splunk, with your SPL' };
+  }
+  if (cfg.vendor) {
+    const r = resolveVendor(cfg.vendor);
+    const name = r.vendor?.name ?? 'Your tool';
+    return { sources: [name, ...(r.stream ? [r.stream.label] : [])], note: r.stream?.query ? `one ${r.stream.query.label}` : 'everything in each window', detail: `${name}${r.stream ? `: ${r.stream.label}` : ''}` };
+  }
+  return { sources: datasetsInQuery(cfg.query), note: '' };
+}
+
 const short = (s: string, n = 20) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
 /** What one notification target does, in a few words: "email a@co.com via system_email". */
@@ -205,6 +230,9 @@ export function modelFromRun(run: Run, opts: ModelOptions): FlowModel {
   const events = sum(leaves.map(chunkEvents));
 
   const ds = datasetsInQuery(cfg.query);
+  const src = flowSources(cfg);
+  // A migration reads its tool (the query's dataset is only the app's connection to it).
+  const shown = cfg.splunk || cfg.vendor ? src.sources : ds;
   const { cells, perCell } = chunkCells(leaves);
 
   // ---- run
@@ -321,7 +349,7 @@ export function modelFromRun(run: Run, opts: ModelOptions): FlowModel {
         : fitNotifyLine(run.alerted ? 'Sent' : when, notifyAll);
 
   const steps: Record<FlowStepId, FlowStep> = {
-    data: { state: started ? 'done' : 'idle', progress: started ? 1 : undefined, detail: ds.length ? `${ds.length === 1 ? ds[0] : `${ds.length} datasets`}${cfg.query.includes('|') ? ', with your query' : ''}` : 'Your KQL query' },
+    data: { state: started ? 'done' : 'idle', progress: started ? 1 : undefined, detail: src.detail ?? (ds.length ? `${ds.length === 1 ? ds[0] : `${ds.length} datasets`}${cfg.query.includes('|') ? ', with your query' : ''}` : 'Your KQL query') },
     plan: { state: started ? 'done' : 'idle', progress: started ? 1 : undefined, detail: `${total.toLocaleString()} chunks of ${cfg.chunkLabel}${perCell > 1 ? ` (each square is ${perCell})` : ''}` },
     run: { state: runState, progress: runProgress, detail: runDetail },
     check: checkStep,
@@ -337,8 +365,9 @@ export function modelFromRun(run: Run, opts: ModelOptions): FlowModel {
 
   return {
     method,
-    sources: ds.slice(0, MAX_SOURCES).map((s) => short(s)),
-    moreSources: Math.max(0, ds.length - MAX_SOURCES),
+    sources: shown.slice(0, MAX_SOURCES).map((s) => short(s)),
+    moreSources: Math.max(0, shown.length - MAX_SOURCES),
+    sourceNote: src.note || (shown.length > 1 ? 'read together in one search' : 'one KQL query'),
     rangeLabel: opts.rangeLabel,
     chunkLabel: cfg.chunkLabel,
     chunks: total,

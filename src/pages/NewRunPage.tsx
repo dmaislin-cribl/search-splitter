@@ -309,6 +309,9 @@ export default function NewRunPage() {
   // Step by step (the default) or every setting on one page.
   const [view, setView] = useState<'wizard' | 'form'>('wizard');
   const [wstep, setWstep] = useState(0);
+  // The furthest wizard step reached: the preview draws later steps as not chosen yet.
+  const [reached, setReached] = useState(0);
+  useEffect(() => setReached((r) => Math.max(r, wstep)), [wstep]);
   const wizardTop = useRef<HTMLDivElement>(null);
   const fresh = !from && !initial.template && !initial.exportTo && !initial.query;
   useEffect(() => {
@@ -1837,6 +1840,13 @@ export default function NewRunPage() {
   );
   /** The wizard's last step: its Review lists everything, so the Summary card doesn't repeat it. */
   const reviewing = view === 'wizard' && wstep === WIZARD.length - 1;
+  // Wizard steps not reached yet (fresh runs only: a copied run has every choice made already).
+  const previewPending = useMemo(() => {
+    if (view !== 'wizard' || !fresh) return undefined;
+    const out: Partial<Record<FlowStepId, string>> = {};
+    for (const [s, k] of Object.entries(stepOfFlow) as Array<[FlowStepId, number]>) if (k > reached) out[s] = `Chosen in step ${k + 1}, ${WIZARD[k].title}`;
+    return out;
+  }, [view, fresh, reached]); // eslint-disable-line react-hooks/exhaustive-deps
   // The goal and template pickers belong to step 1 (Data); later steps show only the stepper.
   const onFirst = view === 'form' || wstep === 0;
   const reviewRows: Array<{ step: number; label: string; value: string }> = [
@@ -2126,7 +2136,7 @@ export default function NewRunPage() {
         {/* The run preview, under the step: it matters most once the run starts. */}
         <div className="span-12 panel">
           {view === 'wizard' ? (
-            <DraftPreview config={config} eventsPerChunk={perChunkNow} selected={WIZARD[wstep].flow} onSelect={onPreviewSelect} />
+            <DraftPreview config={config} eventsPerChunk={perChunkNow} selected={WIZARD[wstep].flow} onSelect={onPreviewSelect} pending={previewPending} />
           ) : (
             <Collapse title="Preview how this run moves the data" headingLevel={2}>
               <DraftPreview config={config} eventsPerChunk={perChunkNow} />

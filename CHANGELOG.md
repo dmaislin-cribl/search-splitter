@@ -3,6 +3,15 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.39
+
+- **The New run diagram fills in as you go.** Steps you haven't reached yet are drawn dashed with **Not chosen yet**
+  and the wizard step that sets them, instead of showing defaults such as a new Lake dataset. Each one fills in when
+  you reach its step.
+- **Pick the data names what the run reads.** For Splunk, the indexes in your SPL (`index=_audit`, `index=_configtracker`)
+  and "one Splunk search (SPL)", not the app's connection dataset and "one KQL query"; for other tools, the tool and
+  what it copies. The run page's diagram shows the same.
+
 ## 1.3.38
 
 - **Time comes first in step 1.** The time range now sits at the top of the Search panel, above Run name and the
