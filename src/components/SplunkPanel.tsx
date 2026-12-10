@@ -183,7 +183,7 @@ export default function SplunkPanel({ draft, onChange, datasets, showErrors, onD
     if (draft.connected && !draft.ownDatasets && where === 'search-head' && !indexes.list && !indexes.loading && !indexes.error) void loadIndexes();
   }, [draft.connected, draft.ownDatasets, where]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const [showInternal, setShowInternal] = useState(false);
+  const [showInternal, setShowInternal] = useState(true);
   const indexItems = (indexes.list ?? [])
     .filter((i) => showInternal || !i.internal || draft.indexes.includes(i.name))
     .map((i) => ({ id: i.name, label: i.name, description: [fmtCount(i.events), i.earliest !== undefined ? `${fmtDay(i.earliest)} to ${fmtDay(i.latest)}` : ''].filter(Boolean).join(', ') }));

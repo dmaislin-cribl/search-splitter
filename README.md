@@ -19,10 +19,10 @@ There are three ways to install. All three give you the same app, and upgrading 
 Choose **Import from URL** and paste:
 
 ```
-https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.36/search-splitter-1.3.36.tgz
+https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.37/search-splitter-1.3.37.tgz
 ```
 
-That link installs version 1.3.36. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
+That link installs version 1.3.37. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
 
 ### Option 2: Import from Git
 
@@ -37,10 +37,10 @@ Leave the branch or tag empty. [search-splitter-app](https://github.com/dmaislin
 ### Option 3: Download the release and import from file
 
 1. Open the [latest release](https://github.com/dmaislin-cribl/search-splitter/releases/latest).
-2. Under **Assets**, download `search-splitter-1.3.36.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
+2. Under **Assets**, download `search-splitter-1.3.37.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
 3. In Cribl, choose **Import from file** and select the downloaded `.tgz`.
 
-To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.36.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
+To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.37.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
 
 ### After installing
 
@@ -64,7 +64,7 @@ Search Splitter is a Cribl app for pulling back more data than a single search m
 
 1. Install the package (see [Install](#install)), approve its permissions, and share it with its users.
 2. Open the app. The first time, **Welcome** explains what the app does and why, with a diagram of the flow. Choose **Take the one-minute tour** there for a page-by-page walkthrough.
-3. Choose **New run**, pick a dataset, write the query and set the time range (it starts as one whole hour that ended at least an hour ago, for example 12:00 to 13:00 at 14:20, so late events have arrived; change either end, or pick a quick range from Last 5 minutes to Last 30 days. Quick ranges end 5 minutes ago, because the newest events may still be arriving: New run says so and offers **End now instead**. An end you type within 5 minutes of now gets a warning and **End 5 minutes ago**). **Recommended chunks** sizes the chunks for you.
+3. Choose **New run**, pick a dataset, write the query and set the time range (it starts as one whole hour that ended at least an hour ago, for example 12:00 to 13:00 at 14:20, so late events have arrived; change either end, or pick a quick range from Last 5 minutes to Last 30 days. Quick ranges end 5 minutes ago, because the newest events may still be arriving: New run says so and offers **End now instead**. An end you type within 5 minutes of now gets a warning and **End 5 minutes ago**. Type `now` (any case) in **End** to end the run at the minute you press Start). The time range also shows in step 1, under Test query, so you can test over it; it carries over to step 2. **Recommended chunks** sizes the chunks for you.
 4. Choose where the events go, then **Start run**. Follow the run on its page, or close the browser and come back later.
 
 ## Help Inside The App
@@ -193,7 +193,7 @@ Open **Settings** in the app. Every setting is optional and has a safe default.
 ## How To Use
 
 1. Choose **New run**, or a goal under **Start** on the Runs page. New run opens step by step; the preview at the top updates as you go, and you can click any box in it to jump to that step.
-2. **Data.** Pick one or more **Datasets** from the list (it sets `dataset="…"` in the query), then finish the KQL query. Don't add a time range, because each chunk supplies its own, and don't add a `send` operator. Choose **Fields** to see what the dataset contains, and **Test query** to check the query returns what you expect (it runs over the first chunk's window with `| limit 20`, nothing sent, and shows the window and the query as it ran). For a **Generic HTTP API** dataset, Cribl doesn't pass the time range on to the API (`earliest` and `latest` are kept for the time picker), so pass it as query arguments with time tokens: `startTime='{{earliest}}' endTime='{{latest}}'`. Each search the app starts (every chunk, Test query, the estimate) fills in its own window: `{{earliest}}` is ISO 8601 in UTC (`2026-11-09T12:34:24Z`), and `:ms`, `:epoch`, `:epoch_ms` and `:date` give other formats (`{{latest:epoch}}`). Or compute them in KQL, which also works in Cribl Search itself: `let startISO = strftime(earliestTime(), '%Y-%m-%dT%H:%M:%SZ');` (and `endISO` from `latestTime()`) before the dataset, then `| where startTime == startISO and endTime == endISO`. `earliestTime()` and `latestTime()` follow each chunk's window. New run reads the dataset's provider to see which arguments its endpoint takes: when it takes a start and end time the query doesn't pass, New run adds them as `{{earliest}}` and `{{latest}}` by itself (**Undo** in the notice takes them out), so you keep picking the range in step 2 and each chunk asks for its own window. It warns when the endpoint takes no time range at all (Cribl stamps events without a time of their own with the window's end, so every chunk would deliver the same events again; run it as one chunk), and Test query says when every event was stamped that way. With fixed dates it offers **Use time tokens**. If the API returns at most N events per call and can't page (Exabeam's Search API: 3,000), set **API limit per request**: chunks are sized so the busiest stays at half of it, and a chunk that returns N is marked as cut off by the API (split and re-run for Search only, Lake cache and tagged exports). There's no search-time estimate for HTTP APIs. Other datasets (S3, Lake, Lakehouse) need nothing: the chunk's range already applies.
+2. **Data.** Pick one or more **Datasets** from the list (it sets `dataset="…"` in the query), then finish the KQL query. Don't add a time range, because each chunk supplies its own, and don't add a `send` operator. Choose **Fields** to see what the dataset contains, and **Test query** to check the query returns what you expect (it runs with `| limit 20` over **Test over**: by default the run's own time range, which you can set right there in step 1 and which carries over to step 2; or the first chunk's window or the last 15 minutes to 7 days. Nothing is sent, and it shows the window and the query as it ran). For a **Generic HTTP API** dataset, Cribl doesn't pass the time range on to the API (`earliest` and `latest` are kept for the time picker), so pass it as query arguments with time tokens: `startTime='{{earliest}}' endTime='{{latest}}'`. Each search the app starts (every chunk, Test query, the estimate) fills in its own window: `{{earliest}}` is ISO 8601 in UTC (`2026-11-09T12:34:24Z`), and `:ms`, `:epoch`, `:epoch_ms` and `:date` give other formats (`{{latest:epoch}}`). Or compute them in KQL, which also works in Cribl Search itself: `let startISO = strftime(earliestTime(), '%Y-%m-%dT%H:%M:%SZ');` (and `endISO` from `latestTime()`) before the dataset, then `| where startTime == startISO and endTime == endISO`. `earliestTime()` and `latestTime()` follow each chunk's window. New run reads the dataset's provider to see which arguments its endpoint takes: when it takes a start and end time the query doesn't pass, New run adds them as `{{earliest}}` and `{{latest}}` by itself (**Undo** in the notice takes them out), so you keep picking the range in step 2 and each chunk asks for its own window. It warns when the endpoint takes no time range at all (Cribl stamps events without a time of their own with the window's end, so every chunk would deliver the same events again; run it as one chunk), and Test query says when every event was stamped that way. With fixed dates it offers **Use time tokens**. If the API returns at most N events per call and can't page (Exabeam's Search API: 3,000), set **API limit per request**: chunks are sized so the busiest stays at half of it, and a chunk that returns N is marked as cut off by the API (split and re-run for Search only, Lake cache and tagged exports). There's no search-time estimate for HTTP APIs. Other datasets (S3, Lake, Lakehouse) need nothing: the chunk's range already applies.
 3. **Time and chunks.** Set the start and end. **Recommended chunks** sizes the chunks for you; compare the other sizes in the options table and choose **Use** on one, or set the size yourself. The estimate box always describes the selected size, and the Chunk plan card shows every window.
 4. **How it runs.** Parallel searches at a time, how the run (or its parts) starts, and under **Limits, retries and extra fields** the retries, timeout, throughput tuning and stall restart.
 5. **Delivery and checks.** Choose **Direct to Stream**, **Cribl Lake cache**, an export, or **Search only**, and whether to verify counts against the source (a note says the check adds a count per chunk after the run, so the run takes longer). For Stream, check the Cribl HTTP Source status and choose **Route to Destinations** (pick them, and what happens to the Route afterwards) or **I'll set up Stream myself**. The Summary panel beside the steps shows the searches, destination and an estimate, plus anything still to fix.
@@ -277,9 +277,9 @@ Customers leaving Splunk can copy their data with Cribl instead of paying for a 
 
 1. **Where is the data?** **In Splunk** (hot, warm or cold buckets, or DDAA data restored to the search head), or **Archived to S3** (DDSS or SmartStore buckets).
 2. **Connect to Splunk** (once). Enter your search head (`splunk.example.com`; port 8089 unless you give another) and a Splunk token (Splunk Web: Settings › Tokens) or a user and password, then **Connect**. The app shows exactly what it will create and waits for you to confirm: one Generic HTTP API provider, `search_splitter_splunk`, that calls Splunk's REST API, and five datasets on it (`search_splitter_splunk_oneshot`, `_job`, `_status`, `_results`, `_indexes`). The token goes into the provider's Authorization header in Cribl, like any provider's key; the app keeps no copy. Next time the panel says **Connected to …**; **Change** points it at another search head or sign-in (the token is asked for again, because Cribl doesn't show it back). The app never changes or deletes a provider or dataset you made.
-3. **What to copy.** Type the Splunk search (SPL) in the **Search** box, on its **Simple (SPL)** tab, as you would in Splunk's search bar (`index=_internal sourcetype=splunkd`); **Advanced (KQL)** shows the full query the app builds around it. To fill it for you, pick one or more **Indexes** from Splunk's own list, with how many events each holds and their dates (internal indexes are hidden unless you ask). Optionally add a **Sourcetype** and more search terms (**Narrow it down**), or choose **Write the Splunk search myself** for any SPL without `earliest=` or `latest=`. **Use their full range** sets the run's time range to the picked indexes' first and last events.
+3. **What to copy.** Type the Splunk search (SPL) in the **Search** box, on its **Simple (SPL)** tab, as you would in Splunk's search bar (`index=_internal sourcetype=splunkd`); **Advanced (KQL)** shows the full query the app builds around it. To fill it for you, pick one or more **Indexes** from Splunk's own list, with how many events each holds and their dates (internal indexes such as `_internal` and `_audit` are listed too; untick **Show internal indexes** to hide them). Optionally add a **Sourcetype** and more search terms (**Narrow it down**), or choose **Write the Splunk search myself** for any SPL without `earliest=` or `latest=`. **Use their full range** sets the run's time range to the picked indexes' first and last events.
 
-**Test over** (under Test query) picks the window Test query and Fields use: the first chunk's window, the last 15 minutes, hour, 24 hours or 7 days, or one you type. A test that finds nothing says Splunk answered and held nothing for that window. A run's page shows its SPL under **Basic** and the full query under **Advanced**.
+**Test over** (under Test query) picks the window Test query and Fields use: the run's time range (the default; its Start and End show right there in step 1 and carry over to step 2), the first chunk's window, or the last 15 minutes, hour, 24 hours or 7 days. A test that finds nothing says Splunk answered and held nothing for that window. A run's page shows its SPL under **Basic** and the full query under **Advanced**.
 
 Where the copy lands is the run's delivery in step 4: **Export to a Lake dataset** is selected, and Lakehouse, Direct to Stream (any Stream destination, such as another SIEM) and the Lake cache work too. Each chunk asks Splunk for its own window (start included, end excluded), keeps each event's own `_time`, drops Splunk's internal fields (`_bkt`, `_cd`, `_si`, `_serial`, `_indextime`, `splunk_server`, `punct`, `linecount`, `date_*` and so on), writes it, and is checked.
 
@@ -565,7 +565,7 @@ The job dataset's endpoint didn't answer with a job. Check it is `POST /services
 
 ### Migrate from Splunk: Test query finds no events
 
-Test query reads the first chunk's window by default, which may be a single minute. Choose **Test over** › Last 24 hours (or a custom window) and test again. "Splunk found no events in the test window" means the search ran and Splunk held nothing for that window: check with `| tstats count where index=<yours> by _time span=1h` in Splunk. `index=*` doesn't include internal indexes such as `_internal`.
+Test query reads the run's time range by default. Widen it in step 1 (or choose **Test over** › Last 24 hours) and test again. "Splunk found no events in the test window" means the search ran and Splunk held nothing for that window: check with `| tstats count where index=<yours> by _time span=1h` in Splunk. `index=*` doesn't include internal indexes such as `_internal`.
 
 ### Migrate from another tool: Test query returns nothing or an error
 
@@ -762,7 +762,7 @@ npm run package    # build and pack build/search-splitter-<version>.tgz (bumps t
 |---|---|
 | App Name | Search Splitter |
 | App ID | search-splitter |
-| Version | 1.3.36 |
+| Version | 1.3.37 |
 | Author | David Maislin & Kevin Morris |
 | Support Model | community-built |
 | Support Label | Community Built |

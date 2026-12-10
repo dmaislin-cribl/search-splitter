@@ -87,7 +87,7 @@ import { currentUser } from '../lib/env';
 import { approachAdvice, type Advice } from '../../shared/advice';
 import ApproachAdvice from '../components/newrun/ApproachAdvice';
 import { DEFAULT_LAUNCH_GAP_SECONDS, DEFAULT_STALL_MINUTES, flowStartLimit } from '../../shared/flow';
-import { floorToHour, quickRange, fmtDuration, fmtNum, fmtTime, fromInputValue, toInputValue, tzLabel } from '../lib/format';
+import { floorToHour, quickRange, fmtDuration, fmtNum, fmtTime, fromInputValue, isNowText, parseEnd, toInputValue, tzLabel } from '../lib/format';
 import { useAppState } from '../lib/hooks';
 import { TEMPLATES, choiceFor, templateRunState, type NewRunState, type TemplateId } from '../lib/templates';
 import DeliveryExplainer from '../components/DeliveryExplainer';
@@ -401,14 +401,15 @@ export default function NewRunPage() {
   // Re-express the times when the zone changes so the instants stay the same.
   const changeTz = (next: TimeZoneMode) => {
     const s = fromInputValue(startText, tz);
-    const e = fromInputValue(endText, tz);
+    const e = isNowText(endText) ? undefined : fromInputValue(endText, tz);
     if (s !== undefined) setStartText(toInputValue(s, next));
     if (e !== undefined) setEndText(toInputValue(e, next));
     setTz(next);
   };
 
   const earliest = fromInputValue(startText, tz);
-  const latest = fromInputValue(endText, tz);
+  const endsNow = isNowText(endText);
+  const latest = parseEnd(endText, tz, nowSec());
   const chunkSeconds = toSeconds(chunkAmount || 0, unit);
   const runIdPreview = useMemo(() => newRunId(), []);
 
@@ -449,9 +450,7 @@ export default function NewRunPage() {
         : undefined;
   const simpleQuery = !!builtBy && !!sourceQuery && queryView === 'simple';
   // Test query's window (Step 1): the first chunk's by default, or a recent span, or one you type.
-  const [testOver, setTestOver] = useState<TestOver>('first');
-  const [testStartText, setTestStartText] = useState('');
-  const [testEndText, setTestEndText] = useState('');
+  const [testOver, setTestOver] = useState<TestOver>('range');
   useEffect(() => {
     if (!splunkOn) return;
     const q = draftQuery(splunkDraft);
@@ -685,9 +684,9 @@ export default function NewRunPage() {
 
   function currentTestWindow() {
     const firstChunk = plan.length ? (order === 'newest' ? plan[plan.length - 1] : plan[0]) : undefined;
-    return testWindow(testOver, firstChunk, Math.floor(Date.now() / 1000), { earliest: fromInputValue(testStartText, tz), latest: fromInputValue(testEndText, tz) });
+    return testWindow(testOver, firstChunk, Math.floor(Date.now() / 1000), { earliest, latest });
   }
-  const testLabel = testOver === 'first' ? "the first chunk's window" : testOver === 'custom' ? 'the test window you set' : (TEST_OVER_ITEMS.find((i) => i.id === testOver)?.label ?? '').toLowerCase();
+  const testLabel = testOver === 'first' ? "the first chunk's window" : testOver === 'range' ? "the run's time range" : (TEST_OVER_ITEMS.find((i) => i.id === testOver)?.label ?? '').toLowerCase();
   // The Fields panel: a dataset whose provider needs arguments is sampled through the built query.
   const fieldsSample = (() => {
     if (!builtBy || splunkPaged || !query.trim()) return undefined;
@@ -1090,6 +1089,68 @@ export default function NewRunPage() {
 
   // Sections of the page. The step-by-step wizard and the one-page form show the same blocks, so
   // both edit one draft and follow the same rules.
+  // Start, End and quick ranges: shown in step 1 for Test query and in step 2; one state, so it carries over.
+  const rangePicker = (
+    <>
+            <div className="row-between">
+              <HelpHeading help="The whole range the run covers, split into back-to-back chunks with no gaps or overlaps. Use Local or UTC, or a quick range.">Time range</HelpHeading>
+              <ToggleButtonGroup
+                aria-label="Time zone"
+                size="sm"
+                disallowEmptySelection
+                selectedKeys={new Set([tz])}
+                onSelectionChange={(k) => changeTz(([...k][0] as TimeZoneMode) ?? tz)}
+                items={[{ key: 'local', text: 'Local' }, { key: 'utc', text: 'UTC' }]}
+              />
+            </div>
+            <div className="field-pair">
+              <TextField label={`Start (${tzLabel(tz)})`} type="datetime-local" value={startText} onChange={setStartText}
+                appearance={showErr(earliest === undefined) ? 'danger' : 'default'} />
+              <TextField label={`End (${tzLabel(tz)})`} value={endText.replace('T', ' ')} onChange={(v) => { setEndText(v); setSettledNote(false); }}
+                placeholder="2026-12-10 11:00 or now"
+                appearance={showErr(latest === undefined || (earliest !== undefined && latest <= earliest)) ? 'danger' : 'default'}
+                helperText={earliest !== undefined && latest !== undefined && latest <= earliest ? 'The end must be after the start.'
+                  : latest === undefined && endText.trim() ? 'Type a date and time (2026-12-10 11:00) or now.'
+                  : endsNow ? `now: the run ends at the minute you press Start (now ${toInputValue(latest!, tz).replace('T', ' ')}).` : 'A date and time, like 2026-12-10 11:00, or now.'} />
+            </div>
+            <div className="row">
+              {QUICK.map((q) => (
+                <Button key={q.label} size="sm" variant="secondary" onClick={() => {
+                  // Quick ranges end SETTLE_SECONDS ago (the newest minutes are still arriving); the note below says so.
+                  const now = nowSec();
+                  const r = quickRange(q.sec, now, tz);
+                  const settled = Math.floor((now - SETTLE_SECONDS) / 60) * 60;
+                  const shift = Math.max(0, r.latest - settled);
+                  setEndText(toInputValue(r.latest - shift, tz));
+                  setStartText(toInputValue(r.earliest - shift, tz));
+                  setSettledNote(shift > 0);
+                }}>
+                  {q.label}
+                </Button>
+              ))}
+            </div>
+            {latest !== undefined && earliest !== undefined && latest > earliest && latest > nowSec() - SETTLE_SECONDS ? (
+              <Alert appearance="warning" layout="inline" title="The range ends at or near now">
+                {`Events indexed after a chunk runs are missed, and the newest minutes are often still arriving. Ending the range ${SETTLE_SECONDS / 60} minutes ago avoids most of that; Recount late data (Delivery and checks) reports what was missed.`}
+                <div className="row-tight">
+                  <Button size="sm" variant="primary" onClick={() => {
+                    const end = Math.floor((nowSec() - SETTLE_SECONDS) / 60) * 60;
+                    setEndText(toInputValue(end, tz));
+                    setSettledNote(true);
+                  }}>{`End ${SETTLE_SECONDS / 60} minutes ago`}</Button>
+                </div>
+              </Alert>
+            ) : settledNote && latest !== undefined ? (
+              <Alert appearance="info" layout="inline" title={`Ends ${SETTLE_SECONDS / 60} minutes ago`}>
+                {`The range now ends at ${endText.replace('T', ' ')}, ${SETTLE_SECONDS / 60} minutes before you set it, because the newest events are often still arriving and a chunk that runs before they land misses them. To see anything that arrives later anyway, turn on Recount late data (Delivery and checks).`}
+                <div className="row-tight">
+                  <Button size="sm" variant="tertiary" onClick={() => { setEndText(toInputValue(Math.floor(nowSec() / 60) * 60, tz)); setSettledNote(false); }}>End now instead</Button>
+                </div>
+              </Alert>
+            ) : null}
+    </>
+  );
+
   const searchPanel = (
         <>
           {vendorOn ? (
@@ -1189,7 +1250,7 @@ export default function NewRunPage() {
               <QueryTips tips={allTips ? tips : tips.slice(0, 3)} more={allTips ? 0 : Math.max(0, tips.length - 3)} onMore={() => setAllTips(true)} onFix={(q) => setQuery(q)} />
             )}
             <div className="row">
-              <Button leadingIcon={Search} onClick={runTest} disabled={!query.trim() || (testOver === 'first' && !plan.length)} pending={test?.state === 'running'}>
+              <Button leadingIcon={Search} onClick={runTest} disabled={!query.trim() || (testOver === 'first' && !plan.length) || (testOver === 'range' && (earliest === undefined || latest === undefined || latest <= earliest))} pending={test?.state === 'running'}>
                 Test query
               </Button>
               <Button variant="secondary" leadingIcon={Copilot} onClick={() => setBillyOpen(true)}>Ask Billy</Button>
@@ -1198,15 +1259,10 @@ export default function NewRunPage() {
               </Button>
             </div>
             <div className="row">
-              <SelectField label="Test over" items={TEST_OVER_ITEMS} value={testOver} onChange={(k: Key | null) => { const v = (k ?? 'first') as TestOver; setTestOver(v); if (v === 'custom' && !testStartText) { const n = Math.floor(Date.now() / 1000); setTestStartText(toInputValue(n - 3600, tz)); setTestEndText(toInputValue(n, tz)); } }} />
-              {testOver === 'custom' && (
-                <>
-                  <TextField label={`Test start (${tzLabel(tz)})`} type="datetime-local" value={testStartText} onChange={setTestStartText} />
-                  <TextField label={`Test end (${tzLabel(tz)})`} type="datetime-local" value={testEndText} onChange={setTestEndText} />
-                </>
-              )}
+              <SelectField label="Test over" items={TEST_OVER_ITEMS} value={testOver} onChange={(k: Key | null) => setTestOver((k ?? 'range') as TestOver)} />
             </div>
-            <Text variant="body-sm-normal" color="subtle">{`Test query runs it with | limit 20 over ${testLabel}${builtBy ? `, asking ${builtBy} for that window` : ", with {{earliest}} and {{latest}} filled from it"}. Nothing is sent or copied. The run itself uses the time range in step 2.${builtBy && !splunkPaged ? ' Fields samples the same window.' : ''}`}</Text>
+            {testOver === 'range' && view === 'wizard' && <div className="stack-sm">{rangePicker}</div>}
+            <Text variant="body-sm-normal" color="subtle">{`Test query runs it with | limit 20 over ${testLabel}${builtBy ? `, asking ${builtBy} for that window` : ", with {{earliest}} and {{latest}} filled from it"}. Nothing is sent or copied. ${testOver === 'range' ? (view === 'wizard' ? 'The run covers the same time range: step 2 shows it, with the chunk size.' : 'The time range is set below.') : 'The run itself covers the time range in step 2.'}${builtBy && !splunkPaged ? ' Fields samples the same window.' : ''}`}</Text>
             <FieldsDrawer datasetIds={queryDatasets} query={query} isOpen={fieldsOpen} onClose={() => setFieldsOpen(false)} onCountBy={countBy} {...(fieldsSample ? { sample: fieldsSample } : {})}
               onProject={(q) => setQuery(q)} />
             <BillyDrawer
@@ -1240,59 +1296,7 @@ export default function NewRunPage() {
   );
   const timeA = (
     <>
-            <div className="row-between">
-              <HelpHeading help="The whole range the run covers, split into back-to-back chunks with no gaps or overlaps. Use Local or UTC, or a quick range.">Time range</HelpHeading>
-              <ToggleButtonGroup
-                aria-label="Time zone"
-                size="sm"
-                disallowEmptySelection
-                selectedKeys={new Set([tz])}
-                onSelectionChange={(k) => changeTz(([...k][0] as TimeZoneMode) ?? tz)}
-                items={[{ key: 'local', text: 'Local' }, { key: 'utc', text: 'UTC' }]}
-              />
-            </div>
-            <div className="field-pair">
-              <TextField label={`Start (${tzLabel(tz)})`} type="datetime-local" value={startText} onChange={setStartText}
-                appearance={showErr(earliest === undefined) ? 'danger' : 'default'} />
-              <TextField label={`End (${tzLabel(tz)})`} type="datetime-local" value={endText} onChange={(v) => { setEndText(v); setSettledNote(false); }}
-                appearance={showErr(latest === undefined || (earliest !== undefined && latest <= earliest)) ? 'danger' : 'default'}
-                helperText={earliest !== undefined && latest !== undefined && latest <= earliest ? 'The end must be after the start.' : undefined} />
-            </div>
-            <div className="row">
-              {QUICK.map((q) => (
-                <Button key={q.label} size="sm" variant="secondary" onClick={() => {
-                  // Quick ranges end SETTLE_SECONDS ago (the newest minutes are still arriving); the note below says so.
-                  const now = nowSec();
-                  const r = quickRange(q.sec, now, tz);
-                  const settled = Math.floor((now - SETTLE_SECONDS) / 60) * 60;
-                  const shift = Math.max(0, r.latest - settled);
-                  setEndText(toInputValue(r.latest - shift, tz));
-                  setStartText(toInputValue(r.earliest - shift, tz));
-                  setSettledNote(shift > 0);
-                }}>
-                  {q.label}
-                </Button>
-              ))}
-            </div>
-            {latest !== undefined && earliest !== undefined && latest > earliest && latest > nowSec() - SETTLE_SECONDS ? (
-              <Alert appearance="warning" layout="inline" title="The range ends at or near now">
-                {`Events indexed after a chunk runs are missed, and the newest minutes are often still arriving. Ending the range ${SETTLE_SECONDS / 60} minutes ago avoids most of that; Recount late data (Delivery and checks) reports what was missed.`}
-                <div className="row-tight">
-                  <Button size="sm" variant="primary" onClick={() => {
-                    const end = Math.floor((nowSec() - SETTLE_SECONDS) / 60) * 60;
-                    setEndText(toInputValue(end, tz));
-                    setSettledNote(true);
-                  }}>{`End ${SETTLE_SECONDS / 60} minutes ago`}</Button>
-                </div>
-              </Alert>
-            ) : settledNote && latest !== undefined ? (
-              <Alert appearance="info" layout="inline" title={`Ends ${SETTLE_SECONDS / 60} minutes ago`}>
-                {`The range now ends at ${endText.replace('T', ' ')}, ${SETTLE_SECONDS / 60} minutes before you set it, because the newest events are often still arriving and a chunk that runs before they land misses them. To see anything that arrives later anyway, turn on Recount late data (Delivery and checks).`}
-                <div className="row-tight">
-                  <Button size="sm" variant="tertiary" onClick={() => { setEndText(toInputValue(Math.floor(nowSec() / 60) * 60, tz)); setSettledNote(false); }}>End now instead</Button>
-                </div>
-              </Alert>
-            ) : null}
+      {rangePicker}
             <div className="row">
               <Checkbox checked={autoSize} onChange={(e) => { setAutoSize(e.target.checked); if (!e.target.checked) { sizeGen.current++; setSuggesting(false); } }}>
                 Recommended chunks
@@ -1833,6 +1837,8 @@ export default function NewRunPage() {
   );
   /** The wizard's last step: its Review lists everything, so the Summary card doesn't repeat it. */
   const reviewing = view === 'wizard' && wstep === WIZARD.length - 1;
+  // The goal and template pickers belong to step 1 (Data); later steps show only the stepper.
+  const onFirst = view === 'form' || wstep === 0;
   const reviewRows: Array<{ step: number; label: string; value: string }> = [
     { step: 0, label: 'Data', value: `${queryDatasets.length ? queryDatasets.join(', ') : 'Your query'}: ${query.trim().slice(0, 140)}${query.trim().length > 140 ? '…' : ''}` },
     { step: 1, label: 'Time and chunks', value: timeOk ? `${fmtNum(n)} chunks of ${config.chunkLabel}, ${tzLabel(tz)}${costLine ? `; ${costLine}` : ''}` : 'Not set yet' },
@@ -1934,12 +1940,12 @@ export default function NewRunPage() {
             <Step title="Start" subtitle={errors.length ? `${errors.length} to fix` : 'Ready'} variant={!errors.length ? 'current' : 'waiting'} />
           </Stepper>
           )}</div>
-          {fresh && (
+          {fresh && onFirst && (
             <div className="row">
               <WithHelp label="Start from a goal" help="Pick a common job to choose its delivery for you. You can change anything afterwards."><Text variant="body-sm-semibold" color="subtle">Start from a goal</Text></WithHelp>
             </div>
           )}
-          {fresh && (
+          {fresh && onFirst && (
             <GoalTiles value={goal?.id ?? ''} onChange={(t) => {
               setGoalId(t.id);
               setChoice(t.delivery);
@@ -1947,8 +1953,8 @@ export default function NewRunPage() {
               if (t.query && !query.trim()) setQuery(t.query);
             }} />
           )}
-          {fresh && goal && <DeliveryExplainer method={goal.delivery} goal={goal} />}
-          {fresh && saved.length > 0 && (
+          {fresh && onFirst && goal && <DeliveryExplainer method={goal.delivery} goal={goal} />}
+          {fresh && onFirst && saved.length > 0 && (
             <div className="row">
               <WithHelp label="Start from a template" help="Templates you saved with Save as template (see Templates). Picking one fills in every setting; the range becomes the same length of time, ending now."><Text variant="body-sm-semibold" color="subtle">Start from a template</Text></WithHelp>
               {saved.slice(0, 8).map((t) => (

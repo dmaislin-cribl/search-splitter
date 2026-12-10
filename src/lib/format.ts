@@ -58,8 +58,17 @@ export function quickRange(seconds: number, now: number, tz: TimeZoneMode): { ea
   return { earliest: latest - seconds, latest };
 }
 
+/** True when an End field says "now" (any case). The run then ends at the current minute. */
+export const isNowText = (value: string) => /^\s*now\s*$/i.test(value);
+
+/** An End field: "now" (the current minute) or a date and time as fromInputValue reads it. */
+export function parseEnd(value: string, tz: TimeZoneMode, nowSec: number): number | undefined {
+  return isNowText(value) ? Math.floor(nowSec / 60) * 60 : fromInputValue(value, tz);
+}
+
+/** "2026-12-04T10:30" or "2026-12-04 10:30" (seconds optional) -> epoch seconds in the zone. */
 export function fromInputValue(value: string, tz: TimeZoneMode): number | undefined {
-  const m = value.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/);
+  const m = value.trim().match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{1,2}):(\d{2})(?::(\d{2}))?$/);
   if (!m) return undefined;
   const [y, mo, d, h, mi, s] = m.slice(1).map((x) => Number(x ?? 0));
   const ms = tz === 'utc' ? Date.UTC(y, mo - 1, d, h, mi, s) : new Date(y, mo - 1, d, h, mi, s).getTime();

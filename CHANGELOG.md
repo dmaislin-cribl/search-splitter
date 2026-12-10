@@ -3,6 +3,16 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.37
+
+- **Time range in step 1.** Start, End and the quick ranges now show in step 1 under Test query, and Test query runs
+  over them by default (**Test over** › The run's time range). It's the same range as step 2, so it carries over.
+  The first chunk's window and the last 15 minutes to 7 days are still there; the separate custom test window is gone.
+- **End takes now.** Type `now` (any case) in End: the run ends at the minute you press Start. End also takes
+  `2026-12-10 11:00` with a space.
+- **The goal tiles show on step 1 only.** Steps 2 to 5 show just the stepper.
+- **Splunk lists internal indexes by default** (`_internal`, `_audit`…); untick **Show internal indexes** to hide them.
+
 ## 1.3.36
 
 - **Sign-ins live only in the provider.** The sign-in you type on Connect is kept in the app's Generic HTTP provider,
