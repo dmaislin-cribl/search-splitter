@@ -3,6 +3,11 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.36
+
+- **Sign-ins live only in the provider.** The sign-in you type on Connect is kept in the app's Generic HTTP provider,
+  which Cribl masks on read; the app keeps no other copy. Help, README and the skill no longer mention secrets.
+
 ## 1.3.35
 
 - **Type SPL, not KQL.** When migrating, the Search box has a **Simple** tab where you type the tool's own query
@@ -14,11 +19,10 @@ latest release is kept. The release workflow takes its notes from the section fo
 - **Fields works for Splunk and other tools.** It sampled `dataset=… | limit 500`, which a provider needing a query
   and a time range refuses ("must be set to exact values by Provider"). It now samples through the run's query over the
   test window (Splunk: `| head 500`).
-- **No saved sign-ins.** Built and then taken out before release: the KV store isn't encrypted, and a Cribl Search
-  group secret read with `C.Secret()` in the provider header didn't reach Splunk when tested live (401). Connect asks
-  for the sign-in each time, as before.
+- **No saved sign-ins.** Built and then taken out before release: the KV store isn't encrypted. Connect asks for the
+  sign-in each time, as before.
 - Checked live: Cribl Cloud reached a real Splunk 10.6 search head through the app's provider (quoted Bearer header,
-  index list), and user and password sign-in ran a oneshot search. A test secret was created, used and deleted.
+  index list), and user and password sign-in ran a oneshot search.
 
 ## 1.3.34
 
