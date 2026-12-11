@@ -62,6 +62,7 @@ import RunOverview, { type NextAction, type OverviewTarget } from '../components
 import { slowestChunk, type Diagnosis } from '../../shared/flow';
 import { runReport } from '../../shared/report';
 import { confirmWarning, confirmDanger } from '../lib/confirm';
+import ResendAlertModal from '../components/ResendAlertModal';
 
 /** The engine should save a heartbeat at least once a minute; warn well after that. */
 const STALE_MS = 4 * 60_000;
@@ -150,6 +151,7 @@ export default function RunDetailPage() {
   const [stopAskedAt, setStopAskedAt] = useState<number>();
   const [segment, setSegment] = useState<Segment>();
   const [resizeOpen, setResizeOpen] = useState(false);
+  const [resendOpen, setResendOpen] = useState(false);
   const [parallelOpen, setParallelOpen] = useState(false);
   const [queriesOpen, setQueriesOpen] = useState(false);
   const [diagOpen, setDiagOpen] = useState(false);
@@ -224,15 +226,7 @@ export default function RunDetailPage() {
     }
   };
   const command = (type: CommandType, label: string, done: string) => act(label, () => sendCommand(run, type), done);
-  const confirmResend = () => {
-    const targets = run.config.alert?.notify ?? [];
-    confirmWarning({
-      title: 'Send the alert again?',
-      content: `The app sends this run's finish alert, with its results as they are now (outcome, chunks, events and delivery), to ${targets.map((t) => (t.to ? `${t.id} (${t.to})` : t.id)).join(', ')}. Cribl sends it about 1 to 3 minutes later, and Activity says when Cribl sent it.`,
-      confirmButtonText: 'Send alert',
-      onConfirm: () => command('resendAlert', 'Resend', 'Alert queued. Cribl sends it in 1 to 3 minutes.'),
-    });
-  };
+  const confirmResend = () => setResendOpen(true);
   const downloadReport = () => {
     const blob = new Blob([runReport(run)], { type: 'text/markdown' });
     const a = document.createElement('a');
@@ -444,7 +438,7 @@ export default function RunDetailPage() {
               {(run.status === 'running' || paused) && <Menu.Item label="Change parallel searches at a time" onPress={() => setParallelOpen(true)} />}
               {(active || !!run.pendingCancels?.length) && <Menu.Item label="Force stop (when Stop doesn't work)" onPress={confirmForceStop} />}
               {active && <Menu.Item label="Copy settings to a new run" onPress={() => navigate('/runs/new', { state: runAgainState(run) })} />}
-              {TERMINAL_RUN.has(run.status) && !!run.config.alert?.notify?.length && <Menu.Item label="Send the alert again" onPress={confirmResend} />}
+              {TERMINAL_RUN.has(run.status) && <Menu.Item label={run.config.alert?.notify?.length ? 'Send the alert again…' : 'Send an alert…'} onPress={confirmResend} />}
               <Menu.Item label="Save as template" onPress={() => setTemplateOpen(true)} />
               <Menu.Item label="Logs: searches, errors and alerts" onPress={() => navigate(`/logs?run=${encodeURIComponent(run.id)}`)} />
               {run.engine === 'browser' && backend?.available && (active ? true : run.status !== 'completed') && (
@@ -457,6 +451,7 @@ export default function RunDetailPage() {
         }
         navigation={<TabNav aria-label="Run sections" activeKey={tab} items={tabs} />}
       />
+      {resendOpen && <ResendAlertModal run={run} onClose={() => setResendOpen(false)} onSent={() => void refresh()} />}
       <SaveTemplateModal isOpen={templateOpen} config={run.config} onClose={() => setTemplateOpen(false)} />
       {exportCandidates && <ExportResultsModal title={`Export results: ${run.config.name}`} fileBase={`${run.config.name}_${run.id}`} candidates={exportCandidates} timeZone={run.config.timeZone} fromRun={{ runId: run.id, runName: run.config.name }} onClose={() => setExportCandidates(undefined)} />}
       <ResizeModal

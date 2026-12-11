@@ -25,7 +25,8 @@ import { BellOutlined, Copy, Database, Lakehouse, PartitionOutlined, Plus, Searc
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { Selection } from 'react-aria-components';
 import { useNavigate } from 'react-router-dom';
-import type { RunStatus, RunSummary } from '../../shared/types';
+import type { Run, RunStatus, RunSummary } from '../../shared/types';
+import ResendAlertModal from '../components/ResendAlertModal';
 import { EnginePill, Metric, RunProgress, RunStatusPill } from '../components/common';
 import EngineBanner from '../components/EngineBanner';
 import RunTotals from '../components/RunTotals';
@@ -109,6 +110,7 @@ export default function RunsPage() {
   const [text, setText] = useState('');
   const [selected, setSelected] = useState<Selection>(new Set());
   const [deleting, setDeleting] = useState<RunSummary[]>();
+  const [resending, setResending] = useState<Run>();
   const [dismissed, setDismissed] = useState<string[]>();
   useEffect(() => {
     void currentUserKey().then((u) => store.userPrefs(u)).then((p) => setDismissed(p.dismissedAlerts ?? []), () => setDismissed([]));
@@ -174,25 +176,13 @@ export default function RunsPage() {
     });
   }
 
-  /** Send the finish alert again, with the run's results, to its targets (the engine sends it). */
+  /** Send alert: the finish alert, with the run's results, to targets picked in ResendAlertModal (the engine sends it). */
   async function resend(id: string, name: string) {
     const run = await store.getRun(id);
-    const targets = run?.config.alert?.notify ?? [];
-    if (!run || !targets.length) {
-      Toast.error(`"${name}" has no alert targets to send to. Run again to pick some.`);
-      return;
-    }
-    confirmWarning({
-      title: `Send the alert for "${name}" again?`,
-      content: `The app sends the run's finish alert, with its results as they are now (outcome, chunks, events and delivery), to ${targets.map((t) => (t.to ? `${t.id} (${t.to})` : t.id)).join(', ')}. Cribl sends it about 1 to 3 minutes later, and the run's Activity says when Cribl sent it.`,
-      confirmButtonText: 'Send alert',
-      onConfirm: async () => {
-        await sendCommand(run, 'resendAlert').then(() => Toast.success('Alert queued. Cribl sends it in 1 to 3 minutes.'), (e) => Toast.error(`Could not send the alert: ${e instanceof Error ? e.message : String(e)}`));
-        await refresh();
-      },
-    });
+    if (!run) { Toast.error(`"${name}" was not found.`); return; }
+    setResending(run);
   }
-  const canResend = (id: string) => { const r = all.find((x) => x.id === id); return !!r && FINISHED_RUN.has(r.status) && !!(r.alertTargets?.length || (r.alertTargets === undefined && r.alertOn?.length)); };
+  const canResend = (id: string) => { const r = all.find((x) => x.id === id); return !!r && FINISHED_RUN.has(r.status); };
 
   const selectedRuns = (): RunSummary[] => {
     const ids = selected === 'all' ? new Set(rows.map((r) => r.id)) : new Set([...selected].map(String));
@@ -209,6 +199,7 @@ export default function RunsPage() {
         breadcrumbs={<Breadcrumbs><Breadcrumb>Runs</Breadcrumb></Breadcrumbs>}
         actions={<div className="row-tight"><HelpTip placement="bottom" label="Runs" text="Every run the app has started. A run splits one query over a long time range into chunks and runs them on Cribl. Open one to follow it, or start a new one." /><ButtonLink href="/runs/new" variant="primary" leadingIcon={Plus}>New run</ButtonLink></div>}
       />
+      {resending && <ResendAlertModal key={resending.id} run={resending} onClose={() => setResending(undefined)} onSent={() => void refresh()} />}
       {deleting && (
         <DeleteRunsModal
           runs={deleting}
@@ -339,7 +330,7 @@ export default function RunsPage() {
                     <div className="row-tight nowrap">
                       <Button size="sm" variant="tertiary" leadingIcon={Copy} onClick={() => void runAgain(r.id)}>Run again</Button>
                       {r.status === 'running' && <Button size="sm" variant="tertiary" onClick={() => void stop(r.id, r.name)}>Stop</Button>}
-                      {canResend(r.id) && <Button size="sm" variant="tertiary" leadingIcon={BellOutlined} aria-label={`Send the alert for ${r.name} again`} onClick={() => void resend(r.id, r.name)}>Send alert</Button>}
+                      {canResend(r.id) && <Button size="sm" variant="tertiary" leadingIcon={BellOutlined} aria-label={`Send the alert for ${r.name}`} onClick={() => void resend(r.id, r.name)}>Send alert</Button>}
                       {isActive(r) ? (
                         <IconButton size="sm" variant="tertiary" icon={Trash} aria-label={`Stop ${r.name} before deleting it`} disabled />
                       ) : (

@@ -200,6 +200,40 @@ describe('send the alert again', () => {
     expect((await applyCommand({ ...t2.run, status: 'running' }, cmd, deps)).alertResend).toBeUndefined();
     expect((await applyCommand({ ...t2.run, status: 'failed' }, cmd, deps)).alertResend).toBeDefined();
   });
+
+  it('sends to the targets picked in the dialog and keeps them as the run\'s targets', async () => {
+    const { issueCommand } = await import('../shared/commands.ts');
+    const t = setup({ alert: { events: ['failure'], notify: [email] } });
+    await t.store.saveRun(t.run);
+    const done = await t.until((r) => r.status === 'completed' && !!r.alerted);
+    const f = (u: string, i?: RequestInit) => t.cribl.fetch(u, i);
+    const picked = [{ ...email, to: ' new@example.com ;other@example.com ' }, slack];
+    await issueCommand({ api: new CriblApi(f, '/api/v1'), store: t.store, user: 'dana', now: t.now }, done, 'resendAlert', { notify: picked });
+    const asked = (await t.store.getRun('r1'))!;
+    expect(asked.config.alert?.notify?.map((x) => x.id)).toEqual(['system_email', 'ops_slack']);
+    expect(asked.config.alert?.notify?.[0].to).toBe('new@example.com,other@example.com');
+    expect(asked.config.alert?.events).toEqual(['failure']);
+    expect(asked.log.some((l) => /^dana changed the alert targets from .* to /.test(l.message))).toBe(true);
+    const sent = await t.until((r) => r.alerted?.confirm?.state === 'sent');
+    const n = [...t.cribl.notifications.values()];
+    expect(n.flatMap((x) => x.targets).sort()).toEqual(['ops_slack', 'system_email']);
+    expect(JSON.stringify(n)).toContain('new@example.com');
+    expect(sent.alertResends).toBe(1);
+  });
+
+  it('sends a run with no alert targets to new ones, without turning on automatic alerts', async () => {
+    const { applyCommand } = await import('../shared/engine/commands.ts');
+    const t = setup({});
+    const deps = { api: {} as CriblApi, now: t.now, engine: 'backend' as const };
+    const cmd = { id: 'c1', runId: 'r1', type: 'resendAlert' as const, at: t.now(), notify: [slack] };
+    const next = await applyCommand({ ...t.run, status: 'completed' }, cmd, deps);
+    expect(next.alertResend).toBeDefined();
+    expect(next.config.alert).toEqual({ events: [], notify: [slack] });
+    // An email target without a good recipient is refused.
+    const bad = await applyCommand({ ...t.run, status: 'completed' }, { ...cmd, notify: [{ ...email, to: 'nope' }] }, deps);
+    expect(bad.alertResend).toBeUndefined();
+    expect(bad.config.alert).toBeUndefined();
+  });
 });
 
 describe('Logs: known Cribl notes', () => {

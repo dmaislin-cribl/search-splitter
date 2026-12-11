@@ -19,10 +19,10 @@ There are three ways to install. All three give you the same app, and upgrading 
 Choose **Import from URL** and paste:
 
 ```
-https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.44/search-splitter-1.3.44.tgz
+https://github.com/dmaislin-cribl/search-splitter/releases/download/v1.3.45/search-splitter-1.3.45.tgz
 ```
 
-That link installs version 1.3.44. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
+That link installs version 1.3.45. Every release on the [Releases](https://github.com/dmaislin-cribl/search-splitter/releases) page has its own link, under **Assets**.
 
 ### Option 2: Import from Git
 
@@ -37,10 +37,10 @@ Leave the branch or tag empty. [search-splitter-app](https://github.com/dmaislin
 ### Option 3: Download the release and import from file
 
 1. Open the [latest release](https://github.com/dmaislin-cribl/search-splitter/releases/latest).
-2. Under **Assets**, download `search-splitter-1.3.44.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
+2. Under **Assets**, download `search-splitter-1.3.45.tgz`. Don't use the "Source code" downloads: they aren't the packaged app.
 3. In Cribl, choose **Import from file** and select the downloaded `.tgz`.
 
-To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.44.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
+To check the download, get the `.sha256` file from the same release and run `shasum -a 256 -c search-splitter-1.3.45.tgz.sha256` in the folder that holds both files. It prints `OK` when the file is intact.
 
 ### After installing
 
@@ -137,7 +137,7 @@ Search Splitter is a Cribl app for pulling back more data than a single search m
   * Exactly-once Lake delivery. Only the latest successful attempt of each chunk is counted and sent, so retried or split chunks are never sent twice.
   * Start from a goal. The Runs page and New run offer six starting points (Backfill to Stream, Collect, check, then deliver, Migrate to Lakehouse, Export to a Lake dataset, Summarize a long range, Search a long range) that preselect the delivery, and a second group, **Migrate from another tool** (Splunk, Exabeam, Grafana, Elastic, Datadog, Databricks, Cortex XSIAM, Any API). On New run they are tiles that name the delivery each one uses (Summarize and Search a long range both use Search only, and only the one you pick is selected). Welcome's How it works shows the same two groups of tiles. Picking a goal, a Delivery option, or a method in Welcome's example run shows the same explanation underneath: what it does, why you'd choose it, what to watch for, and what is left afterwards. Help shows it above each method's diagram.
   * Run again. Copy any run's settings into a new run in one click.
-  * Send the alert again. **Send alert** (Runs table) and **Send the alert again** (the run's … menu) send a finished run's alert again, with its results as they are now (outcome, chunks, events, delivery), to the run's alert targets, whatever the run alerts on; the app's engine sends it, about 1 to 3 minutes later, and Activity says when Cribl sent it.
+  * Send the alert again. **Send alert** (Runs table) and **Send the alert again…** (the run's … menu) open a dialog that sends a finished run's alert again, with its results as they are now (outcome, chunks, events, delivery), whatever the run alerts on. It starts with the run's alert targets; change them, change the email recipients, or create a **New target…**, and test first if you like. What you send to becomes the run's alert targets (Activity says what changed), and a run that had no targets can get them here (**Send an alert…**) without turning on its automatic alerts. The app's engine sends it, about 1 to 3 minutes later, and Activity says when Cribl sent it.
   * Live run page: a timeline strip of every chunk across the time range (select a segment to filter the chunk table), percent done, events per minute, time left, and failures grouped by cause with a one-click retry, even while the run is still going (only the failed chunks are retried). The browser tab title shows progress, and a notice appears when the run finishes.
   * Filters everywhere. Filter runs by name and status (Running, Needs attention, Ready to send), and chunks by status, retries or row limit. Datasets, Search jobs and the Cleanup tabs have a filter box, kind or status pills, and sortable column headers.
   * Fields panel. Open **Fields** to choose exactly what the destination receives. Each row is one field: type the name to send it as and pick which field of each dataset fills it, so `src_ip` from one dataset and `source_ip` from another can both arrive as `source_ip` (the panel suggests such pairs). The first field you add brings `_time` with it, listed first, so events keep their original time; remove it if you really don't want it. The footer shows how the query will end (`| extend … case(dataset==…) | project _time, …`) before you apply it. You can also add a `summarize count() by` a field in one click.
@@ -830,7 +830,7 @@ npm run package    # build and pack build/search-splitter-<version>.tgz (bumps t
 |---|---|
 | App Name | Search Splitter |
 | App ID | search-splitter |
-| Version | 1.3.44 |
+| Version | 1.3.45 |
 | Author | David Maislin & Kevin Morris |
 | Support Model | community-built |
 | Support Label | Community Built |

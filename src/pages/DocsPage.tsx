@@ -613,8 +613,10 @@ export default function DocsPage() {
           error when it finds it; only Cribl Support can turn it back on. If nothing arrives, not even in spam, open a Cribl Support case with your organization ID, the address and the time.
         </p>
         <p>
-          <strong>Send it again.</strong> <em>Send alert</em> in the Runs table, or <em>Send the alert again</em> in a run&apos;s … menu, sends a finished run&apos;s
-          alert again, with its results as they are now (outcome, chunks, events and delivery), to the run&apos;s alert targets, whatever the run alerts on. The app&apos;s
+          <strong>Send it again.</strong> <em>Send alert</em> in the Runs table, or <em>Send the alert again…</em> in a run&apos;s … menu, opens a dialog that sends a finished run&apos;s
+          alert again, with its results as they are now (outcome, chunks, events and delivery), whatever the run alerts on. It starts with the run&apos;s alert targets:
+          pick others, change the email recipients or create a <em>New target…</em>, and test first if you like. What you send to becomes the run&apos;s alert targets,
+          and a run with none can get some here (<em>Send an alert…</em>) without turning on its automatic alerts. The app&apos;s
           engine sends it about 1 to 3 minutes later, and Activity says when Cribl sent it. On Logs, Cribl&apos;s &quot;Parsing of value expression failed. Interpreting as a
           string literal.&quot; (<code>func:clone</code>) shows as Info with a note: Cribl logs it every time it builds an email notification, and it is harmless. So does
           &quot;Error deleting notification&quot;, which Cribl logs for each saved notification when its notification service restarts, just before it sets them all up again.

@@ -810,6 +810,8 @@ export interface Command {
   cleanupMode?: 'remove' | 'disable';
   /** rerunChunks: the chunks to run again (finished or failed leaf chunks). */
   chunkIds?: string[];
+  /** resendAlert: send to these targets (and keep them as the run's targets). Missing = the run's own. */
+  notify?: NotifyTarget[];
 }
 
 export interface Settings {

@@ -45,7 +45,7 @@ export async function saveNewPartRuns(d: CommandDeps, configs: RunConfig[], engi
   return runs;
 }
 
-export type CommandExtra = Pick<Command, 'chunkSeconds' | 'chunkLabel' | 'concurrency' | 'targetEvents' | 'cleanupMode' | 'chunkIds'>;
+export type CommandExtra = Pick<Command, 'chunkSeconds' | 'chunkLabel' | 'concurrency' | 'targetEvents' | 'cleanupMode' | 'chunkIds' | 'notify'>;
 
 /** Returns the updated run when it was idle (applied here), or undefined when the command was queued. */
 export async function issueCommand(d: CommandDeps, run: Run, type: CommandType, extra: CommandExtra = {}): Promise<Run | undefined> {

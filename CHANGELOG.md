@@ -3,6 +3,14 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.45
+
+- **Change an alert before you send it again.** **Send alert** (Runs table) and **Send the alert again…** (a run's …
+  menu) now open a dialog with the run's alert targets: pick other targets, change the email recipients, or create a
+  **New target…**, and test first if you like. What you send to becomes the run's alert targets, and Activity says what
+  changed. A finished run that had no alert targets can now get them here (**Send an alert…**) without turning on its
+  automatic alerts.
+
 ## 1.3.44
 
 - **Send a run's alert again.** **Send alert** in the Runs table, and **Send the alert again** in a run's … menu, send a

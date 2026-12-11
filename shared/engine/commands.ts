@@ -1,7 +1,8 @@
 // User commands (pause, resume, stop, retry, resize, deliver…) applied to a saved run.
 import { leafChunks, replanUnstarted } from '../chunking.js';
 import { needsEngine } from '../store.js';
-import type { Command, Run } from '../types.js';
+import { describeTarget, normalizeRecipients, validateNotify } from '../notify.js';
+import type { Command, NotifyTarget, Run } from '../types.js';
 import { TERMINAL, rememberCancel } from './chunks.js';
 import { type EngineDeps, clone, isChunkTerminal, log, resetChunk } from './core.js';
 import { failBatch } from './delivery.js';
@@ -235,10 +236,19 @@ export async function applyCommand(input: Run, cmd: Command, deps: EngineDeps): 
       break;
     }
     case 'resendAlert': {
-      // Send the alert again: the engine sends the finish alert, with the run's results, to its targets.
-      if (!TERMINAL.has(run.status) || !run.config.alert?.notify?.length || run.alertResend) break;
+      // Send the alert again: the engine sends the finish alert, with the run's results, to its
+      // targets, or to the ones picked in the Send alert dialog, which become the run's targets.
+      const notify = (cmd.notify ?? run.config.alert?.notify ?? []).filter((t) => t.id).map((t) => (t.type === 'smtp' ? { ...t, to: normalizeRecipients(t.to) } : t));
+      if (!TERMINAL.has(run.status) || !notify.length || validateNotify(notify).length || run.alertResend) break;
+      const before = run.config.alert?.notify ?? [];
+      const changed = !!cmd.notify && notifyKey(before) !== notifyKey(notify);
+      if (changed) {
+        // No alert before: keep the targets only (no events), so nothing else alerts on its own.
+        run.config = { ...run.config, alert: { ...(run.config.alert ?? { events: [] }), notify } };
+        log(run, now, 'info', `${cmd.by ?? 'Someone'} changed the alert targets${before.length ? ` from ${before.map(describeTarget).join(', ')}` : ''} to ${notify.map(describeTarget).join(', ')}.`);
+      }
       run.alertResend = { at: now, ...(cmd.by ? { by: cmd.by } : {}) };
-      log(run, now, 'info', `${cmd.by ?? 'Someone'} asked to send the alert again, to ${run.config.alert.notify.map((t) => t.id).join(', ')}.`);
+      log(run, now, 'info', `${cmd.by ?? 'Someone'} asked to send the alert again, to ${notify.map((t) => t.id).join(', ')}.`);
       break;
     }
     case 'cleanupStream': {
@@ -323,3 +333,8 @@ export async function applyCommand(input: Run, cmd: Command, deps: EngineDeps): 
 }
 
 // ---- Step ----------------------------------------------------------------------------------------
+
+/** The targets and recipients, for telling whether the Send alert dialog changed them. */
+function notifyKey(t: NotifyTarget[]): string {
+  return JSON.stringify(t.map((x) => [x.id, x.type ?? '', normalizeRecipients(x.to)]));
+}
