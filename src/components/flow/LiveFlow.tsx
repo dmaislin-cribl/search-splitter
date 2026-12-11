@@ -25,7 +25,7 @@ const STATUS: Record<Run['status'], { text: string; appearance: 'info' | 'succes
  * Clicking a step opens the tab with its detail.
  */
 export default function LiveFlow({ run, onOpen }: { run: Run; onOpen: (step: FlowStepId) => void }) {
-  const view = usePanelView('flow:run', 'medium', true);
+  const view = usePanelView('flow:run', 'medium');
   const model = useMemo(() => modelFromRun(run, flowLabels(run.config)), [run]);
   const pop = usePopout(`search-splitter-flow-${run.id}`, `${run.config.name || 'Run'}: how the data is moving · Search Splitter`);
   const stats = runStats(run, Date.now());

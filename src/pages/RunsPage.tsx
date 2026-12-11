@@ -21,7 +21,7 @@ import {
   Spinner,
   IconButton,
 } from '@capra/core';
-import { Copy, Database, Lakehouse, PartitionOutlined, Plus, Search, Stream, Trash, Upload } from '@capra/icons';
+import { BellOutlined, Copy, Database, Lakehouse, PartitionOutlined, Plus, Search, Stream, Trash, Upload } from '@capra/icons';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { Selection } from 'react-aria-components';
 import { useNavigate } from 'react-router-dom';
@@ -38,6 +38,8 @@ import { TEMPLATES, runAgainState, type TemplateId } from '../lib/templates';
 import { DELIVERY_GUIDE } from '../../shared/deliveryGuide';
 import HelpTip, { WithHelp } from '../components/HelpTip';
 import { confirmWarning } from '../lib/confirm';
+
+const FINISHED_RUN = new Set<RunStatus>(['completed', 'completed_with_errors', 'failed', 'canceled']);
 
 type Row = {
   id: string;
@@ -171,6 +173,26 @@ export default function RunsPage() {
       },
     });
   }
+
+  /** Send the finish alert again, with the run's results, to its targets (the engine sends it). */
+  async function resend(id: string, name: string) {
+    const run = await store.getRun(id);
+    const targets = run?.config.alert?.notify ?? [];
+    if (!run || !targets.length) {
+      Toast.error(`"${name}" has no alert targets to send to. Run again to pick some.`);
+      return;
+    }
+    confirmWarning({
+      title: `Send the alert for "${name}" again?`,
+      content: `The app sends the run's finish alert, with its results as they are now (outcome, chunks, events and delivery), to ${targets.map((t) => (t.to ? `${t.id} (${t.to})` : t.id)).join(', ')}. Cribl sends it about 1 to 3 minutes later, and the run's Activity says when Cribl sent it.`,
+      confirmButtonText: 'Send alert',
+      onConfirm: async () => {
+        await sendCommand(run, 'resendAlert').then(() => Toast.success('Alert queued. Cribl sends it in 1 to 3 minutes.'), (e) => Toast.error(`Could not send the alert: ${e instanceof Error ? e.message : String(e)}`));
+        await refresh();
+      },
+    });
+  }
+  const canResend = (id: string) => { const r = all.find((x) => x.id === id); return !!r && FINISHED_RUN.has(r.status) && !!(r.alertTargets?.length || (r.alertTargets === undefined && r.alertOn?.length)); };
 
   const selectedRuns = (): RunSummary[] => {
     const ids = selected === 'all' ? new Set(rows.map((r) => r.id)) : new Set([...selected].map(String));
@@ -317,6 +339,7 @@ export default function RunsPage() {
                     <div className="row-tight nowrap">
                       <Button size="sm" variant="tertiary" leadingIcon={Copy} onClick={() => void runAgain(r.id)}>Run again</Button>
                       {r.status === 'running' && <Button size="sm" variant="tertiary" onClick={() => void stop(r.id, r.name)}>Stop</Button>}
+                      {canResend(r.id) && <Button size="sm" variant="tertiary" leadingIcon={BellOutlined} aria-label={`Send the alert for ${r.name} again`} onClick={() => void resend(r.id, r.name)}>Send alert</Button>}
                       {isActive(r) ? (
                         <IconButton size="sm" variant="tertiary" icon={Trash} aria-label={`Stop ${r.name} before deleting it`} disabled />
                       ) : (

@@ -3,6 +3,20 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.44
+
+- **Send a run's alert again.** **Send alert** in the Runs table, and **Send the alert again** in a run's … menu, send a
+  finished run's alert again, with its results as they are now (outcome, chunks, events and delivery), to its alert
+  targets, whatever the run alerts on. The app's engine sends it, so the alert search is the app's and is cleaned up as
+  usual, and Activity says when Cribl sent it.
+- **Logs explains Cribl's func:clone warning.** "Parsing of value expression failed. Interpreting as a string literal."
+  is Cribl's own note, logged every time it builds an email notification. Logs now shows it as Info with that
+  explanation in Details, and leaves it out of Warnings and errors only. The same goes for "Error deleting notification"
+  ("unknown pipeline id"), which Cribl logs for every saved notification when its notification service restarts, just
+  before it sets them all up again.
+- **Diagrams start open.** The run page's **How the data is moving** and New run's preview diagram are shown
+  to start with instead of folded. **Minimize** still folds one, and the app remembers that for you.
+
 ## 1.3.43
 
 - **The app now checks that alerts were sent.** A few minutes after an alert's send time it reads Cribl's notifications

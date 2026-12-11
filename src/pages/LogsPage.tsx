@@ -51,6 +51,7 @@ type Row = {
   runId?: string;
   runName?: string;
   detail?: string;
+  note?: string;
 };
 
 const LEVEL: Record<AppLogRow['level'], { text: string; appearance: 'default' | 'warning' | 'danger' }> = {
@@ -86,7 +87,7 @@ export default function LogsPage() {
     const filter = { runId, errorsOnly };
     const fromCribl = api
       .runAndWait(appLogsQuery({ ...filter, limit: 1000 }), Math.floor(since / 1000), Math.floor(now / 1000), 1000, 120_000)
-      .then((r) => r.rows.map(parseLogRow))
+      .then((r) => r.rows.map(parseLogRow).filter((x) => !errorsOnly || x.level !== 'info'))
       .catch((e: unknown) => {
         setCriblError(e instanceof Error ? e.message : String(e));
         return [] as AppLogRow[];
@@ -135,6 +136,7 @@ export default function LogsPage() {
       content: (
         <div className="stack-sm">
           <Text>{r.message}</Text>
+          {r.note && <Text variant="body-sm-normal" color="subtle">{r.note}</Text>}
           {r.detail && <pre className="mono log-detail">{r.detail}</pre>}
         </div>
       ),
@@ -215,7 +217,7 @@ export default function LogsPage() {
                   visibleColumns={['time', 'area', 'level', 'message', 'where']}
                   density="compact"
                   renderActionColumn={(r) => (
-                    <div className="row-tight">{r.detail && <Button size="sm" variant="tertiary" onClick={() => showDetail(r)}>Details</Button>}</div>
+                    <div className="row-tight">{(r.detail || r.note) && <Button size="sm" variant="tertiary" onClick={() => showDetail(r)}>Details</Button>}</div>
                   )}
                 />
               )}

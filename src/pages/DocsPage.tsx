@@ -179,7 +179,7 @@ export default function DocsPage() {
           is one card: once connected, the connection is one line (<em>Splunk Cloud · host · data in Splunk</em>, <em>Change</em>), and
           the SPL built from What to copy is one line with <em>Edit SPL</em>. Step 2 shows the time range from step 1 as one line. Partition
           time shows in step 3 for day-partitioned sources and the re-partition goal; otherwise it waits, with Event tags, under
-          <em> Advanced</em>. Below the step, <em>Show diagram</em> opens a preview of the run that
+          <em> Advanced</em>. Below the step, a preview of the run (open to start with; <em>Minimize</em> folds it, and the app remembers)
           draws your datasets, chunk dates, parallel searches at a time and destinations, and plays the run as an animation, labelled
           <em> Preview</em> because nothing runs until you start it. Click any box in the preview to jump to its step. It fills in as you go: steps you haven&apos;t reached yet are drawn dashed, <em>Not chosen yet</em>, with the wizard step that sets them. <em>Pick the data</em> shows what the run reads: Splunk indexes from your SPL, or the tool and what it copies. The last step
           lists every choice with a <em>Change</em> link, then <em>Start run</em> or <em>Schedule…</em>. <em>Still needed</em>, in the
@@ -611,6 +611,13 @@ export default function DocsPage() {
           <code>do-not-reply@…criblcloud.email</code>, so check spam and allow that domain; it needs an Enterprise plan. Cribl answers OK to a <code>system_email</code> test even
           when email is turned off for the workspace (a known Cribl issue), so the app also looks in Cribl&apos;s log for &quot;Email target system_email is disabled&quot; and shows an
           error when it finds it; only Cribl Support can turn it back on. If nothing arrives, not even in spam, open a Cribl Support case with your organization ID, the address and the time.
+        </p>
+        <p>
+          <strong>Send it again.</strong> <em>Send alert</em> in the Runs table, or <em>Send the alert again</em> in a run&apos;s … menu, sends a finished run&apos;s
+          alert again, with its results as they are now (outcome, chunks, events and delivery), to the run&apos;s alert targets, whatever the run alerts on. The app&apos;s
+          engine sends it about 1 to 3 minutes later, and Activity says when Cribl sent it. On Logs, Cribl&apos;s &quot;Parsing of value expression failed. Interpreting as a
+          string literal.&quot; (<code>func:clone</code>) shows as Info with a note: Cribl logs it every time it builds an email notification, and it is harmless. So does
+          &quot;Error deleting notification&quot;, which Cribl logs for each saved notification when its notification service restarts, just before it sets them all up again.
         </p>
         <p>
           <strong>Checks.</strong> When a run starts, scheduled ones too, the app checks that each alert target still exists in Cribl: a missing one is a warning in Activity, the

@@ -728,6 +728,10 @@ export interface Run {
   restore?: RestoreState;
   /** When the finish alert was handled, and how. */
   alerted?: { at: number; sent?: boolean; error?: string; notified?: string[]; confirm?: AlertConfirm };
+  /** Send the alert again was asked for (Runs page or run page); the engine sends it and clears this. */
+  alertResend?: { at: number; by?: string };
+  /** How many times the alert was sent again. */
+  alertResends?: number;
   /** The alert targets checked when the run started: the ones Cribl no longer has. */
   targetCheck?: { at: number; missing: string[]; error?: string };
   /** Lake cache runs alerting on cache_ready: the alert sent when the cache was complete and checked. */
@@ -772,6 +776,8 @@ export interface RunSummary {
   finishedAt?: number;
   /** What the run alerts on (empty or missing = no alert). */
   alertOn?: AlertEvent[];
+  /** The run's alert targets (ids), for Send the alert again. */
+  alertTargets?: string[];
   after?: string;
   part?: { n: number; of: number };
   /** Searches at a time (the throttled limit when Cribl is throttling). */
@@ -786,7 +792,7 @@ export interface RunSummary {
 }
 
 /** `retryFailed` only resets chunks that already failed, so it is safe while a run is going. */
-export type CommandType = 'stop' | 'retry' | 'retryFailed' | 'rerunChunks' | 'send' | 'deleteCache' | 'pause' | 'resume' | 'resize' | 'cleanupStream' | 'checkCleanup' | 'refreshCounts' | 'restoreReady' | 'restoreFailed' | 'clearRestore';
+export type CommandType = 'stop' | 'retry' | 'retryFailed' | 'rerunChunks' | 'send' | 'deleteCache' | 'pause' | 'resume' | 'resize' | 'cleanupStream' | 'checkCleanup' | 'refreshCounts' | 'restoreReady' | 'restoreFailed' | 'clearRestore' | 'resendAlert';
 
 export interface Command {
   id: string;

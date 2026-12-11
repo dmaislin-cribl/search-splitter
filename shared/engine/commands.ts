@@ -234,6 +234,13 @@ export async function applyCommand(input: Run, cmd: Command, deps: EngineDeps): 
         : `Send to Stream requested by ${cmd.by ?? 'user'}.`);
       break;
     }
+    case 'resendAlert': {
+      // Send the alert again: the engine sends the finish alert, with the run's results, to its targets.
+      if (!TERMINAL.has(run.status) || !run.config.alert?.notify?.length || run.alertResend) break;
+      run.alertResend = { at: now, ...(cmd.by ? { by: cmd.by } : {}) };
+      log(run, now, 'info', `${cmd.by ?? 'Someone'} asked to send the alert again, to ${run.config.alert.notify.map((t) => t.id).join(', ')}.`);
+      break;
+    }
     case 'cleanupStream': {
       // Clean up now: try a failed (or kept) Route cleanup again on a finished run.
       if (!TERMINAL.has(run.status)) break;

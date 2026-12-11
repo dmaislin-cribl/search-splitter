@@ -162,6 +162,7 @@ export function summarize(run: Run): RunSummary {
     query: run.config.query.slice(0, 2000),
     finishedAt: run.finishedAt,
     alertOn: run.config.alert ? alertEvents(run.config.alert) : undefined,
+    alertTargets: run.config.alert?.notify?.length ? run.config.alert.notify.map((t) => t.id) : undefined,
     after: run.after,
     part: run.part,
     concurrency: run.throttle?.limit ?? run.config.concurrency,
@@ -198,6 +199,8 @@ export function needsEngine(run: Run): boolean {
   if (run.streamSetup?.some((s) => s.cleanupUncommitted && s.cleanup === 'completed' && s.cleanupWatchUntil !== undefined) && FINISHED.has(run.status)) return true;
   // The Lake arrival check: minutes, not days, so the run stays active until it is done.
   if ((run.arrivalCheck?.state === 'pending' || run.arrivalCheck?.state === 'running') && FINISHED.has(run.status)) return true;
+  // Send the alert again: the engine sends it (as the app, so the app can delete its alert search later).
+  if (run.alertResend && FINISHED.has(run.status)) return true;
   // Checking Cribl's logs for the finish alert's notifications: minutes after the send time.
   if ((run.alerted?.confirm?.state === 'pending' || run.alerted?.confirm?.state === 'running') && FINISHED.has(run.status)) return true;
   // A late recount in progress. A pending one waits idle: the backend wakes it from its marker

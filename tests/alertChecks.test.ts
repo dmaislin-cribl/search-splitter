@@ -164,3 +164,53 @@ describe('Stream routing while a run sends', () => {
     expect(t.cribl.calls.filter((c) => c === 'GET /m/default/routes/default').length).toBeGreaterThan(2);
   });
 });
+
+describe('send the alert again', () => {
+  it('queues the finish alert again from the run as it is now, through the engine, and confirms it', async () => {
+    const { issueCommand } = await import('../shared/commands.ts');
+    const t = setup({ alert: { events: ['failure'], notify: [email] } });
+    await t.store.saveRun(t.run);
+    // A run that finished fine and alerts on failure only: no alert was sent.
+    const done = await t.until((r) => r.status === 'completed' && !!r.alerted);
+    expect(t.cribl.notifications.size).toBe(0);
+    const f = (u: string, i?: RequestInit) => t.cribl.fetch(u, i);
+    await issueCommand({ api: new CriblApi(f, '/api/v1'), store: t.store, user: 'dana', now: t.now }, done, 'resendAlert');
+    const asked = (await t.store.getRun('r1'))!;
+    expect(asked.alertResend?.by).toBe('dana');
+    expect(needsEngine(asked)).toBe(true);
+    // Applied in the browser, nothing sent yet: the engine sends it, as the app.
+    expect(t.cribl.notifications.size).toBe(0);
+    const sent = await t.until((r) => r.alerted?.confirm?.state === 'sent');
+    expect(sent.alertResends).toBe(1);
+    expect(sent.alertResend).toBeUndefined();
+    const n = [...t.cribl.notifications.values()][0];
+    expect(n.targets).toEqual(['system_email']);
+    expect(n.targetConfigs[0].conf.subject).toMatch(/finished/);
+    expect(sent.log.some((l) => /^Alert sent again for dana: queued for/.test(l.message))).toBe(true);
+    expect(needsEngine(sent)).toBe(false);
+  });
+
+  it('does nothing for a run that is still going or has no targets', async () => {
+    const { applyCommand } = await import('../shared/engine/commands.ts');
+    const t = setup({ alert: { events: ['failure'], notify: [] } });
+    const deps = { api: {} as CriblApi, now: t.now, engine: 'backend' as const };
+    const cmd = { id: 'c1', runId: 'r1', type: 'resendAlert' as const, at: t.now() };
+    expect((await applyCommand({ ...t.run, status: 'completed' }, cmd, deps)).alertResend).toBeUndefined();
+    const t2 = setup({ alert: { events: ['failure'], notify: [slack] } });
+    expect((await applyCommand({ ...t2.run, status: 'running' }, cmd, deps)).alertResend).toBeUndefined();
+    expect((await applyCommand({ ...t2.run, status: 'failed' }, cmd, deps)).alertResend).toBeDefined();
+  });
+});
+
+describe('Logs: known Cribl notes', () => {
+  it("shows Cribl's func:clone warning as a harmless note", async () => {
+    const { parseLogRow } = await import('../shared/appLogs.ts');
+    const r = parseLogRow({ _time: 1, area: 'notification', level: 'warn', channel: 'func:clone', message: 'Parsing of value expression failed. Interpreting as a string literal.' });
+    expect(r.level).toBe('info');
+    expect(r.message).toMatch(/harmless/);
+    expect(r.note).toMatch(/still sent/);
+    const d = parseLogRow({ _time: 1, area: 'notification', level: 'warn', channel: 'conf:notifications', message: 'Error deleting notification' });
+    expect(d.level).toBe('info');
+    expect(d.note).toMatch(/notification service starts/);
+  });
+});

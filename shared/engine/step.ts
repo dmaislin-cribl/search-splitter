@@ -3,7 +3,7 @@ import { leafChunks } from '../chunking.js';
 import { newEngineDestinations } from '../deliver.js';
 import { waitingToStart } from '../stagger.js';
 import type { Run, RunStatus } from '../types.js';
-import { alertConfirmDue, cacheAlertDue, checkAlertSent, checkAlertTargets, finishAlertDue, progressDue, raiseAlert, raiseCacheAlert, raiseProgressAlert } from './alerts.js';
+import { alertConfirmDue, cacheAlertDue, resendAlert, checkAlertSent, checkAlertTargets, finishAlertDue, progressDue, raiseAlert, raiseCacheAlert, raiseProgressAlert } from './alerts.js';
 import { postStageMessage } from './stages.js';
 import { createCache, finalize, verifyCache } from './cache.js';
 import { trackSearchLoad } from '../searchLoad.js';
@@ -35,7 +35,8 @@ export async function stepRun(input: Run, deps: EngineDeps): Promise<StepResult>
   const arrival = TERMINAL.has(input.status) && arrivalDue(input, deps.now());
   const restoreChore = restoreChoreDue(input, deps.now());
   const confirmDue = TERMINAL.has(input.status) && alertConfirmDue(input, deps.now());
-  if (input.status !== 'running' && !paused && !sendPending && !cancels && !alertDue && !cleanupDue && !lateDue && !arrival && !restoreChore && !confirmDue) return { run: input, changed: false };
+  const resendDue = TERMINAL.has(input.status) && !!input.alertResend;
+  if (input.status !== 'running' && !paused && !sendPending && !cancels && !alertDue && !cleanupDue && !lateDue && !arrival && !restoreChore && !confirmDue && !resendDue) return { run: input, changed: false };
 
   const run = clone(input);
   const before = JSON.stringify(run);
@@ -119,6 +120,7 @@ export async function stepRun(input: Run, deps: EngineDeps): Promise<StepResult>
       await checkCleanupLive(run, deps);
     }
     if (TERMINAL.has(run.status) && finishAlertDue(run)) await raiseAlert(run, deps);
+    if (TERMINAL.has(run.status) && run.alertResend && finishAlertDue(run) === false) await resendAlert(run, deps);
     if (TERMINAL.has(run.status) && alertConfirmDue(run, deps.now())) await checkAlertSent(run, deps);
     if (restoreChoreDue(run, deps.now())) restoreChores(run, deps.now());
     if (TERMINAL.has(run.status) && lateRecountDue(run, deps.now())) await runLateRecount(run, deps);

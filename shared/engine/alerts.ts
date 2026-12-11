@@ -279,3 +279,34 @@ export async function checkAlertTargets(run: Run, deps: EngineDeps): Promise<voi
     }).catch(() => undefined);
   }
 }
+
+/**
+ * Send the alert again (the resendAlert command): the finish alert, written from the run as it is now
+ * (outcome, chunks, events, delivery), to the run's targets, whatever events the run alerts on. The
+ * engine sends it, so the alert search belongs to the app; Cribl's log is checked afterwards as for
+ * any finish alert.
+ */
+export async function resendAlert(run: Run, deps: EngineDeps): Promise<void> {
+  const req = run.alertResend;
+  if (!req) return;
+  delete run.alertResend;
+  const now = deps.now();
+  const notify = run.config.alert?.notify ?? [];
+  if (!notify.length) return;
+  const n = (run.alertResends ?? 0) + 1;
+  try {
+    const r = await queueAlert(deps.api, run, notify, now, undefined, deps.markAlertSearches);
+    run.alertResends = n;
+    run.alerted = {
+      ...run.alerted,
+      at: now,
+      notified: r.ready.map((t) => t.id),
+      ...(r.problems.length ? { error: r.problems.join('; ') } : { error: undefined }),
+      ...(r.ready.length && r.alert && r.fireAt ? { confirm: newConfirm(r.alert, r.fireAt, r.ready) } : { confirm: undefined }),
+    };
+    if (r.ready.length) log(run, now, 'info', `Alert sent again${req.by ? ` for ${req.by}` : ''}: queued for ${r.ready.map(describeTarget).join(', ')}. Cribl runs the alert search ${r.savedId} at ${new Date(r.fireAt!).toISOString().slice(11, 16)} UTC (${ALERT_DELAY_TEXT}).`);
+    if (r.problems.length) log(run, now, 'warn', `Could not send the alert again to ${r.problems.join('; ')}.`);
+  } catch (e) {
+    log(run, now, 'warn', `Could not send the alert again: ${errMessage(e)}${notifyHint(e)}.`);
+  }
+}

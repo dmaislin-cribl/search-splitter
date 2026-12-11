@@ -42,7 +42,27 @@ export interface AppLogRow {
   runName?: string;
   /** Extra detail: the query, the notification text, or the raw log line. */
   detail?: string;
+  /** What a known Cribl message means, shown in Details (KNOWN_CRIBL_NOTES). */
+  note?: string;
 }
+
+/**
+ * Cribl log lines that look alarming but are expected. Each is shown as Info with a plain note, and
+ * left out of "Warnings and errors only".
+ */
+export const KNOWN_CRIBL_NOTES: Array<{ match: (message: string, channel: string) => boolean; note: string }> = [
+  {
+    // Cribl's notification service, building an email notification's pipeline (its func:clone step).
+    match: (m, ch) => /Parsing of value expression failed\. Interpreting as a string literal/.test(m) && (ch === 'func:clone' || ch === ''),
+    note: "Cribl's own note, harmless. Cribl logs it every time it builds an email notification: one of its internal settings isn't an expression, so Cribl uses it as plain text, which is what it should be. The notification is still sent; look for \"Cribl sent the alert notification\" just after it.",
+  },
+  {
+    // Cribl's notification service starting (cleanupServer): it clears each notification's pipeline
+    // before setting it up again, and after a restart there is none yet ("unknown pipeline id=...").
+    match: (m, ch) => m === 'Error deleting notification' && (ch === 'conf:notifications' || ch === ''),
+    note: "Cribl's own note, harmless. When Cribl's notification service starts, it clears each saved notification before setting it up again; right after a restart there is nothing to clear yet (\"unknown pipeline id\"), so it logs this, then sets every notification up again (\"finished creating notification\"). Old alert searches the app couldn't delete add one line each: Cleanup > Alert searches lists them, with Delete.",
+  },
+];
 
 export interface AppLogFilter {
   /** Only rows about this run (its searches, its alert notification, its engine log). */
@@ -106,6 +126,8 @@ export function parseLogRow(r: Record<string, unknown>): AppLogRow {
     if (isTestAlertId(id)) return { at, area, level, message: `Cribl sent the test alert notification ${target}`, detail: message };
     return { at, area, level, message: `Cribl sent the alert notification ${target}`, runId: id, detail: message };
   }
+  const known = KNOWN_CRIBL_NOTES.find((k) => k.match(message, str(r.channel)));
+  if (known) return { at, area, level: 'info', message: `${message} (Cribl's note, harmless)`, detail: str(r.channel) || undefined, note: known.note };
   return { at, area, level, message: message || str(r.channel), runId: runIdIn(message), detail: str(r.channel) || undefined };
 }
 

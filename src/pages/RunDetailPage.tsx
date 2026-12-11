@@ -224,6 +224,15 @@ export default function RunDetailPage() {
     }
   };
   const command = (type: CommandType, label: string, done: string) => act(label, () => sendCommand(run, type), done);
+  const confirmResend = () => {
+    const targets = run.config.alert?.notify ?? [];
+    confirmWarning({
+      title: 'Send the alert again?',
+      content: `The app sends this run's finish alert, with its results as they are now (outcome, chunks, events and delivery), to ${targets.map((t) => (t.to ? `${t.id} (${t.to})` : t.id)).join(', ')}. Cribl sends it about 1 to 3 minutes later, and Activity says when Cribl sent it.`,
+      confirmButtonText: 'Send alert',
+      onConfirm: () => command('resendAlert', 'Resend', 'Alert queued. Cribl sends it in 1 to 3 minutes.'),
+    });
+  };
   const downloadReport = () => {
     const blob = new Blob([runReport(run)], { type: 'text/markdown' });
     const a = document.createElement('a');
@@ -435,6 +444,7 @@ export default function RunDetailPage() {
               {(run.status === 'running' || paused) && <Menu.Item label="Change parallel searches at a time" onPress={() => setParallelOpen(true)} />}
               {(active || !!run.pendingCancels?.length) && <Menu.Item label="Force stop (when Stop doesn't work)" onPress={confirmForceStop} />}
               {active && <Menu.Item label="Copy settings to a new run" onPress={() => navigate('/runs/new', { state: runAgainState(run) })} />}
+              {TERMINAL_RUN.has(run.status) && !!run.config.alert?.notify?.length && <Menu.Item label="Send the alert again" onPress={confirmResend} />}
               <Menu.Item label="Save as template" onPress={() => setTemplateOpen(true)} />
               <Menu.Item label="Logs: searches, errors and alerts" onPress={() => navigate(`/logs?run=${encodeURIComponent(run.id)}`)} />
               {run.engine === 'browser' && backend?.available && (active ? true : run.status !== 'completed') && (
