@@ -341,7 +341,7 @@ export default function JobsPage() {
                 <div className="row-nowrap">
                   {r.status !== 'expired' && <Button size="sm" variant="tertiary" onClick={() => openJob(r.id, { onDeleted: () => void load() })}>Open</Button>}
                   {r.status !== 'expired' && !r.running && <IconButton icon={Download} size="sm" variant="tertiary" aria-label={`Export results of ${r.id}`} onClick={() => setExporting([toCandidate(r)])} />}
-                  {r.running && <Button size="sm" variant="tertiary" appearance="danger" onClick={() => cancel(r)}>Cancel</Button>}
+                  {r.running && <Button size="sm" variant="tertiary" appearance="danger" aria-label={`Cancel search job ${r.id}`} onClick={() => cancel(r)}>Cancel</Button>}
                   <IconButton icon={Trash} size="sm" variant="tertiary" aria-label={`Delete search job ${r.id}`} onClick={() => remove(r)} />
                 </div>
               )}

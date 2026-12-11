@@ -242,7 +242,7 @@ export default function VendorPanel({ goal, draft, onChange, datasets, showError
         </div>
       )}
 
-      <Text variant="body-sm-normal" color="subtle">Where the copy lands: you choose that in step 3, Delivery and checks (Export to a Lake dataset is selected for you).</Text>
+      <Text variant="body-sm-normal" color="subtle">Where the copy lands: you choose that in step 3, Delivery and checks. Export to a Lake dataset is selected to start with; Lakehouse, Direct to Stream, a Lake cache or Search only work too.</Text>
 
       {endpoints.length > 0 && (
         <Collapse title={`Advanced: how the app reads ${vendor.name}`} headingLevel={3}>

@@ -113,10 +113,15 @@ export default function RunsPage() {
   }, []);
   const dismiss = async (ids: string[]) => {
     const u = await currentUserKey();
-    const p = await store.userPrefs(u).catch(() => ({}));
     const next = [...new Set([...(dismissed ?? []), ...ids])].slice(-200);
     setDismissed(next);
-    await store.saveUserPrefs(u, { ...p, dismissedAlerts: next }).catch(() => undefined);
+    // Never save over prefs that couldn't be read: then the dismissal lasts until the page reloads.
+    try {
+      const p = await store.userPrefs(u);
+      await store.saveUserPrefs(u, { ...p, dismissedAlerts: next });
+    } catch {
+      /* not saved */
+    }
   };
 
   const all = useMemo(() => data ?? [], [data]);

@@ -6,6 +6,7 @@ import type { Run, StreamRouting, StreamSetup } from '../types.js';
 import { CREATE_RETRY_MS, type EngineDeps, backoffMs, createLakeDatasetLogged, errMessage, isTransient, layoutText, log, permissionHint } from './core.js';
 import { setFinal } from './step.js';
 import { arrivalHolding } from './arrival.js';
+import { queueAlert } from './alerts.js';
 import { LAKE_ARRIVAL_MIN_SECONDS, lastSentAt, stagedLakeOutputs } from '../arrival.js';
 
 function routingOf(run: Run, s: StreamSetup): StreamRouting | undefined {
@@ -169,6 +170,7 @@ export async function setupStreamRouting(run: Run, deps: EngineDeps): Promise<bo
               const pending = pendingConflicts(await deps.api.versionStatus(s.group), files);
               if (!pending.length) {
                 s.state = 'ready';
+                delete s.broken;
                 delete s.error;
                 s.reused = true;
                 routingRetryDone(s);
@@ -183,7 +185,8 @@ export async function setupStreamRouting(run: Run, deps: EngineDeps): Promise<bo
               continue;
             }
           }
-          if (!s.written) {
+          // Before the first write, and again when the Route is set up again (Retry, or the watch found it gone).
+          if (!s.written || !s.baseVersion) {
             const status = await deps.api.versionStatus(s.group);
             const theirs = pendingConflicts(status, files);
             s.othersInFiles = theirs.length ? theirs : undefined;
@@ -211,7 +214,7 @@ export async function setupStreamRouting(run: Run, deps: EngineDeps): Promise<bo
             }
             const out = buildLakeOutput(l.datasetId);
             await deps.api.putStreamOutput(s.group, out);
-            (s.createdOutputs ??= []).push(String(out.id));
+            if (!s.createdOutputs?.includes(String(out.id))) (s.createdOutputs ??= []).push(String(out.id));
             log(run, deps.now(), 'info', `Added Cribl Lake Destination ${out.id} in Worker Group ${s.group}, writing to Lake dataset ${l.datasetId}. Cleanup removes it after the run unless something else sends to it; the Lake dataset stays (Cleanup page).`);
           }
           if (s.routerId) await deps.api.putStreamOutput(s.group, buildRouter(s));
@@ -225,6 +228,7 @@ export async function setupStreamRouting(run: Run, deps: EngineDeps): Promise<bo
           const toCommit = pendingConflicts(await deps.api.versionStatus(s.group), files);
           if (!toCommit.length) {
             s.state = 'ready';
+            delete s.broken;
             delete s.error;
             routingRetryDone(s);
             log(run, deps.now(), 'warn', `${what[0].toUpperCase()}${what.slice(1)} was already in Stream and committed (perhaps by hand), so there is nothing to commit. If that commit isn't deployed yet, deploy ${s.group} in Stream; the run is starting now.`);
@@ -242,11 +246,13 @@ export async function setupStreamRouting(run: Run, deps: EngineDeps): Promise<bo
         const live = await deps.api.groupConfigVersion(s.group);
         if (sameVersion(live, s.commit)) {
           s.state = 'ready';
+          delete s.broken;
           delete s.error;
           routingRetryDone(s);
           log(run, deps.now(), 'info', `Worker Group ${s.group} is running the new Route.`);
         } else if (deps.now() - s.deployedAt! > DEPLOY_WAIT_MS) {
           s.state = 'ready';
+          delete s.broken;
           delete s.error;
           routingRetryDone(s);
           log(run, deps.now(), 'warn', `Worker Group ${s.group} has not reported version ${s.commit!.slice(0, 7)} after ${DEPLOY_WAIT_MS / 60_000} minutes (it reports ${live ?? 'nothing'}). Starting anyway; events that arrive before its Workers update follow the group's other Routes.`);
@@ -292,6 +298,7 @@ async function checkAwaiting(run: Run, s: StreamSetup, deps: EngineDeps): Promis
   }
   if (s.baseVersion && (!live || sameVersion(live, s.baseVersion))) return;
   s.state = 'ready';
+  delete s.broken;
   delete s.awaiting;
   delete s.commitFiles;
   delete s.error;
@@ -466,24 +473,91 @@ export function outputUsed(id: string, table: RoutesTable, outputs: Record<strin
 export function reactivateRouting(run: Run): void {
   for (const s of run.streamSetup ?? []) {
     if (s.state === 'pending' && s.cleanup === 'pending') continue;
-    s.state = 'pending';
-    s.cleanup = 'pending';
-    delete s.deployedAt;
-    delete s.commit;
-    delete s.cleanupCommit;
-    delete s.error;
-    delete s.reused;
-    delete s.awaiting;
-    delete s.baseVersion;
-    delete s.othersUndeployed;
-    delete s.cleanupUncommitted;
-    delete s.cleanupBaseVersion;
-    delete s.cleanupWatchUntil;
-    delete s.cleanupCheckAt;
-    delete s.cleanupLiveAt;
-    delete s.removedOutputs;
-    delete s.commitFiles;
-    if (s.shared) delete s.written;
-    routingRetryDone(s);
+    resetSetup(s);
+  }
+}
+
+/** Back to pending, so the next step checks Stream and sets the Route up again. */
+function resetSetup(s: StreamSetup): void {
+  s.state = 'pending';
+  s.cleanup = 'pending';
+  delete s.deployedAt;
+  delete s.commit;
+  delete s.cleanupCommit;
+  delete s.error;
+  delete s.reused;
+  delete s.awaiting;
+  delete s.baseVersion;
+  delete s.othersUndeployed;
+  delete s.cleanupUncommitted;
+  delete s.cleanupBaseVersion;
+  delete s.cleanupWatchUntil;
+  delete s.cleanupCheckAt;
+  delete s.cleanupLiveAt;
+  delete s.removedOutputs;
+  delete s.commitFiles;
+  delete s.watchAt;
+  if (s.shared) delete s.written;
+  routingRetryDone(s);
+}
+
+/** While a run sends, how often it checks that its Route, Destinations and Source are still in Stream. */
+export const ROUTE_WATCH_MS = 5 * 60_000;
+
+/** What is gone or changed in Stream for a ready setup, or undefined when all is in place. */
+async function routingProblem(run: Run, s: StreamSetup, deps: EngineDeps): Promise<string | undefined> {
+  const table = await deps.api.routesTable(s.group);
+  const route = table.routes.find((r) => r.id === s.routeId);
+  if (!route) return `the Route ${s.routeId} is gone from Worker Group ${s.group}`;
+  if (route.disabled === true) return `the Route ${s.routeId} is turned off in Worker Group ${s.group}`;
+  if (!routeInPlace(table, buildRoute(s, run.config.name))) return `the Route ${s.routeId} in Worker Group ${s.group} was changed (its filter, Pipeline or Destination)`;
+  const outputs = await deps.api.streamOutputs(s.group);
+  const ids = new Set(outputs.map((o) => String(o.id)));
+  if (s.routerId && !ids.has(s.routerId)) return `the Output Router ${s.routerId} is gone from Worker Group ${s.group}`;
+  const gone = s.outputs.filter((o) => !ids.has(o));
+  if (gone.length) return `Worker Group ${s.group} no longer has the Destination ${gone.join(', ')}`;
+  const chk = checkCriblHttp(await deps.api.streamInput(s.group, CRIBL_HTTP_ID));
+  if (chk.state !== 'ok') return chk.text.replace(/\.$/, '');
+  return undefined;
+}
+
+/**
+ * While a run sends through Stream, checks every ROUTE_WATCH_MS that what setup checked is still
+ * there: the Route (on, unchanged), the Output Router, every Destination and the Cribl HTTP Source.
+ * Something gone: a running run pauses (a Lake delivery holds), its setup goes back to pending so
+ * Resume checks Stream and sets the Route up again, and the run's alert targets hear about it.
+ * A failed read is skipped until the next check. It reads the Leader's config, not what the Workers
+ * run, so an undeployed change is only caught once it is in the config.
+ */
+export async function watchRouting(run: Run, deps: EngineDeps): Promise<void> {
+  const now = deps.now();
+  for (const s of run.streamSetup ?? []) {
+    if (s.state !== 'ready' || s.cleanup !== 'pending') continue;
+    if (s.watchAt === undefined) { s.watchAt = now + ROUTE_WATCH_MS; continue; }
+    if (s.watchAt > now) continue;
+    if (deps.canSpend && !deps.canSpend(3)) return;
+    s.watchAt = now + ROUTE_WATCH_MS;
+    let problem: string | undefined;
+    try {
+      problem = await routingProblem(run, s, deps);
+    } catch {
+      continue;
+    }
+    if (!problem) continue;
+    resetSetup(s);
+    s.broken = problem;
+    const running = run.status === 'running';
+    if (running) {
+      run.status = 'paused';
+      run.pausedAt = now;
+    }
+    const text = `${running ? 'Paused' : 'Delivery on hold'}: ${problem}. Events sent now would be lost. ${running ? 'Resume' : 'The next step'} checks Stream and sets the Route up again, then waits for you to commit and deploy ${s.group}.`;
+    log(run, now, 'warn', text);
+    const notify = run.config.alert?.notify ?? [];
+    if (notify.length) {
+      const r = await queueAlert(deps.api, run, notify, now, { status: running ? 'paused' : 'on hold', message: `"${run.config.name}" ${running ? 'paused' : 'on hold'}: ${problem}.` }, deps.markAlertSearches).catch((e) => ({ ready: [], problems: [errMessage(e)] }));
+      if (r.ready.length) log(run, now, 'info', `Alert queued for ${r.ready.map((t) => t.id).join(', ')}.`);
+      if (r.problems.length) log(run, now, 'warn', `Could not alert ${r.problems.join('; ')}.`);
+    }
   }
 }

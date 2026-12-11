@@ -128,7 +128,7 @@ export default function DocsPage() {
         <h3 id="page-runs">Runs</h3>
         <p>
           The home page. Cards show runs going now (and chunks left), runs that need attention, Lake cache runs ready to send, and
-          events moved. <em>Start from a goal</em> lists six common jobs, each opening New run with the delivery chosen, and <em>Migrate from another tool</em> is one tile (one button on the Runs list): pick it, then the tool on the next step (Splunk, Exabeam, Grafana, Elastic, Datadog, Databricks, Cortex XSIAM, Any API). On New run, and in Welcome&apos;s How it works, the goals are tiles
+          events moved. <em>Start from a goal</em> lists six common jobs, each opening New run with the delivery chosen, and <em>Migrate from another tool</em> is one tile (one button on the Runs list): pick it, then the tool on the next step (Splunk, Exabeam, Grafana, Elastic, Datadog, Databricks, Cortex XSIAM, Any API). A migration chooses where the data comes from, not where it goes: step 3 offers every delivery (a Lake dataset to start with, Lakehouse, Stream, a Lake cache or Search only). On New run, and in Welcome&apos;s How it works, the goals are tiles
           that say which delivery each one uses; picking one explains it underneath: what it does, why you&apos;d choose it, what to
           watch for and what is left afterwards. The Delivery choice and Welcome&apos;s example run show the same explanation. The table
           lists every run with status, progress, delivery, time range and events. Filter by text or status, open a run, use the row
@@ -608,8 +608,15 @@ export default function DocsPage() {
           <strong>No email?</strong> First check your Spam or Junk folder: spam filters often catch these automated messages. Mark one
           <em>Not spam</em> (or add a filter for <code>criblcloud.email</code>) so later ones reach your inbox. Then open Logs: &quot;Cribl sent the alert notification …&quot; means it left Cribl, and delivery happens outside
           your workspace. Use <em>Send test email</em>. The Cribl.Cloud <code>system_email</code> target sends from
-          <code>do-not-reply@…criblcloud.email</code>, so check spam and allow that domain; it needs an Enterprise plan. An OK from a <code>system_email</code> test means Cribl&apos;s mail
-          service accepted it; if nothing arrives, not even in spam, open a Cribl Support case with your organization ID, the address and the time.
+          <code>do-not-reply@…criblcloud.email</code>, so check spam and allow that domain; it needs an Enterprise plan. Cribl answers OK to a <code>system_email</code> test even
+          when email is turned off for the workspace (a known Cribl issue), so the app also looks in Cribl&apos;s log for &quot;Email target system_email is disabled&quot; and shows an
+          error when it finds it; only Cribl Support can turn it back on. If nothing arrives, not even in spam, open a Cribl Support case with your organization ID, the address and the time.
+        </p>
+        <p>
+          <strong>Checks.</strong> When a run starts, scheduled ones too, the app checks that each alert target still exists in Cribl: a missing one is a warning in Activity, the
+          alert still goes to the others, and with none left a System Message says so. A few minutes after an alert&apos;s send time it reads Cribl&apos;s notifications log, and
+          Activity (and the flow diagram&apos;s Notify box) says <em>Cribl sent the alert notification to … at …</em>, that Cribl hadn&apos;t sent it 12 minutes later, or that Cribl reports the
+          target turned off. Cribl doesn&apos;t report email delivery, so &quot;sent&quot; means it left Cribl. Each alert has its own one-time saved search, so deleting an old one can&apos;t stop later alerts.
         </p>
 
         <h3 id="safeguards">Duplicates, secrets and personal data</h3>
@@ -699,7 +706,8 @@ export default function DocsPage() {
             before any chunk sends, it adds <strong>one</strong> Route at the top of the group&apos;s Routing table that matches only
             this run&apos;s events (<code>__inputId==&apos;cribl_http:in_cribl_http&apos; &amp;&amp; sc_route==&apos;&lt;run&gt;_&lt;target&gt;&apos;</code>). With one Destination the Route
             points straight at it; with several, at one Output Router whose rules copy every event to each of them. Every other Route, Route group and comment is sent back
-            unchanged.
+            unchanged. While the run sends, every 5 minutes it checks that the Route is still there, on and unchanged, and that the Output Router, the Destinations and the
+            Cribl HTTP Source are too. If one is gone, the run pauses (a Lake delivery holds) and alerts its targets; <em>Resume</em> sets the Route up again and waits for your commit and deploy.
           </li>
           <li>
             <strong>Commit and deploy, after you review; the run waits on hold.</strong> The run never commits or deploys by itself. Once it has added
@@ -1069,7 +1077,7 @@ export default function DocsPage() {
         <ul>
           <li>A failed chunk is retried automatically with a growing delay. When Cribl Search throttles new searches, the app waits and does not count it as a failed attempt. It also lowers how many chunks run at a time, and raises it by one every two minutes without another refusal, back to your setting.</li>
           <li>Pause lets running searches finish and starts no new ones; Resume carries on. Stop cancels running searches. Retry unfinished re-runs failed or stopped chunks and keeps the completed ones.</li>
-          <li>When Cribl refuses a cancel, the app cancels the search as the app through its backend endpoint (which may act only on searches the app started). Refused cancels are retried for 15 minutes; then the run stops waiting for them and its Activity names the searches. A minute after Stop, a run that still hasn&apos;t stopped shows <em>This run hasn&apos;t stopped</em> with <strong>Force stop</strong> (also in the run&apos;s … menu): it cancels every search it can, marks the run Stopped and stops waiting.</li>
+          <li>When Cribl refuses a cancel, the app cancels the search as the app through its backend endpoint (which may act only on searches the app started). Refused cancels are retried for 15 minutes; then the run stops waiting for them and its Activity names the searches. A minute after Stop, a run that still hasn&apos;t stopped shows <em>This run hasn&apos;t stopped</em> with <strong>Force stop</strong> (also in the run&apos;s … menu): it cancels every search it can, marks the run Stopped and stops waiting. On a run that has already finished and is only waiting for those searches, it cancels them and stops waiting, and the run keeps its result.</li>
           <li><strong>Provisioning.</strong> Cribl Search starts compute only when a search needs it, so the first search on a dataset after a quiet spell can wait while Cribl shows <em>Provisioning instances...</em> or <em>Getting instances ready...</em>. The app shows the same notice at the top of the page, on Test query and as a <em>Provisioning</em> pill on the chunk, and that wait (up to 5 minutes) doesn&apos;t count against the timeout. When Cribl couldn&apos;t provision compute, Test query and the app&apos;s other small searches try once more.</li>
           <li>If an engine stops in the middle of launching a Direct to Stream chunk, the app marks that chunk failed instead of launching it again, because it may already have sent events.</li>
         </ul>

@@ -530,6 +530,12 @@ export class CriblApi {
   /** A job's metadata: query, time range, status, timestamps. Fields vary by Cribl version. */
   async getJob(id: string): Promise<SearchJobInfo> {
     const res = await this.call(this.job(id));
+    // Cribl answers a deleted job's details with HTTP 500 ("Cannot read properties of null"), while its
+    // status says 404 (seen live, tests/live/jobs.live.test.ts). Ask the status so a gone job reads as 404.
+    if (res.status === 500) {
+      const st = await this.call(this.job(id, '/status')).catch(() => undefined);
+      if (st?.status === 404) throw new ApiError(404, `Search job ${id} was not found. Cribl Search keeps jobs for a limited time; it may have expired or been deleted.`);
+    }
     if (!res.ok) return toError(res);
     const item = (await res.json())?.items?.[0];
     if (!item) throw new ApiError(404, `Search job ${id} was not found.`);

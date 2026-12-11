@@ -278,7 +278,7 @@ function JobViewer({ jobId, canGoBack, onBack, onOpen, onClose, onDeleted }: { j
       title={
         <div className="row-tight">
           {canGoBack && <IconButton icon={ArrowLeft} aria-label="Back to the previous job" variant="tertiary" size="sm" onClick={onBack} />}
-          <span>{`Search job ${jobId}`}</span>
+          <Modal.Heading>{`Search job ${jobId}`}</Modal.Heading>
           {info && <Pill appearance={STATUS_APPEARANCE[info.status] ?? 'default'}>{info.status}</Pill>}
         </div>
       }

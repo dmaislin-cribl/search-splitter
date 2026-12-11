@@ -1,3 +1,4 @@
+import { confirmText } from '../../shared/alertConfirm';
 import { waitProgress } from '../../shared/progress';
 import { waitingToStart } from '../../shared/stagger';
 import {
@@ -256,6 +257,7 @@ export default function RunDetailPage() {
   const stale = active && Date.now() - (run.heartbeat?.at ?? run.updatedAt) > STALE_MS;
   const canSend = !!run.cache && (run.status === 'waiting_to_send' || (run.status === 'completed_with_errors' && run.cache.send === 'failed')) && !run.cache.sendRequested;
   const paused = run.status === 'paused';
+  const brokenRoute = run.streamSetup?.find((x) => x.broken)?.broken;
   const inFlight = run.chunks.filter((c) => c.status === 'running' || c.status === 'launching').length;
   const canRetry = !active && !paused && (unfinished > 0 || run.cache?.verify === 'failed');
   const waitingFor = run.after && run.status === 'running' && !run.chunks.some((c) => c.attempts > 0) ? run.after : undefined;
@@ -271,14 +273,16 @@ export default function RunDetailPage() {
 
   const confirmForceStop = () =>
     confirmDanger({
-      title: 'Force stop this run?',
-      content: `Use this only when Stop didn't work. The app cancels each search the run has running from here (${runJobIds(run).length} now), as the app itself when your browser isn't allowed, then marks the run stopped without waiting for the engine. Finished chunks are kept; Retry unfinished can carry on later.`,
+      title: TERMINAL_RUN.has(run.status) ? 'Stop waiting for these searches?' : 'Force stop this run?',
+      content: TERMINAL_RUN.has(run.status)
+        ? `The run has finished (${run.status}), but Cribl hasn't canceled ${run.pendingCancels?.length ?? 0} of its searches. The app cancels them from here, as the app itself when your browser isn't allowed, and stops waiting. The run's result doesn't change.`
+        : `Use this only when Stop didn't work. The app cancels each search the run has running from here (${runJobIds(run).length} now), as the app itself when your browser isn't allowed, then marks the run stopped without waiting for the engine. Finished chunks are kept; Retry unfinished can carry on later.`,
       confirmButtonText: 'Force stop',
       onConfirm: () => act('Force stop', async () => {
         const out = await forceStop(run);
         if (out.notStopped.length) Toast.error(`Stopped the run, but Cribl still reports ${out.notStopped.join(', ')} running. Cancel ${out.notStopped.length === 1 ? 'it' : 'them'} in Jobs and logs or in Cribl Search.`);
         return out.run;
-      }, 'Run force stopped.'),
+      }, TERMINAL_RUN.has(run.status) ? 'No longer waiting for those searches.' : 'Run force stopped.'),
     });
 
   const confirmPause = () =>
@@ -502,6 +506,13 @@ export default function RunDetailPage() {
             </Alert>
           </div>
         )}
+        {run.alerted?.confirm && !run.alerted.error && (run.alerted.confirm.state === 'missing') && (
+          <div className="span-12">
+            <Alert appearance="warning" layout="inline" title="Cribl didn't send every alert notification">
+              {confirmText(run.alerted.confirm)}
+            </Alert>
+          </div>
+        )}
         {run.alerted && (run.alerted.sent || run.alerted.error) && (
           <div className="span-12">
             <Alert appearance={run.alerted.error ? 'warning' : 'info'} layout="inline">
@@ -515,6 +526,7 @@ export default function RunDetailPage() {
               {inFlight
                 ? `No new chunks start. ${inFlight} running ${inFlight === 1 ? 'chunk is' : 'chunks are'} finishing.`
                 : `Paused${run.pausedAt ? ` since ${fmtStamp(run.pausedAt)}` : ''}. ${unfinished} ${unfinished === 1 ? 'chunk is' : 'chunks are'} waiting. Resume carries on where it stopped.`}
+              {brokenRoute && ` Paused because ${brokenRoute}. Resume checks Stream and sets the Route up again, then waits for you to commit and deploy.`}
             </Alert>
           </div>
         )}

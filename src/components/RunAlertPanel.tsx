@@ -1,3 +1,4 @@
+import { DISABLED_LOOKBACK_S, DISABLED_TEXT } from '../../shared/alertConfirm';
 import { Alert, Button, Checkbox, NumberField, SelectField, Text, TextField, type Key } from '@capra/core';
 import CreateTargetModal from './CreateTargetModal';
 import { useEffect, useState } from 'react';
@@ -58,8 +59,12 @@ export default function RunAlertPanel({ events, setEvents, lakeCache, stageMessa
     setTests((t) => ({ ...t, [id]: { busy: true } }));
     try {
       await api.testNotificationTarget(id, to);
+      // Cribl answers OK for system_email even when email is turned off for the workspace (and sends
+      // nothing), so look for Cribl's own "is disabled" warning before saying it worked.
+      const off = id === SYSTEM_EMAIL_TARGET ? await targetTurnedOff(id) : false;
+      if (off) throw new Error(`Cribl answered OK, but its log says ${id} is turned off for this workspace, so nothing is sent (a known Cribl issue). Pick another email target, or ask Cribl Support to turn ${id} on.`);
       setTests((t) => ({ ...t, [id]: { ok: id === SYSTEM_EMAIL_TARGET
-        ? `Cribl's mail service accepted it. ${EMAIL_SPAM_TIP} If it is not there after about 10 minutes, open a Cribl Support case with your organization ID, the address and the time.`
+        ? `Cribl answered OK and its log doesn't say ${id} is turned off. ${EMAIL_SPAM_TIP} If it is not there after about 10 minutes, open a Cribl Support case with your organization ID, the address and the time.`
         : `Cribl sent it. ${EMAIL_SPAM_TIP}` } }));
     } catch (e) {
       setTests((t) => ({ ...t, [id]: { error: e instanceof Error ? e.message : String(e) } }));
@@ -284,4 +289,15 @@ function AlertPreviewBox({ sample, events, lakeCache, notify, cadence }: { sampl
       ))}
     </div>
   );
+}
+
+/** Cribl logged "Email target <id> is disabled, its notifications will not be sent" in the last day. */
+async function targetTurnedOff(id: string): Promise<boolean> {
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    const { rows } = await api.runAndWait(`dataset="cribl_internal_logs" "${DISABLED_TEXT}" | where message contains "target ${id} is disabled" | summarize n=count()`, now - DISABLED_LOOKBACK_S, now, 1, 30_000);
+    return Number(rows[0]?.n ?? 0) > 0;
+  } catch {
+    return false; // can't read the log: say nothing either way
+  }
 }

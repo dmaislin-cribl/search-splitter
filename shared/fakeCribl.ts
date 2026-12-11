@@ -184,6 +184,25 @@ export class FakeCribl {
   testEmailError?: string;
   /** System Messages posted (POST /system/messages). */
   systemMessages: Record<string, unknown>[] = [];
+  /** Cribl's notifications.log, for the alert confirm search (shared/alertConfirm.ts): every alert
+   * notification fires unless `notificationsSilent`; `disabledTargets` log Cribl's "is disabled" warning;
+   * `internalLogsDenied` fails the search like a principal that can't read cribl_internal_logs. */
+  notificationsSilent = false;
+  disabledTargets: string[] = [];
+  internalLogsDenied?: string;
+
+  private notificationLog(query: string): JobPlan {
+    if (this.internalLogsDenied) return { polls: 1, final: 'failed', reason: this.internalLogsDenied };
+    const saved = query.match(/channel startswith "([^"]+)__"/)?.[1] ?? '';
+    const rows: Record<string, unknown>[] = [];
+    if (!this.notificationsSilent) {
+      for (const n of this.notifications.values()) {
+        if (n.conf?.savedQueryId === saved && !this.disabledTargets.some((t) => (n.targets ?? []).includes(t))) rows.push({ channel: n.id, message: n.conf?.message ?? '', n: 1, at: Date.now() / 1000 });
+      }
+    }
+    for (const t of this.disabledTargets) rows.push({ channel: `output:${t}`, message: `Email target ${t} is disabled, its notifications will not be sent`, n: 1, at: Date.now() / 1000 });
+    return { polls: 1, final: 'completed', rows };
+  }
 
   maxConcurrentRunning = 0;
   /** Runs right after the app saves a Routing table: a test can play another writer here. */
@@ -274,6 +293,7 @@ export class FakeCribl {
       const id = `job${++this.seq}`;
       const base = { id, query: req.query, earliest: req.earliest, latest: req.latest };
       let plan: JobPlan = this.isMeta(base as FakeJob) ? { polls: 0, final: 'completed' as const } : this.planner(base, this.seq);
+      if (/^dataset="cribl_internal_logs" .*its notifications will not be sent/.test(req.query ?? '')) plan = this.notificationLog(req.query);
       if (this.isDelivery(req.query)) {
         const f = this.failDeliveries.findIndex((x) => x.match.test(req.query));
         const count = this.cacheCount(req.query);

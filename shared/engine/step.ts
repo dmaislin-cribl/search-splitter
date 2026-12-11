@@ -3,7 +3,7 @@ import { leafChunks } from '../chunking.js';
 import { newEngineDestinations } from '../deliver.js';
 import { waitingToStart } from '../stagger.js';
 import type { Run, RunStatus } from '../types.js';
-import { cacheAlertDue, finishAlertDue, progressDue, raiseAlert, raiseCacheAlert, raiseProgressAlert } from './alerts.js';
+import { alertConfirmDue, cacheAlertDue, checkAlertSent, checkAlertTargets, finishAlertDue, progressDue, raiseAlert, raiseCacheAlert, raiseProgressAlert } from './alerts.js';
 import { postStageMessage } from './stages.js';
 import { createCache, finalize, verifyCache } from './cache.js';
 import { trackSearchLoad } from '../searchLoad.js';
@@ -15,7 +15,7 @@ import { createExportDataset, verifyExport } from './exports.js';
 import { lateRecountDue, runLateRecount, scheduleLateRecount } from './late.js';
 import { arrivalDue, runArrival, scheduleArrival } from './arrival.js';
 import { restoreChoreDue, restoreChores, restoreHolding, stepRestore } from './restore.js';
-import { checkCleanupLive, cleanupStreamRouting, routingCleanupDue, routingPending, setupStreamRouting } from './stream.js';
+import { checkCleanupLive, cleanupStreamRouting, routingCleanupDue, routingPending, setupStreamRouting, watchRouting } from './stream.js';
 
 export interface StepResult {
   run: Run;
@@ -34,7 +34,8 @@ export async function stepRun(input: Run, deps: EngineDeps): Promise<StepResult>
   const lateDue = TERMINAL.has(input.status) && lateRecountDue(input, deps.now());
   const arrival = TERMINAL.has(input.status) && arrivalDue(input, deps.now());
   const restoreChore = restoreChoreDue(input, deps.now());
-  if (input.status !== 'running' && !paused && !sendPending && !cancels && !alertDue && !cleanupDue && !lateDue && !arrival && !restoreChore) return { run: input, changed: false };
+  const confirmDue = TERMINAL.has(input.status) && alertConfirmDue(input, deps.now());
+  if (input.status !== 'running' && !paused && !sendPending && !cancels && !alertDue && !cleanupDue && !lateDue && !arrival && !restoreChore && !confirmDue) return { run: input, changed: false };
 
   const run = clone(input);
   const before = JSON.stringify(run);
@@ -48,6 +49,11 @@ export async function stepRun(input: Run, deps: EngineDeps): Promise<StepResult>
       const ready = await setupStreamRouting(run, deps);
       if (!ready) return finishAfterAlert(run, before, now, deps);
     }
+    if ((run.status === 'running' || (run.status === 'waiting_to_send' && run.cache?.sendRequested)) && run.streamSetup?.length) {
+      // While sending: the Route, Destinations and Source must still be there (pauses the run if not).
+      await watchRouting(run, deps);
+    }
+    if (run.status === 'running' && run.config.alert?.notify?.length && !run.targetCheck) await checkAlertTargets(run, deps);
     if (run.status === 'running' && waitingToStart(run, now)) {
       // Staggered or delayed start: nothing to do until then.
       if (!run.log.some((l) => l.message.startsWith('Starts at'))) log(run, now, 'info', `Starts at ${new Date(run.startAt!).toISOString().replace('T', ' ').slice(0, 16)} UTC.`);
@@ -113,6 +119,7 @@ export async function stepRun(input: Run, deps: EngineDeps): Promise<StepResult>
       await checkCleanupLive(run, deps);
     }
     if (TERMINAL.has(run.status) && finishAlertDue(run)) await raiseAlert(run, deps);
+    if (TERMINAL.has(run.status) && alertConfirmDue(run, deps.now())) await checkAlertSent(run, deps);
     if (restoreChoreDue(run, deps.now())) restoreChores(run, deps.now());
     if (TERMINAL.has(run.status) && lateRecountDue(run, deps.now())) await runLateRecount(run, deps);
   } catch (e) {

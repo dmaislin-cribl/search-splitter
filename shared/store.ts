@@ -198,6 +198,8 @@ export function needsEngine(run: Run): boolean {
   if (run.streamSetup?.some((s) => s.cleanupUncommitted && s.cleanup === 'completed' && s.cleanupWatchUntil !== undefined) && FINISHED.has(run.status)) return true;
   // The Lake arrival check: minutes, not days, so the run stays active until it is done.
   if ((run.arrivalCheck?.state === 'pending' || run.arrivalCheck?.state === 'running') && FINISHED.has(run.status)) return true;
+  // Checking Cribl's logs for the finish alert's notifications: minutes after the send time.
+  if ((run.alerted?.confirm?.state === 'pending' || run.alerted?.confirm?.state === 'running') && FINISHED.has(run.status)) return true;
   // A late recount in progress. A pending one waits idle: the backend wakes it from its marker
   // (lateWakeKey), so a long wait costs nothing per tick; the browser engine has no markers.
   if (run.lateCheck?.state === 'running' && FINISHED.has(run.status)) return true;
@@ -281,12 +283,27 @@ export class RunStore {
   }
 
   /** One user's own preferences (for example, whether the tour has been dismissed). */
-  async userPrefs(user: string): Promise<UserPrefs> {
-    return (await this.kv.get<UserPrefs>(`prefs/${user}`)) ?? {};
+  // One read of a user's prefs is shared for PREFS_TTL_MS (a page asks from several places at once);
+  // a failed read is never cached, and a save replaces it. Throws when the prefs can't be read, so
+  // callers never save over prefs they couldn't read.
+  static readonly PREFS_TTL_MS = 5000;
+  private prefsRead = new Map<string, { at: number; value: Promise<UserPrefs> }>();
+
+  userPrefs(user: string): Promise<UserPrefs> {
+    const now = Date.now();
+    const hit = this.prefsRead.get(user);
+    if (hit && now - hit.at < RunStore.PREFS_TTL_MS) return hit.value.then((p) => structuredClone(p));
+    const value = this.kv.get<UserPrefs>(`prefs/${user}`).then((p) => p ?? {});
+    const read = { at: now, value };
+    this.prefsRead.set(user, read);
+    value.catch(() => { if (this.prefsRead.get(user) === read) this.prefsRead.delete(user); });
+    return value.then((p) => structuredClone(p));
   }
 
-  saveUserPrefs(user: string, prefs: UserPrefs): Promise<void> {
-    return this.kv.put(`prefs/${user}`, prefs);
+  async saveUserPrefs(user: string, prefs: UserPrefs): Promise<void> {
+    this.prefsRead.delete(user);
+    await this.kv.put(`prefs/${user}`, prefs);
+    this.prefsRead.set(user, { at: Date.now(), value: Promise.resolve(structuredClone(prefs)) });
   }
 
   /** The run, migrated to the current schema (shared/migrate.ts). */

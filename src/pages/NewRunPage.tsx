@@ -198,8 +198,9 @@ export default function NewRunPage() {
     const c: DeliveryChoice = initial.exportTo ? `export-${initial.exportTo.kind}` : from ? choiceFor(from) : template?.delivery ?? 'direct';
     return hist && c === 'search' ? 'export-lake' : c;
   });
-  // A goal stays picked only while the delivery is still the one it chose.
-  const goal = TEMPLATES.find((t) => t.id === goalId && t.delivery === choice);
+  // A goal stays picked only while the delivery is still the one it chose. A migration stays picked
+  // whatever the delivery: it chooses where the data comes from, and you choose where it goes.
+  const goal = TEMPLATES.find((t) => t.id === goalId && (t.migrate || t.delivery === choice));
   /** The goal tiles collapse to one line once a goal is picked; Change opens them again. */
   const goalPicked = TEMPLATES.find((t) => t.id === goalId);
   const [goalOpen, setGoalOpen] = useState(false);
@@ -1548,7 +1549,8 @@ export default function NewRunPage() {
           <div className="panel stack-md">
             <HelpHeading help="Where each chunk's events go: straight to Stream, a Lake cache you send from once, a Lake or Lakehouse dataset you keep, or nowhere (Search only).">Delivery</HelpHeading>
             {teeNote && <Alert appearance="info" layout="inline">{teeNote}</Alert>}
-            {goal && !deliveryOpen && view === 'wizard' ? (
+            {goal?.migrate && <Text variant="body-sm-normal" color="subtle">{`Choose where the data from ${builtBy ?? 'the other tool'} goes. Export to a Lake dataset is selected to start with; every method below works for a migration.`}</Text>}
+            {goal && !goal.migrate && !deliveryOpen && view === 'wizard' ? (
               <div className="row-between">
                 <div className="row-tight">
                   <Text variant="body-sm-semibold">{DELIVERY_LABEL[choice]}</Text>
@@ -2072,7 +2074,7 @@ export default function NewRunPage() {
               <div className="row-tight">
                 <Text variant="body-sm-semibold" color="subtle">Goal</Text>
                 <Text variant="body-sm-normal">{goalPicked.title}</Text>
-                <HelpTip label={goalPicked.title} text={`${goalPicked.description} It chose ${DELIVERY_LABEL[goalPicked.delivery]} for delivery (step 3); you can change anything.`} />
+                <HelpTip label={goalPicked.title} text={goalPicked.migrate ? `${goalPicked.description} Choose where the data goes in step 3, Delivery and checks: a Lake dataset (selected to start with), Lakehouse, Stream, a Lake cache or Search only.` : `${goalPicked.description} It chose ${DELIVERY_LABEL[goalPicked.delivery]} for delivery (step 3); you can change anything.`} />
               </div>
               <Button size="sm" variant="tertiary" onClick={() => setGoalOpen(true)}>Change</Button>
             </div>
@@ -2090,7 +2092,7 @@ export default function NewRunPage() {
                 if (t.id === 'repartition') { setExportCreate(true); setEventTimeOn(true); if (!lakeFormat) setLakeFormat('parquet'); }
                 if (t.query && !query.trim()) setQuery(t.query);
               }} />
-              {goal && <DeliveryExplainer method={goal.delivery} goal={goal} />}
+              {goal && !goal.migrate && <DeliveryExplainer method={goal.delivery} goal={goal} />}
               <div className="row">
                 <WithHelp label="Start from a template" help="Templates you saved with Save as template. Picking one fills in every setting; the range becomes the same length of time, ending now. Manage templates imports, exports and deletes them."><Text variant="body-sm-semibold" color="subtle">Start from a template</Text></WithHelp>
                 {saved.slice(0, 8).map((t) => (

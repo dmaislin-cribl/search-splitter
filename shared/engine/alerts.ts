@@ -1,5 +1,6 @@
 // Run-end notifications: saved search plus notification per target.
-import { ApiError } from '../api.js';
+import { ApiError, isTerminalJobStatus } from '../api.js';
+import { CONFIRM_GIVE_UP_MS, CONFIRM_RETRY_MS, confirmQuery, confirmRange, confirmText, newConfirm, readConfirm } from '../alertConfirm.js';
 import type { CriblApi } from '../api.js';
 import { ALERTS_DATASET, alertEvents, alertsOnStatus, ALERTS_LAKE, ALERTS_RETENTION_DAYS, ALERT_DELAY_TEXT, type AlertSubject, type NotifyTarget, alertFireAt, alertId, alertNotification, alertSavedSearch, alertTargets, alertText, alertSavedSearchId, describeTarget, notifyEventQuery, progressDue, progressMessage, testAlertMessage, testAlertRun } from '../notify.js';
 import { arrivalHolding } from './arrival.js';
@@ -105,7 +106,8 @@ export interface QueueResult {
   ready: NotifyTarget[];
   /** One line per target or step that failed. */
   problems: string[];
-  /** The alert's saved search, and when Cribl runs it (ms). */
+  /** The alert's id and saved search, and when Cribl runs it (ms). */
+  alert?: string;
   savedId?: string;
   fireAt?: number;
 }
@@ -119,7 +121,7 @@ export async function queueAlert(api: AlertApi, run: AlertSubject, targets: Noti
   const alert = alertId(run.id, nowMs);
   const savedId = alertSavedSearchId(alert);
   const fireAt = alertFireAt(nowMs);
-  const fail = (why: string): QueueResult => ({ ready: [], problems: [why], savedId, fireAt });
+  const fail = (why: string): QueueResult => ({ ready: [], problems: [why], alert, savedId, fireAt });
   // Mark first, so the idle cleanup (shared/alertCleanup.ts) never deletes a search an alert is about to use.
   await mark?.([savedId], nowMs).catch(() => undefined);
   await api.createDataset(ALERTS_LAKE, ALERTS_DATASET, ALERTS_RETENTION_DAYS, 'Search Splitter run alerts, read by the search_splitter_alert_* saved searches.');
@@ -145,7 +147,7 @@ export async function queueAlert(api: AlertApi, run: AlertSubject, targets: Noti
       problems.push(`${describeTarget(t)}: ${errMessage(e)}${notifyHint(e)}`);
     }
   }
-  return { ready, problems, savedId, fireAt };
+  return { ready, problems, alert, savedId, fireAt };
 }
 
 /**
@@ -170,11 +172,110 @@ async function notifyTargets(run: Run, targets: NotifyTarget[], deps: EngineDeps
     return;
   }
   const { ready, problems } = r;
-  run.alerted = { at: now, notified: ready.map((t) => t.id), ...(problems.length ? { error: problems.join('; ') } : {}) };
+  run.alerted = {
+    at: now,
+    notified: ready.map((t) => t.id),
+    ...(problems.length ? { error: problems.join('; ') } : {}),
+    // A few minutes after the send time, Cribl's logs say whether it sent each notification (shared/alertConfirm.ts).
+    ...(ready.length && r.alert && r.fireAt ? { confirm: newConfirm(r.alert, r.fireAt, ready) } : {}),
+  };
   if (ready.length) log(run, now, 'info', `Alert queued for ${ready.map(describeTarget).join(', ')}. Cribl runs the alert search ${r.savedId} at ${new Date(r.fireAt!).toISOString().slice(11, 16)} UTC and notifies ${ready.length === 1 ? 'it' : 'them'} then (${ALERT_DELAY_TEXT}).`);
   if (problems.length) log(run, now, 'warn', `Could not alert ${problems.join('; ')}. The alert is still shown on the Runs page.`);
 }
 
 function notifyHint(e: unknown): string {
   return e instanceof ApiError && e.status === 403 ? ' (the app needs the saved-search and notification grants in config/policies.yml, and notification targets need a license that includes them)' : '';
+}
+
+/** The finish alert's notifications are waiting to be confirmed in Cribl's logs. */
+export function alertConfirmDue(run: Run, now: number): boolean {
+  const c = run.alerted?.confirm;
+  return !!c && (c.state === 'pending' || c.state === 'running') && (c.state === 'running' || c.checkAt <= now);
+}
+
+/** The confirm is still open (pending or running): the run stays active until it is done. */
+export function alertConfirmOpen(run: Run): boolean {
+  const c = run.alerted?.confirm;
+  return !!c && (c.state === 'pending' || c.state === 'running');
+}
+
+/**
+ * Looks in Cribl's notifications log for the finish alert's notifications, without blocking: one
+ * step starts the search, a later one reads it. Not found yet: look again until CONFIRM_GIVE_UP_MS
+ * after the send time. A search Cribl refuses (the app can't read cribl_internal_logs) ends the check
+ * as unknown; the alert itself is unaffected.
+ */
+export async function checkAlertSent(run: Run, deps: EngineDeps): Promise<void> {
+  const c = run.alerted?.confirm;
+  if (!c) return;
+  const now = deps.now();
+  if (deps.canSpend && !deps.canSpend(3)) return;
+  try {
+    if (!c.jobId) {
+      const [e, l] = confirmRange(c, now);
+      c.jobId = await deps.api.createJob(confirmQuery(c.alert), e, l);
+      c.state = 'running';
+      return;
+    }
+    const st = (await deps.api.jobState(c.jobId)).status;
+    if (!isTerminalJobStatus(st)) return;
+    if (st !== 'completed') throw new Error((await deps.api.jobFailure(c.jobId).catch(() => undefined))?.reason ?? `the log search ${st}`);
+    const { rows } = await deps.api.results(c.jobId, 200);
+    const found = readConfirm(c, rows);
+    c.sent = found.sent;
+    c.disabled = found.disabled.length ? found.disabled : undefined;
+    delete c.jobId;
+    const open = c.targets.filter((t) => !found.sent.some((x) => x.id === t.id) && !found.disabled.includes(t.id));
+    if (open.length && now < c.fireAt + CONFIRM_GIVE_UP_MS) {
+      // Not logged yet: Cribl may start the search late, or the log may lag. Look again.
+      c.state = 'pending';
+      c.checkAt = now + CONFIRM_RETRY_MS;
+      return;
+    }
+    c.state = found.sent.length === c.targets.length ? 'sent' : 'missing';
+    const text = confirmText(c);
+    if (text) log(run, now, c.state === 'sent' ? 'info' : 'warn', text);
+  } catch (e) {
+    c.state = 'unknown';
+    c.error = errMessage(e);
+    delete c.jobId;
+    log(run, now, 'info', `Couldn't check Cribl's logs for the alert notification (${errMessage(e)}). Logs shows when Cribl sent it.`);
+  }
+}
+
+/**
+ * Alert targets that no longer exist in Cribl, checked once when the run starts (a scheduled run
+ * starts with nobody watching, and a run copied from an older one keeps its targets). The run goes on;
+ * the alert reaches the targets that are left. With none left, a System Message says so.
+ */
+export async function checkAlertTargets(run: Run, deps: EngineDeps): Promise<void> {
+  const notify = (run.config.alert?.notify ?? []).filter((t) => t.id !== 'system_notifications');
+  const now = deps.now();
+  if (!notify.length) {
+    run.targetCheck = { at: now, missing: [] };
+    return;
+  }
+  let have: Array<{ id: string }>;
+  try {
+    have = await deps.api.notificationTargets();
+  } catch (e) {
+    // Can't list them (permissions, a blip): don't block the run, and don't check again every step.
+    run.targetCheck = { at: now, missing: [], error: errMessage(e) };
+    return;
+  }
+  const ids = new Set(have.map((t) => t.id));
+  const missing = notify.filter((t) => !ids.has(t.id)).map((t) => t.id);
+  run.targetCheck = { at: now, missing };
+  if (!missing.length) return;
+  const left = (run.config.alert?.notify ?? []).filter((t) => !missing.includes(t.id));
+  log(run, now, 'warn', `Alert target ${missing.join(', ')} ${missing.length === 1 ? 'no longer exists' : 'no longer exist'} in Cribl, so this run's alerts can't reach ${missing.length === 1 ? 'it' : 'them'}${left.length ? `; they still go to ${left.map((t) => t.id).join(', ')}` : ''}. Pick a target that exists (Run again, or edit the schedule or template).`);
+  if (!left.length) {
+    await deps.api.postSystemMessage({
+      id: `search_splitter_${run.id}_targets`,
+      severity: 'warn',
+      time: now,
+      title: 'Search Splitter: alert target missing',
+      text: `"${run.config.name}" can't send its alerts: ${missing.join(', ')} no longer exists in Cribl.`,
+    }).catch(() => undefined);
+  }
 }

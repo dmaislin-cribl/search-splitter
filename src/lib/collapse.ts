@@ -8,7 +8,8 @@ export * from './panelSize';
 
 export async function savePref(change: (p: UserPrefs) => UserPrefs): Promise<void> {
   const u = await currentUserKey();
-  const p = await store.userPrefs(u).catch(() => ({}) as UserPrefs);
+  // Never save over prefs that couldn't be read: a failed read leaves them as they are.
+  const p = await store.userPrefs(u);
   await store.saveUserPrefs(u, change(p));
 }
 

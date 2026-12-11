@@ -130,4 +130,11 @@ describe('cancels that keep failing', () => {
     await t.api.deleteJob(id);
     expect(t.cribl.jobs.has(id)).toBe(false);
   });
+
+  it('reads a deleted job as 404, though Cribl answers its details with HTTP 500', async () => {
+    const t = setup();
+    const f = (u: string, i?: RequestInit) => (/\/jobs\/gone_1$/.test(u) ? Promise.resolve(new Response(JSON.stringify({ message: "Cannot read properties of null (reading 'type')" }), { status: 500 })) : t.cribl.fetch(u, i));
+    const api = new CriblApi(f, '/api/v1');
+    await expect(api.getJob('gone_1')).rejects.toMatchObject({ status: 404 });
+  });
 });

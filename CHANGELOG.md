@@ -3,6 +3,38 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.43
+
+- **The app now checks that alerts were sent.** A few minutes after an alert's send time it reads Cribl's notifications
+  log, and the run's Activity and flow diagram say *Cribl sent the alert notification to … at …*, that Cribl hadn't sent
+  it 12 minutes later, or that Cribl reports the target turned off. Cribl doesn't report email delivery, so "sent" means
+  it left Cribl. Proven against a real alert in a live workspace (tests/live/alertConfirm.live.test.ts).
+- **Alert targets are checked when a run starts**, scheduled runs included. A target that no longer exists in Cribl is a
+  warning in Activity, the alert still goes to the others, and with none left a System Message says so.
+- **Send test email no longer trusts Cribl's OK for system_email.** Cribl answers OK even when email is turned off for the
+  workspace and sends nothing (a known Cribl issue), so the app also looks for Cribl's "Email target system_email is
+  disabled" log line and shows an error when it finds it.
+- **Stream routing is checked while a run sends.** Every 5 minutes the app checks that the run's Route is still there,
+  on and unchanged, and that its Output Router, Destinations and Cribl HTTP Source are too. If one is gone the run pauses
+  (a Lake delivery holds) and alerts its targets, and the run page says why; **Resume** sets the Route up again and waits
+  for your commit and deploy. Before, only the start of a run checked Stream.
+- **Migrations let you choose the destination.** After **Migrate from another tool**, the tool tiles no longer say *Uses
+  Export to Lake*; they say *To Lake, Lakehouse, Stream or more: you choose in step 3*. Step 3, Delivery and checks, shows
+  every method for a migration instead of folding to the one the goal picked: Export to a Lake dataset (selected to start
+  with), Export to a Search dataset (Lakehouse), Direct to Stream, the Cribl Lake cache or Search only. The migration stays
+  picked whatever you choose.
+- The search job viewer's dialog has a proper heading, so screen readers announce it (it logged an accessibility
+  warning in the browser console). Each running job's **Cancel** in Jobs and logs names the job for screen readers.
+- **Force stop on a finished run keeps its result.** When a run had finished but Cribl hadn't canceled one of its
+  searches, Force stop marked the run Canceled. Now it cancels those searches, stops waiting and leaves the run Completed
+  (or whatever it ended as); the dialog and the Activity log say so.
+- **A deleted search job reads as gone.** Real Cribl answers a deleted job's details with HTTP 500 ("Cannot read
+  properties of null"); the app now checks the job's status and treats it as not found, so canceling or deleting an
+  already-deleted job reports it gone instead of failing, and the job viewer says the job expired or was deleted.
+- **Your preferences are never overwritten after a failed read.** Resizing or folding a diagram, or dismissing an alert
+  on Runs, saved over all your preferences (Easy or Expert, Welcome, diagram sizes) when Cribl couldn't read them at that
+  moment. Now nothing is saved then. A page also reads your preferences once instead of up to seven times.
+
 ## 1.3.42
 
 - **Easy mode is the default.** New run's Chunks and timing step now just says what the app chose, such as *24 searches

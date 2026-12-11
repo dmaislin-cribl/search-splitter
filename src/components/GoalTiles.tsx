@@ -7,7 +7,7 @@ import { TEMPLATES, type Template, type TemplateId } from '../lib/templates';
 import { DELIVERY_ICON } from './DeliveryExplainer';
 import { WithHelp } from './HelpTip';
 
-export const MIGRATE_HELP = 'Copy data out of another tool through its API, chunk by chunk. The app sets up the Cribl connection for it (you confirm first). Not listed? Any API covers New Relic, Microsoft Sentinel, CrowdStrike LogScale, OpenSearch, Graylog, Jaeger and custom endpoints.';
+export const MIGRATE_HELP = 'Copy data out of another tool through its API, chunk by chunk. The app sets up the Cribl connection for it (you confirm first). You choose where the data goes in step 3: a Lake dataset, Lakehouse, Stream, a Lake cache, or Search only. Not listed? Any API covers New Relic, Microsoft Sentinel, CrowdStrike LogScale, OpenSearch, Graylog, Jaeger and custom endpoints.';
 
 interface Props {
   value: TemplateId | '';
@@ -21,6 +21,8 @@ interface Props {
 const MIGRATE = 'migrate-tool';
 
 /** A tool's short name for its tile ("Splunk", "Any API"). */
+/** A migration doesn't fix the destination: step 3 offers every delivery. */
+export const MIGRATE_TO = 'To Lake, Lakehouse, Stream or more: you choose in step 3';
 const toolName = (t: Template) => (t.id === 'api' ? 'Any API' : t.title.replace(/^Migrate from /, ''));
 
 /**
@@ -54,7 +56,7 @@ export default function GoalTiles({ value, onChange, name = 'goal', startMigrati
           <RadioGroup name={`${name}-migrate`} aria-label="Which tool are you migrating from?" layout="horizontal" FORCE__className="tile-grid tile-grid-4" value={picked?.migrate ? picked.id : ''}
             onChange={(e) => { const t = TEMPLATES.find((x) => x.id === e.target.value); if (t) onChange(t); }}>
             {tools.map((t) => (
-              <RadioTile key={t.id} value={t.id} FORCE__className="tile-even" icon={DELIVERY_ICON[t.delivery]} description={`Uses ${DELIVERY_GUIDE[t.delivery].label}`}>{toolName(t)}</RadioTile>
+              <RadioTile key={t.id} value={t.id} FORCE__className="tile-even" icon={DELIVERY_ICON[t.delivery]} description={MIGRATE_TO}>{toolName(t)}</RadioTile>
             ))}
           </RadioGroup>
         </div>

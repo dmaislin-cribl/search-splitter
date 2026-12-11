@@ -1,6 +1,7 @@
 // Shared domain types. Imported by the UI (src/), the backend endpoints (backend/) and the tests,
 // so the browser and the server-side engine always agree on the shape of a run.
 
+import type { AlertConfirm } from './alertConfirm.js';
 import type { SplunkChunk, SplunkConfig } from './splunk.js';
 import type { VendorConfig } from './vendors.js';
 import type { RestoreState } from './ddaa.js';
@@ -315,6 +316,10 @@ export interface StreamSetup {
   createdDatasets?: string[];
   outputs: string[];
   state: 'pending' | 'ready' | 'failed';
+  /** While the run sends: next check that the Route, its Destinations and the Source are still in Stream (ms). */
+  watchAt?: number;
+  /** What the last check found gone or changed in Stream; the run paused until it is set up again. */
+  broken?: string;
   /** Commit that added the Route, and the one that cleaned it up. */
   commit?: string;
   cleanupCommit?: string;
@@ -722,7 +727,9 @@ export interface Run {
   /** Restore from DDAA first (RunConfig.splunk.restore): the wait before any chunk (shared/engine/restore.ts). */
   restore?: RestoreState;
   /** When the finish alert was handled, and how. */
-  alerted?: { at: number; sent?: boolean; error?: string; notified?: string[] };
+  alerted?: { at: number; sent?: boolean; error?: string; notified?: string[]; confirm?: AlertConfirm };
+  /** The alert targets checked when the run started: the ones Cribl no longer has. */
+  targetCheck?: { at: number; missing: string[]; error?: string };
   /** Lake cache runs alerting on cache_ready: the alert sent when the cache was complete and checked. */
   cacheAlerted?: { at: number; error?: string; notified?: string[] };
   /** progress alerts: the last digest (when, how many jobs were done then, how many digests so far). */

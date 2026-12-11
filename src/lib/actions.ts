@@ -7,6 +7,7 @@ import { newRunId } from '../../shared/runs';
 import { needsEngine } from '../../shared/store';
 import type { CommandType, EngineKind, Run, RunConfig } from '../../shared/types';
 import { applyCommand } from '../../shared/engine/commands';
+import { TERMINAL } from '../../shared/engine/chunks';
 import type { EngineDeps } from '../../shared/engine/core';
 import { kickBackend } from './backend';
 import { stopJob } from './jobControl';
@@ -88,13 +89,18 @@ export async function forceStop(run: Run): Promise<{ run: Run; notStopped: strin
   // The searches were canceled above, so Stop doesn't cancel them again.
   const quietApi = Object.assign(Object.create(api) as EngineDeps['api'], { cancelJob: async () => true });
   const engineDeps = { api: quietApi, now: () => now, engine: run.engine } as EngineDeps;
-  const next = await applyCommand(run, { id: `force${now.toString(36)}`, runId: run.id, type: 'stop', at: now, by: user }, engineDeps);
+  // A run that already finished only waits on cancels Cribl refused: stop waiting, keep its result.
+  const finished = TERMINAL.has(run.status);
+  const next = finished ? structuredClone(run) : await applyCommand(run, { id: `force${now.toString(36)}`, runId: run.id, type: 'stop', at: now, by: user }, engineDeps);
   delete next.pendingCancels;
   delete next.pendingCancelSince;
+  const left = notStopped.length ? ` Cribl still reports ${notStopped.join(', ')} running; cancel ${notStopped.length === 1 ? 'it' : 'them'} in Cribl Search.` : '';
   next.log.push({
     at: now,
     level: notStopped.length ? 'warn' : 'info',
-    message: `Force stopped by ${user}: the engine hadn't applied Stop.${notStopped.length ? ` Cribl still reports ${notStopped.join(', ')} running; cancel ${notStopped.length === 1 ? 'it' : 'them'} in Cribl Search.` : ' Every search it had running is stopped.'}`,
+    message: finished
+      ? `Force stopped by ${user}: no longer waiting for searches Cribl hadn't canceled. The run stays ${run.status}.${left}`
+      : `Force stopped by ${user}: the engine hadn't applied Stop.${left || ' Every search it had running is stopped.'}`,
   });
   await store.saveRun(next, { wasActive: true });
   return { run: next, notStopped };

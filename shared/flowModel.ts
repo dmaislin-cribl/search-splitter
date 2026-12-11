@@ -6,6 +6,7 @@
 // a pretend Run from a RunConfig at time t (0..1), so a preview animates exactly the way the real run
 // will be drawn.
 
+import { confirmSummary, type AlertConfirm } from './alertConfirm.js';
 import { leafChunks, planChunks } from './chunking.js';
 import { deliveryProgress, runDestinations } from './deliver.js';
 import { datasetsInQuery } from './query.js';
@@ -339,7 +340,9 @@ export function modelFromRun(run: Run, opts: ModelOptions): FlowModel {
   const notifyStep: FlowStep = !alert
     ? { state: 'skipped', detail: 'No notification for this run' }
     : run.alerted
-      ? { state: run.alerted.error ? 'warning' : 'done', progress: 1, detail: run.alerted.error ? `Notification problem: ${short(run.alerted.error, 60)}` : `Notified ${notify.join(', ')}` }
+      ? run.alerted.confirm && !run.alerted.error
+        ? notifyConfirmStep(run.alerted.confirm)
+        : { state: run.alerted.error ? 'warning' : 'done', progress: 1, detail: run.alerted.error ? `Notification problem: ${short(run.alerted.error, 60)}` : `Notified ${notify.join(', ')}` }
       : { state: ended ? 'active' : 'idle', detail: `${alertWhenText(alert, !!cfg.lake)}: ${notify.join(', ')}` };
   const notifyAll = (alert?.notify ?? []).filter((t) => t.id).map(notifyPhrase);
   const when = `${alertWhenText(alert, !!cfg.lake)}, send`;
@@ -347,6 +350,8 @@ export function modelFromRun(run: Run, opts: ModelOptions): FlowModel {
     ? 'Notify: off for this run (in-app status only)'
     : run.alerted?.error
       ? `Notification problem: ${short(run.alerted.error, 90)}`
+      : run.alerted?.confirm && confirmSummary(run.alerted.confirm).state === 'problem'
+        ? `Notification problem: ${short(confirmSummary(run.alerted.confirm).text, 90)}`
       : !notifyAll.length
         ? `${alertWhenText(alert, !!cfg.lake)}: a banner on the Runs page only (no Cribl notification target chosen)`
         : fitNotifyLine(run.alerted ? 'Sent' : when, notifyAll);
@@ -610,4 +615,11 @@ function streamLabel(send: SendTarget | undefined): string {
   const r = send?.routing;
   if (r?.mode !== 'route' || !r.outputs.length) return g;
   return `${g} → ${r.outputs.length === 1 ? r.outputs[0] : `${r.outputs.length} dests`}`;
+}
+
+/** The Notify step once Cribl's log was (or is being) checked for the alert (shared/alertConfirm.ts). */
+function notifyConfirmStep(c: AlertConfirm): FlowStep {
+  const sum = confirmSummary(c);
+  if (sum.state === 'checking') return { state: 'active', detail: short(sum.text, 70) };
+  return { state: sum.state === 'problem' ? 'warning' : 'done', progress: 1, detail: short(sum.text, 70) };
 }
