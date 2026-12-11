@@ -16,6 +16,7 @@ import TableFilterBar from '../components/TableFilterBar';
 import { useTableView } from '../lib/tableView';
 import HelpTip from '../components/HelpTip';
 import CreateEngineModal from '../components/CreateEngineModal';
+import { shownInPreview } from '../lib/preview';
 
 type Row = {
   id: string;
@@ -56,7 +57,7 @@ export default function ExplorePage() {
   const rows: Row[] = useMemo(
     () =>
       (data ?? [])
-        .filter((d) => !d.id.startsWith(CACHE_DATASET_PREFIX))
+        .filter((d) => !d.id.startsWith(CACHE_DATASET_PREFIX) && shownInPreview(d.id))
         .map((d) => ({
           id: d.id,
           kind: kindOf(d),

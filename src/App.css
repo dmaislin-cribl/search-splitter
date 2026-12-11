@@ -506,3 +506,43 @@ button.flow-steps-btn:focus-visible { outline: 2px solid token('color.border.foc
 .preview-banner {
   padding: token('spacing.md') token('spacing.lg') 0;
 }
+/* Preview mode: the banner stays on screen, and a warning-coloured frame surrounds the app. */
+.preview-banner-sticky {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 5;
+  background: token('color.background.panel.solid');
+  padding-block-end: token('spacing.sm');
+}
+body.preview-on .shell {
+  outline: 4px solid token('color.border.warning.default');
+  outline-offset: -4px;
+}
+
+/* Test query's sample events: a short box that scrolls, with a scroll bar that is always visible. */
+.sample-events {
+  max-block-size: 15rem;
+  overflow-y: scroll;
+  scrollbar-gutter: stable;
+  scrollbar-width: auto;
+  scrollbar-color: token('color.border.neutral.strong') token('color.background.neutral.subtle');
+}
+.sample-events::-webkit-scrollbar {
+  inline-size: 12px;
+}
+.sample-events::-webkit-scrollbar-thumb {
+  background: token('color.border.neutral.strong');
+  border-radius: token('radius.lg');
+}
+.sample-events::-webkit-scrollbar-track {
+  background: token('color.background.neutral.subtle');
+}
+
+/* Easy mode's "How the app chose this": numbered reasons, one per limit. */
+.explain-steps {
+  margin: 0;
+  padding-inline-start: token('spacing.lg');
+  display: flex;
+  flex-direction: column;
+  gap: token('spacing.sm');
+}

@@ -1,6 +1,7 @@
 // Preview mode's switch (menu) and banner (every page). See src/lib/preview.ts.
 import { Alert, Button, Text, VerticalNavigation } from '@capra/core';
 import { EyeOutlined } from '@capra/icons';
+import { useEffect } from 'react';
 import { PREVIEW_TEXT } from '../../shared/preview';
 import { confirmWarning } from '../lib/confirm';
 import { previewOn, resetPreview, setPreview } from '../lib/preview';
@@ -37,12 +38,18 @@ export function PreviewNavItem() {
 }
 
 export function PreviewBanner() {
-  if (!previewOn()) return null;
+  const on = previewOn();
+  // A coloured frame around the whole app while preview is on (App.css .preview-on), so no page looks real.
+  useEffect(() => {
+    document.body.classList.toggle('preview-on', on);
+    return () => document.body.classList.remove('preview-on');
+  }, [on]);
+  if (!on) return null;
   return (
-    <div className="preview-banner">
-      <Alert appearance="info" layout="inline" title="Preview mode">
+    <div className="preview-banner preview-banner-sticky" role="status" aria-live="polite">
+      <Alert appearance="warning" layout="inline" title="PREVIEW MODE: made-up data, nothing is real">
         <div className="row-between">
-          <Text variant="body-sm-normal">{`${PREVIEW_TEXT} Your real runs and settings are untouched.`}</Text>
+          <Text variant="body-sm-normal">{`${PREVIEW_TEXT} Runs, connections and results on every page are pretend; your real runs and settings are untouched.`}</Text>
           <div className="row-tight">
             <Button size="sm" variant="secondary" onClick={() => resetPreview()}>Start over</Button>
             <Button size="sm" variant="primary" onClick={() => setPreview(false)}>Leave preview</Button>

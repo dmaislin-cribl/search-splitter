@@ -38,8 +38,8 @@ export function RunStatusPill({ status }: { status: RunStatus }) {
   return <Pill variant="muted" appearance={appearance}>{label}</Pill>;
 }
 
-export function ChunkStatusPill({ status, throttled }: { status: ChunkStatus; throttled?: boolean }) {
-  const [label, appearance] = throttled && status === 'pending' ? ['Throttled', 'warning' as Appearance] : CHUNK[status];
+export function ChunkStatusPill({ status, throttled, provisioning }: { status: ChunkStatus; throttled?: boolean; provisioning?: boolean }) {
+  const [label, appearance] = throttled && status === 'pending' ? ['Throttled', 'warning' as Appearance] : provisioning && status === 'running' ? ['Provisioning', 'info' as Appearance] : CHUNK[status];
   return <Pill variant="muted" appearance={appearance}>{label}</Pill>;
 }
 

@@ -1,5 +1,5 @@
 // Chunk searches: launch, poll, throttle on 429/queue-full, split, adapt sizes.
-import { ApiError, isTerminalJobStatus } from '../api.js';
+import { ApiError, PROVISIONING_GRACE_MS, isTerminalJobStatus } from '../api.js';
 import { isUnstarted, launchOrder, leafChunks, splitChunk } from '../chunking.js';
 import { isStalled, launchAllowance, progressDue, recordProgress, tuneFlow } from '../flow.js';
 import { keptResultsCapCount, retrySafe, rowLimitApplies, sourceCapped } from '../limits.js';
@@ -33,7 +33,19 @@ export async function pollChunks(run: Run, deps: EngineDeps): Promise<void> {
 
     let status: string;
     try {
-      status = await deps.api.jobStatus(c.jobId);
+      const st = await deps.api.jobState(c.jobId);
+      status = st.status;
+      // Cribl Search v2 starts compute on demand: the first search after a quiet spell waits for it.
+      if (st.provisioning) {
+        if (!c.provisioning) log(run, now, 'info', 'Cribl Search is provisioning compute for this search (Provisioning instances...). The first search on a dataset after a quiet spell can take a minute or two.', c.id);
+        c.provisionedMs = (c.provisionedMs ?? 0) + (c.provisioning && c.provisionCheckedAt ? now - c.provisionCheckedAt : 0);
+        c.provisioning = st.provisioning;
+        c.provisionCheckedAt = now;
+      } else if (c.provisioning) {
+        c.provisionedMs = (c.provisionedMs ?? 0) + (c.provisionCheckedAt ? now - c.provisionCheckedAt : 0);
+        delete c.provisioning;
+        delete c.provisionCheckedAt;
+      }
       delete c.pollErrors;
     } catch (e) {
       // The job's outcome is unknown. Search-only and Lake attempts can safely run again (Lake reads
@@ -45,7 +57,7 @@ export async function pollChunks(run: Run, deps: EngineDeps): Promise<void> {
       } else if ((c.pollErrors = (c.pollErrors ?? 0) + 1) >= MAX_POLL_ERRORS) {
         const jobId = c.jobId;
         const canceled = await deps.api.cancelJob(jobId);
-        if (!canceled) rememberCancel(run, jobId);
+        if (!canceled) rememberCancel(run, jobId, now);
         failAttempt(run, c, now, `Could not check the job status: ${errMessage(e)}${unsure}`, safe);
       }
       continue;
@@ -61,8 +73,9 @@ export async function pollChunks(run: Run, deps: EngineDeps): Promise<void> {
         await handleStall(run, c, now, deps);
         continue;
       }
-      if (c.startedAt && now - c.startedAt > timeoutMs) {
-        if (!(await deps.api.cancelJob(c.jobId))) rememberCancel(run, c.jobId);
+      // Time spent waiting for Cribl to provision compute doesn't count (up to PROVISIONING_GRACE_MS).
+      if (c.startedAt && now - c.startedAt - Math.min(c.provisionedMs ?? 0, PROVISIONING_GRACE_MS) > timeoutMs) {
+        if (!(await deps.api.cancelJob(c.jobId))) rememberCancel(run, c.jobId, now);
         if (run.config.adaptive && run.config.delivery === 'search') {
           const halves = splitChunk(c, run.config.minChunkSeconds);
           if (halves) {
@@ -79,7 +92,8 @@ export async function pollChunks(run: Run, deps: EngineDeps): Promise<void> {
       continue;
     }
     if (status !== 'completed') {
-      const reason = (await deps.api.jobFailureReason(c.jobId)) ?? `The search ${status}.`;
+      const failure = await deps.api.jobFailure(c.jobId);
+      const reason = failure.reason ?? `The search ${status}.`;
       const hint = permissionHint(reason);
       if (hint) {
         permissionFailure(run, c, now, hint);
@@ -117,7 +131,7 @@ export async function pollChunks(run: Run, deps: EngineDeps): Promise<void> {
  */
 async function handleStall(run: Run, c: PollErrors, now: number, deps: EngineDeps): Promise<void> {
   const jobId = c.jobId!;
-  if (!(await deps.api.cancelJob(jobId))) rememberCancel(run, jobId);
+  if (!(await deps.api.cancelJob(jobId))) rememberCancel(run, jobId, now);
   c.stalls = (c.stalls ?? 0) + 1;
   const mins = run.config.stallMinutes!;
   const why = `Made no progress for ${mins} minutes, so its search was canceled${c.stalls > 1 ? ` (stall ${c.stalls})` : ''}.`;
@@ -377,25 +391,44 @@ export function throttle(run: Run, c: PollErrors, now: number, inFlight: number,
 }
 
 /** Keeps a job whose cancel failed, so later steps try again (it may still be running or sending). */
-export function rememberCancel(run: Run, jobId: string): void {
+export function rememberCancel(run: Run, jobId: string, now = Date.now()): void {
   run.pendingCancels = [...new Set([...(run.pendingCancels ?? []), jobId])].slice(-200);
+  run.pendingCancelSince = { ...run.pendingCancelSince, [jobId]: run.pendingCancelSince?.[jobId] ?? now };
 }
+
+/**
+ * How long a failed cancel is retried. After that the run stops waiting for it, so a search Cribl
+ * keeps refusing to cancel can't hold the run active (and showing as running) forever.
+ */
+export const CANCEL_GIVE_UP_MS = 15 * 60_000;
 
 /** Retries cancels that failed earlier. Runs on every step, including for stopped runs. */
 export async function retryCancels(run: Run, deps: EngineDeps): Promise<void> {
   if (!run.pendingCancels?.length) return;
+  const now = deps.now();
   const left: string[] = [];
+  const gaveUp: string[] = [];
   for (const id of run.pendingCancels) {
     if (deps.canSpend && !deps.canSpend(2)) {
       left.push(id);
       continue;
     }
-    if (!(await deps.api.cancelJob(id))) left.push(id);
+    if (await deps.api.cancelJob(id)) continue;
+    const since = run.pendingCancelSince?.[id] ?? now;
+    if (now - since >= CANCEL_GIVE_UP_MS) gaveUp.push(id);
+    else left.push(id);
   }
-  if (left.length) run.pendingCancels = left;
-  else {
+  const since = Object.fromEntries(left.map((id) => [id, run.pendingCancelSince?.[id] ?? now]));
+  if (gaveUp.length) {
+    log(run, now, 'warn', `Cribl Search refused to cancel ${gaveUp.length === 1 ? 'search' : 'searches'} ${gaveUp.join(', ')} for ${Math.round(CANCEL_GIVE_UP_MS / 60_000)} minutes, so the run no longer waits for ${gaveUp.length === 1 ? 'it' : 'them'}. If Jobs and logs still shows ${gaveUp.length === 1 ? 'it' : 'one'} running, choose Cancel there, or cancel it in Cribl Search.`);
+  }
+  if (left.length) {
+    run.pendingCancels = left;
+    run.pendingCancelSince = since;
+  } else {
     delete run.pendingCancels;
-    log(run, deps.now(), 'info', 'Canceled the searches that could not be canceled earlier.');
+    delete run.pendingCancelSince;
+    if (!gaveUp.length) log(run, now, 'info', 'Canceled the searches that could not be canceled earlier.');
   }
 }
 

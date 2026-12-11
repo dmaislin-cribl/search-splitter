@@ -67,7 +67,7 @@ export function resetChunk(c: Chunk): void {
   c.attempts = 0;
   for (const k of [
     'notBefore', 'jobId', 'jobStatus', 'cacheTag', 'eventCount', 'sentCount', 'droppedCount',
-    'maybeTruncated', 'sourceCapped', 'splunk', 'countIsMinimum', 'error', 'startedAt', 'completedAt', 'launchedAt', 'pollErrors', 'throttles', 'check', 'writtenCount', 'progress', 'bytesRead', 'eventsScanned',
+    'maybeTruncated', 'sourceCapped', 'splunk', 'countIsMinimum', 'error', 'startedAt', 'completedAt', 'launchedAt', 'pollErrors', 'throttles', 'check', 'writtenCount', 'progress', 'bytesRead', 'eventsScanned', 'provisioning', 'provisionedMs', 'provisionCheckedAt',
   ] as const) {
     delete (c as PollErrors)[k];
   }
@@ -79,6 +79,9 @@ export function failAttempt(run: Run, c: Chunk, now: number, reason: string, ret
   if (c.jobId) c.lastJobId = c.jobId; // keep the failed attempt's job so it can still be opened
   delete c.jobId;
   delete (c as PollErrors).pollErrors;
+  delete c.provisioning;
+  delete c.provisionedMs;
+  delete c.provisionCheckedAt;
   if (retryable && c.attempts < maxAttempts) {
     // Migrate from Splunk, paged: a retry starts a new Splunk job, except after pages a delivery
     // can't take back (Direct to Stream, untagged exports): then it reads the same page again.

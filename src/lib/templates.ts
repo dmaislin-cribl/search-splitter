@@ -41,6 +41,8 @@ export interface NewRunState {
   exportTo?: { kind: ExportKind; datasetId: string };
   /** Start from a goal template. */
   template?: TemplateId;
+  /** Open with "Migrate from another tool" picked, so the next choice is the tool. */
+  migrate?: boolean;
   /** Start from an existing run's settings ("Run again"). */
   from?: RunConfig;
   /** Editing this schedule's run settings: Schedule… updates it instead of making a new one. */

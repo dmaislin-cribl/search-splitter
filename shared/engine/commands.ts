@@ -35,8 +35,8 @@ export async function applyCommand(input: Run, cmd: Command, deps: EngineDeps): 
     case 'stop': {
       const cancel = async (id: string) => {
         // Cancels that fail, or don't fit this step's call budget, are retried on later steps.
-        if (deps.canSpend && !deps.canSpend(1)) rememberCancel(run, id);
-        else if (!(await deps.api.cancelJob(id))) rememberCancel(run, id);
+        if (deps.canSpend && !deps.canSpend(1)) rememberCancel(run, id, now);
+        else if (!(await deps.api.cancelJob(id))) rememberCancel(run, id, now);
       };
       for (const c of run.chunks) {
         if (c.jobId && (c.status === 'running' || c.status === 'launching')) await cancel(c.jobId);

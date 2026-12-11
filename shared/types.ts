@@ -58,6 +58,11 @@ export interface Chunk {
   /** Job of the last attempt that failed or was handed off, kept so it can still be opened. */
   lastJobId?: string;
   jobStatus?: string;
+  /** Cribl Search is provisioning compute for the running job (v2 'Provisioning instances...' / 'Getting instances ready...'). */
+  provisioning?: 'cold' | 'warm';
+  /** Ms the current attempt spent waiting for provisioning; not counted against the chunk timeout (up to 5 minutes). */
+  provisionedMs?: number;
+  provisionCheckedAt?: number;
   /** Lake mode: tag written into sc_try for the attempt that produced this chunk's cached events. */
   cacheTag?: string;
   eventCount?: number;
@@ -712,6 +717,8 @@ export interface Run {
   arrivalCheck?: ArrivalCheck;
   /** Jobs the engine asked Cribl to cancel without success yet; retried on later steps. */
   pendingCancels?: string[];
+  /** When each pending cancel first failed (epoch ms); given up after CANCEL_GIVE_UP_MS. */
+  pendingCancelSince?: Record<string, number>;
   /** Restore from DDAA first (RunConfig.splunk.restore): the wait before any chunk (shared/engine/restore.ts). */
   restore?: RestoreState;
   /** When the finish alert was handled, and how. */

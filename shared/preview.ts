@@ -160,9 +160,13 @@ export function seedPreview(cribl: FakeCribl, providers: Providers, mem: Preview
     { id: 'web_access', type: 'cribl_lake', provider: 'cribl_lake', description: 'Web server access logs (made up)' },
     { id: 'security_lake_cloudtrail', type: 's3', provider: 's3', bucket: 'aws-security-data-lake-us-east-1-preview', path: '/ext/AWS/CloudTrail/2.0/region=${region}/accountId=${accountId}/eventDay=${eventDay}', description: 'Amazon Security Lake, partitioned by day (made up)' },
     { id: 'app_events', type: 'cribl_search', provider: 'lakehouse', engine: 'preview_engine', description: 'A Lakehouse dataset (made up)' },
+    { id: 'dns_logs', type: 'cribl_lake', provider: 'cribl_lake', description: 'DNS queries (made up)' },
+    { id: 'windows_security', type: 'cribl_lake', provider: 'cribl_lake', description: 'Windows Security event log (made up)' },
+    { id: 'okta_auth', type: 'cribl_lake', provider: 'cribl_lake', description: 'Sign-in events (made up)' },
+    { id: 'cloudtrail_archive', type: 's3', provider: 's3', bucket: 'acme-cloudtrail-archive', path: '/AWSLogs/${accountId}/CloudTrail/${region}/${year}/${month}/${day}', description: 'CloudTrail archive in S3 (made up)' },
     ...http,
   ];
-  for (const id of ['firewall_logs', 'web_access', 'archive_2025']) cribl.datasets.set(id, { id, rows: new Map() });
+  for (const id of ['firewall_logs', 'web_access', 'dns_logs', 'windows_security', 'okta_auth', 'archive_2025']) cribl.datasets.set(id, { id, rows: new Map() });
   cribl.engines.set('preview_engine', { id: 'preview_engine', tierSize: 'small', status: 'ready', polls: 0 });
   cribl.notificationTargetList = [
     { id: 'system_email', type: 'smtp' },
@@ -189,6 +193,20 @@ export function previewRouter(cribl: FakeCribl, providers: Providers, kick: () =
     const body = typeof init.body === 'string' ? init.body : undefined;
 
     if (/\/endpoints\/engine$/.test(path)) {
+      const b = method === 'POST' && body ? (JSON.parse(body) as { jobAction?: string; jobIds?: unknown }) : undefined;
+      if (b?.jobAction === 'cancel' || b?.jobAction === 'delete') {
+        // The app's job actions, as backend/engine.ts does them: cancel, then delete when asked.
+        const results = [];
+        for (const id of Array.isArray(b.jobIds) ? b.jobIds.filter((x): x is string => typeof x === 'string') : []) {
+          const job = `/api/v1/m/default_search/search/jobs/${encodeURIComponent(id)}`;
+          await cribl.fetch(`${job}/cancel`, { method: 'POST' });
+          if (b.jobAction === 'delete') {
+            const r = await cribl.fetch(job, { method: 'DELETE' });
+            results.push({ id, done: r.ok || r.status === 404, status: 'deleted' });
+          } else results.push({ id, done: true, status: 'canceled' });
+        }
+        return json({ ok: true, results });
+      }
       if (method === 'POST') kick();
       return json({ ok: true, preview: true });
     }
@@ -232,6 +250,8 @@ export interface PreviewSnapshot {
   notifications: Array<[string, Record<string, any>]>;
   targets: Array<{ id: string; type: string }>;
   memory: PreviewMemory;
+  /** Other people's searches (Jobs and logs, All Search jobs I can see), so a deleted one stays deleted. */
+  otherJobs?: Record<string, unknown>[];
 }
 
 /** Jobs older than this many are dropped from the snapshot (oldest first). */
@@ -250,6 +270,7 @@ export function snapshot(cribl: FakeCribl, providers: Providers, mem: PreviewMem
     notifications: [...cribl.notifications],
     targets: cribl.notificationTargetList,
     memory: mem,
+    otherJobs: cribl.otherJobs,
   };
 }
 
@@ -266,4 +287,5 @@ export function restore(cribl: FakeCribl, providers: Providers, mem: PreviewMemo
   cribl.notifications = new Map(s.notifications);
   cribl.notificationTargetList = s.targets;
   Object.assign(mem, s.memory);
+  if (Array.isArray(s.otherJobs)) cribl.otherJobs = s.otherJobs;
 }

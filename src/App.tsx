@@ -5,6 +5,7 @@ import { Link as RouterLink, Navigate, Route, Routes, useHref, useLocation, useN
 import AssistantDrawer from './components/AssistantDrawer';
 import ErrorBoundary from './components/ErrorBoundary';
 import StreamActionBanner from './components/StreamActionBanner';
+import ProvisioningNotice from './components/ProvisioningNotice';
 import { PreviewBanner, PreviewNavItem } from './components/PreviewMode';
 import { JobViewerProvider } from './components/JobViewer';
 import { TourProvider, useTour } from './components/Tour';
@@ -93,6 +94,7 @@ export default function App() {
             <JobViewerProvider>
             <ErrorBoundary resetKey={pathname}>
             <PreviewBanner />
+            <ProvisioningNotice />
             {pathname !== '/welcome' && <StreamActionBanner />}
             <Routes>
               <Route path="/" element={<RunsPage />} />

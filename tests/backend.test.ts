@@ -124,4 +124,23 @@ describe('backend engine endpoint', () => {
     expect(peaks[0]).toBe(3);
     expect(Math.max(...peaks.slice(0, 3))).toBe(3);
   });
+
+  it('cancels and deletes the app\'s own searches for the browser, and refuses anyone else\'s', async () => {
+    const cribl = new FakeCribl();
+    cribl.planner = () => ({ polls: 50, final: 'completed', count: 1 });
+    vi.stubGlobal('fetch', cribl.fetch);
+    const f = (u: string, i?: RequestInit) => cribl.fetch(u, i);
+    const { CriblApi } = await import('../shared/api.ts');
+    const id = await new CriblApi(f, '/api/v1').createJob('dataset="logs"', 0, 100);
+    cribl.otherJobs = [{ id: 'theirs_1', query: 'dataset="x"', status: 'running', user: 'bob', appId: 'another-app' }];
+    const call = async (body: unknown) => (await onRequest(new Request('https://leader.test/endpoints/engine', { method: 'POST', body: JSON.stringify(body) }), ctx)).json();
+    const out = await call({ jobAction: 'delete', jobIds: [id, 'theirs_1', 'gone_1', '../etc'] });
+    expect(out.results).toEqual([
+      expect.objectContaining({ id, done: true, status: 'deleted' }),
+      expect.objectContaining({ id: 'theirs_1', done: false, error: 'Not a search this app started.' }),
+      expect.objectContaining({ id: 'gone_1', done: true, status: 'gone' }),
+    ]);
+    expect(cribl.jobs.has(id)).toBe(false);
+    expect(cribl.otherJobs[0].status).toBe('running');
+  });
 });

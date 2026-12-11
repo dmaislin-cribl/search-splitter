@@ -30,6 +30,15 @@ export function previewOn(): boolean {
   return (on ??= readFlag());
 }
 
+/**
+ * Datasets worth showing people in preview: the sample ones, not the app's own connection datasets
+ * (search_splitter_splunk_oneshot and the like), which preview creates for every tool at once. They
+ * still exist, so the Splunk and tool panels see a connection.
+ */
+export function shownInPreview(id: string): boolean {
+  return !previewOn() || !id.startsWith('search_splitter_');
+}
+
 /** Turn preview mode on or off, forget the made-up runs, and reload the app. */
 export function setPreview(next: boolean): void {
   try {

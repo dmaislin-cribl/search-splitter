@@ -29,17 +29,18 @@ export const TOUR_STEPS: TourStep[] = [
     title: 'New run, step by step',
     to: '/runs/new',
     body: [
-      'New run walks through four steps: Data, Chunks and timing, Delivery and checks, and Notify and review. Once you pick a goal it folds to one line with Change, and so does the delivery it chose. Show diagram, below the step, draws your run with your dates and destinations and plays it as an animation; it fills in as you go (steps you haven\'t reached are dashed, Not chosen yet), and click any box to jump to its step. Start from a goal, or Migrate from another tool: Splunk, Exabeam, Grafana, Elastic, Datadog, Databricks, Cortex XSIAM or any API; you connect once and the app sets up the Cribl side. All on one page, at the top right, shows every setting at once.',
+      'New run walks through four steps: Data, Chunks and timing, Delivery and checks, and Notify and review. Once you pick a goal it folds to one line with Change, and so does the delivery it chose. Show diagram, below the step, draws your run with your dates and destinations and plays it as an animation; it fills in as you go (steps you haven\'t reached are dashed, Not chosen yet), and click any box to jump to its step. Start from a goal, or Migrate from another tool, then pick the tool on the next step: Splunk, Exabeam, Grafana, Elastic, Datadog, Databricks, Cortex XSIAM or any API; you connect once and the app sets up the Cribl side. All on one page, at the top right, shows every setting at once.',
       'In the Data step, write the KQL query, or pick one or more datasets and the app sets dataset="…" for you. Pick several to send all their events to the same destination in one run. Open Fields to choose which fields to keep with | project.',
       'Query tips suggest faster syntax with one-click fixes, Ask Billy writes a query from plain English, and Test query checks the results over the window you pick in Test over: the run\'s time range by default, which comes first in step 1, above the query, and shows as one line in step 2 (End takes now). Migrating, the Search box\'s Simple tab takes the tool\'s own query, such as Splunk SPL; Advanced shows the KQL built around it. For a Generic HTTP API dataset, the app reads its provider and adds the API\'s time arguments as {{earliest}} and {{latest}} (Undo takes them out): every search fills in its own window.',
     ],
   },
   {
-    title: 'Time range and Recommended chunks',
+    title: 'Time range and chunks: Easy or Expert',
     to: '/runs/new',
     body: [
       'Set the start and end (they start on the hour), or use a quick range. Recommended chunks is on by default: the app measures the data (sampling long ranges, so even a year costs a few small searches) and picks a chunk size where each search takes about 10 minutes and stays clear of the row limit and timeout.',
-      'A table shows smaller and larger sizes with the searches, events, time and outcome of each. Use Smaller chunks, Larger chunks or Use to pick another; Use recommended chunks goes back.',
+      'Easy mode, the default, stops there: it shows one line with what it chose and How the app chose this, each limit it checked (the results limit, an API\'s most events per request, the size of a retry, search time), with Set the size on the one that decided.',
+      'Expert, at the top right of New run (or in Settings), shows every setting: Safer, Balanced or Faster, a table of smaller and larger sizes, sizing by events per search, parallel searches, retries and limits. Use Smaller chunks, Larger chunks or Use to pick another; Use recommended chunks goes back.',
     ],
   },
   {
@@ -62,7 +63,7 @@ export const TOUR_STEPS: TourStep[] = [
     title: 'Following a run',
     body: [
       'Run status, at the top, shows the whole run on one screen: one line saying what is happening and what to do next (with its button, such as Deliver when the cache is ready), the progress, events, time and engine, and one tile per stage (Pick the data, Plan the chunks, Run the searches, Validate, Deliver, Notify, plus Stream and the latest activity). Slow steps such as counting the source show a progress bar and the time left. Click a tile for its detail. The timeline and the tab you open come next, so they are on screen without scrolling; How the data is moving, at the bottom, draws the same run as a live diagram, and its Notify box lists each alert target and what it gets. The timeline shows every chunk, so failures stand out. The Chunks tab has each chunk\'s status, events and search job. Results searches what the run wrote, Validation checks coverage and counts, and Activity has the log.',
-      'Pause lets running chunks finish and starts no more until you Resume. Stop cancels running searches. Retry unfinished runs the failed or stopped chunks again and keeps the finished ones. Run again copies the settings to a new run. If a run is slow, Diagnose slowness in its … menu tells you whether reading or delivering the data is the slow part.',
+      'Pause lets running chunks finish and starts no more until you Resume. Stop cancels running searches; if a run still hasn\'t stopped a minute later, Force stop ends it. Retry unfinished runs the failed or stopped chunks again and keeps the finished ones. Run again copies the settings to a new run. If a run is slow, Diagnose slowness in its … menu tells you whether reading or delivering the data is the slow part.',
     ],
   },
   {

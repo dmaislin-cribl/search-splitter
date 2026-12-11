@@ -3,6 +3,39 @@
 Each release is a GitHub Release `vX.Y.Z` with the installable `.tgz` and its SHA-256. Only the
 latest release is kept. The release workflow takes its notes from the section for that version.
 
+## 1.3.42
+
+- **Easy mode is the default.** New run's Chunks and timing step now just says what the app chose, such as *24 searches
+  of 1-hour chunks, about 41,000 events each, 4 at a time, about 20 minutes in all*, with **How the app chose this**: each
+  limit it checked (the results limit, an API's most events per request, the size of a retry, search time, how the source is
+  stored) and **Set the size** on the one that decided. Nothing to set. **Expert** at the top right of New run (or
+  **Change the chunks (Expert mode)**, or Settings → **Easy or Expert mode**) shows every setting as before, plus the same
+  explanation under the estimate. The choice is saved per user. A run copied with Run again, a template or a schedule keeps
+  its own chunks in Easy mode too.
+- **Clearer chunk sizing for APIs.** The explanation says how a Generic HTTP API source (Exabeam, Datadog, Elastic, Grafana,
+  Any API and the other tools) was counted (through its own connection), how its per-request limit sizes the chunks (the
+  busiest kept at half of it) and what happens to a chunk that reaches it; Splunk (`| stats count`) and paged sources (Splunk
+  job and pages, Cortex XSIAM, not counted up front) get their own wording. Help and the README have the whole list.
+- **Provisioning instances.** When Cribl Search starts compute for a search (the first one on a dataset after a quiet
+  spell), the app shows **Cribl Search: Provisioning instances...** or **Getting instances ready...** at the top of the page,
+  on Test query, and as a **Provisioning** pill on the chunk. That wait no longer counts against Test query's or a chunk's
+  timeout (up to 5 minutes), and when Cribl couldn't provision compute, Test query and the app's other small searches try
+  once more instead of showing an error.
+- **Runs that won't stop, fixed.** A search Cribl kept refusing to cancel could hold a run as running forever, and only
+  removing the app cleared it. Now:
+  - the app cancels such searches as the app through its backend endpoint (only searches it started);
+  - refused cancels are retried for 15 minutes, then the run stops waiting and its Activity names the searches;
+  - a minute after Stop, a run that still hasn't stopped shows **This run hasn't stopped** with **Force stop** (also in
+    the run's … menu), which cancels what it can and marks the run Stopped;
+  - Jobs and logs checks a search with Cribl before showing it as running, cancels a running search before deleting it
+    (Cribl refuses otherwise), and says whether it really stopped.
+- **Test query's 20 sample events** sit in a short box with its own, always-visible scroll bar, so the page no longer grows.
+- **Migrate from another tool is one choice**: one tile on New run and one button on Runs; the tool is picked on the next step.
+- **Preview mode**: the banner stays at the top of every page, reads **PREVIEW MODE: made-up data, nothing is real**, and an
+  orange frame surrounds the app. Sample datasets have plain names (`firewall_logs`, `web_access`, `dns_logs`,
+  `windows_security`, `okta_auth`, `cloudtrail_archive`) and the app's `search_splitter_…` connection datasets are hidden
+  from the lists. Cancel and Delete in Jobs and logs work, running searches too, and stay done after a reload.
+
 ## 1.3.41
 
 - **The app opens on New run.** The first time each user starts the app it still opens on Welcome; after that it

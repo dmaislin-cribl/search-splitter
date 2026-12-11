@@ -116,7 +116,11 @@ export default function DocsPage() {
           were perfect: Splunk Cloud is connected (with DDAA restores), so is every other tool, and there are sample Lake, S3 and
           Lakehouse datasets, a Stream Worker Group and notification targets. Test query, Recommended chunks, Splunk&apos;s index list and
           the restore steps answer with believable results, runs finish in a minute or two, a DDAA restore is ready in seconds, and counts
-          always add up. Alerts are shown but never sent, and Ask Billy isn&apos;t available. A banner on every page says you are in preview,
+          always add up. Alerts are shown but never sent, and Ask Billy isn&apos;t available. The sample datasets have familiar names
+          (<code>firewall_logs</code>, <code>web_access</code>, <code>dns_logs</code>, <code>windows_security</code>, <code>okta_auth</code>,
+          <code>cloudtrail_archive</code>); the app&apos;s own connection datasets (<code>search_splitter_…</code>) are hidden from the lists.
+          Cancel and Delete in Jobs and logs work, running searches too. A banner that stays at the top of every page,
+          <strong>PREVIEW MODE: made-up data, nothing is real</strong>, and an orange frame around the app say you are in preview,
           with <em>Start over</em> (back to the sample setup) and <em>Leave preview</em>. Preview runs stay in that browser tab until you
           leave preview or close it; your real runs and settings are untouched.
         </p>
@@ -124,7 +128,7 @@ export default function DocsPage() {
         <h3 id="page-runs">Runs</h3>
         <p>
           The home page. Cards show runs going now (and chunks left), runs that need attention, Lake cache runs ready to send, and
-          events moved. <em>Start from a goal</em> lists six common jobs, each opening New run with the delivery chosen, and <em>Migrate from another tool</em> has one per tool (Splunk, Exabeam, Grafana, Elastic, Datadog, Databricks, Cortex XSIAM, Any API). On New run, and in Welcome&apos;s How it works, the goals are tiles
+          events moved. <em>Start from a goal</em> lists six common jobs, each opening New run with the delivery chosen, and <em>Migrate from another tool</em> is one tile (one button on the Runs list): pick it, then the tool on the next step (Splunk, Exabeam, Grafana, Elastic, Datadog, Databricks, Cortex XSIAM, Any API). On New run, and in Welcome&apos;s How it works, the goals are tiles
           that say which delivery each one uses; picking one explains it underneath: what it does, why you&apos;d choose it, what to
           watch for and what is left afterwards. The Delivery choice and Welcome&apos;s example run show the same explanation. The table
           lists every run with status, progress, delivery, time range and events. Filter by text or status, open a run, use the row
@@ -186,7 +190,7 @@ export default function DocsPage() {
           The sections:
         </p>
         <ul>
-          <li><strong>Search.</strong> Name the run and write the KQL query. The dataset picker sets <code>dataset=&quot;…&quot;</code>; pick several to read them together (see Several datasets in one run). <em>Fields</em> chooses which fields reach the destination, renaming or combining them across datasets, or adds a count by a field. <em>Test query</em> runs the query with <code>| limit 20</code> over <em>Test over</em>: by default the run&apos;s time range, which comes first in step 1 (above the query) and shows as one line in step 2; or the first chunk&apos;s window or a recent span. Nothing is sent. It shows the window it used and the query as it ran. For a <strong>Generic HTTP API</strong> dataset Cribl doesn't pass the time range on to the API, so pass it as arguments with time tokens: <code>startTime='{'{{earliest}}'}' endTime='{'{{latest}}'}'</code>. Every search the app starts fills in its own window (ISO 8601 in UTC; add <code>:ms</code>, <code>:epoch</code>, <code>:epoch_ms</code> or <code>:date</code> for other formats). Or compute them in KQL, which also works in Cribl Search: <code>let startISO = strftime(earliestTime(), '%Y-%m-%dT%H:%M:%SZ');</code> before the dataset, then <code>| where startTime == startISO</code>; <code>earliestTime()</code> and <code>latestTime()</code> follow each chunk&apos;s window. New run reads the dataset&apos;s provider: when its endpoint takes a start and end time the query doesn&apos;t pass, it adds them as <code>{'{{earliest}}'}</code> and <code>{'{{latest}}'}</code> by itself (<em>Undo</em> takes them out), so you keep setting the range above the query. It warns when the endpoint takes no time range (Cribl stamps events without a time of their own with the window&apos;s end, so every chunk would deliver them again; use one chunk), and Test query says when every event was stamped that way. Every other argument the provider uses must be set in the query (Exabeam: <code>exaFilter='…'</code>): Cribl fails the search otherwise (&quot;must be set to exact values by Provider&quot;), and the notice and the error name what&apos;s missing. Fixed dates get <em>Use time tokens</em>. <em>API limit per request</em> is for APIs that return at most N events per call and can&apos;t page (Exabeam: 3,000): chunks stay at half of it, and a chunk that returns N is marked cut off by the API. Other datasets (S3, Lake, Lakehouse) need nothing. Problems with the query (for example an <code>export</code> or <code>send</code> already in it) show under the query, followed by <em>Query tips</em>. <em>Ask Billy</em> opens a conversation with the Cribl AI Copilot.</li>
+          <li><strong>Search.</strong> Name the run and write the KQL query. The dataset picker sets <code>dataset=&quot;…&quot;</code>; pick several to read them together (see Several datasets in one run). <em>Fields</em> chooses which fields reach the destination, renaming or combining them across datasets, or adds a count by a field. <em>Test query</em> runs the query with <code>| limit 20</code> over <em>Test over</em>: by default the run&apos;s time range, which comes first in step 1 (above the query) and shows as one line in step 2; or the first chunk&apos;s window or a recent span. Nothing is sent. It shows the window it used and the query as it ran, and the 20 sample events in a short box with its own scroll bar. For a <strong>Generic HTTP API</strong> dataset Cribl doesn't pass the time range on to the API, so pass it as arguments with time tokens: <code>startTime='{'{{earliest}}'}' endTime='{'{{latest}}'}'</code>. Every search the app starts fills in its own window (ISO 8601 in UTC; add <code>:ms</code>, <code>:epoch</code>, <code>:epoch_ms</code> or <code>:date</code> for other formats). Or compute them in KQL, which also works in Cribl Search: <code>let startISO = strftime(earliestTime(), '%Y-%m-%dT%H:%M:%SZ');</code> before the dataset, then <code>| where startTime == startISO</code>; <code>earliestTime()</code> and <code>latestTime()</code> follow each chunk&apos;s window. New run reads the dataset&apos;s provider: when its endpoint takes a start and end time the query doesn&apos;t pass, it adds them as <code>{'{{earliest}}'}</code> and <code>{'{{latest}}'}</code> by itself (<em>Undo</em> takes them out), so you keep setting the range above the query. It warns when the endpoint takes no time range (Cribl stamps events without a time of their own with the window&apos;s end, so every chunk would deliver them again; use one chunk), and Test query says when every event was stamped that way. Every other argument the provider uses must be set in the query (Exabeam: <code>exaFilter='…'</code>): Cribl fails the search otherwise (&quot;must be set to exact values by Provider&quot;), and the notice and the error name what&apos;s missing. Fixed dates get <em>Use time tokens</em>. <em>API limit per request</em> is for APIs that return at most N events per call and can&apos;t page (Exabeam: 3,000): chunks stay at half of it, and a chunk that returns N is marked cut off by the API. Other datasets (S3, Lake, Lakehouse) need nothing. Problems with the query (for example an <code>export</code> or <code>send</code> already in it) show under the query, followed by <em>Query tips</em>. <em>Ask Billy</em> opens a conversation with the Cribl AI Copilot.</li>
           <li><strong>Time range.</strong> Start and end in Local or UTC time, or a quick range: Last 5 minutes, 15 minutes, hour, 4 hours, 24 hours, 7 days or 30 days. New runs start with one whole hour that ended at least an hour ago (at 14:20, 12:00 to 13:00), so late events have arrived. Quick ranges end 5 minutes ago, because the newest events may still be arriving; a note says so and offers <em>End now instead</em>. An end within 5 minutes of now shows a warning with <em>End 5 minutes ago</em>. Edit either end to any minute, or type <code>now</code> (any case) in End to end the run at the minute you press Start. The goal and template pickers show on step 1 only. <em>Recommended chunks</em> (on by default) sizes the chunks for you and shows a table of other sizes with what to expect from each. <em>Smaller chunks</em> and <em>Larger chunks</em> step the size, and <em>Use</em> picks a size from the table. Run order (oldest or newest first) and parallel searches at a time can be set by hand.</li>
           <li><strong>Delivery.</strong> Direct to Stream, Cribl Lake cache, Export to a Lake dataset, Export to a Search (Lakehouse) dataset, or Search only. Each has its own options, described under Delivery below.</li>
           <li><strong>Limits, retries and extra fields.</strong> The row limit to watch for, automatic retries, how long before a chunk is canceled, auto-split, and extra fields added to every event.</li>
@@ -247,7 +251,9 @@ export default function DocsPage() {
           app&apos;s id; the list reads the newest 600 jobs in your Search history plus the searches the app recorded. <em>All Search jobs I can
           see</em> lists every Search job you can see. Each row shows the status, query, where it was
           started, the owner, start time, duration and event count (<em>N of M (limit)</em> when the results limit cut it off). Open,
-          cancel or delete a job, each after a confirmation.
+          cancel or delete a job, each after a confirmation. Before a search shows as running, the list checks it with Cribl. Cancel
+          and Delete say whether the search really stopped; a running search is canceled before it is deleted, and one the app started
+          on the server-side engine is canceled as the app.
         </p>
         <h3 id="export-results">Exporting results from Search history</h3>
         <p>
@@ -290,7 +296,7 @@ export default function DocsPage() {
           <em> delete after send</em> on.
         </p>
         <h3 id="page-settings">Settings</h3>
-        <p>Defaults for new runs, shared by everyone who uses the app, the approval thresholds for big runs, and the <em>Change log</em> of Usage Group changes made from the app, each with <em>Undo</em>. See Settings reference below.</p>
+        <p><em>Easy or Expert mode</em> (yours only; see Easy and Expert mode below), then defaults for new runs, shared by everyone who uses the app, the approval thresholds for big runs, and the <em>Change log</em> of Usage Group changes made from the app, each with <em>Undo</em>. See Settings reference below.</p>
 
         <h2>Features in detail</h2>
         <h3>Following a run</h3>
@@ -302,6 +308,15 @@ export default function DocsPage() {
           already failed back in the queue; running chunks are left alone.
         </p>
 
+        <h3 id="easy-expert">Easy and Expert mode</h3>
+        <p>
+          New run starts in <strong>Easy</strong> mode: in step 2 the app picks the recommended Balanced chunks, the searches at a time and the
+          usual safeguards, and shows one line with what it chose (searches, chunk size, events each, at a time, about how long) and
+          <em>How the app chose this</em>: each limit it checked, with <em>Set the size</em> on the one that decided. Nothing to set. Choose
+          <strong>Expert</strong> at the top right of New run, <em>Change the chunks (Expert mode)</em>, or Settings → <em>Easy or Expert mode</em> to
+          see every setting described below. The choice is saved for you only. A run copied with Run again, a template or a schedule keeps
+          its own chunks in Easy mode too. Expert mode shows the same reasons under the estimate, in <em>How the app chose the recommended chunks</em>.
+        </p>
         <h3>Recommended chunks</h3>
         <p>
           <em>Recommended chunks</em> is on for every new run. When you stop editing the query or time range, the app measures the
@@ -322,6 +337,13 @@ export default function DocsPage() {
           higher (up to 10,000,000), so a failed chunk never redoes a huge search.</li>
           <li><strong>Time:</strong> each search should take about 10 minutes, counting writing at about twice the cost of reading.</li>
           <li><strong>Timeout:</strong> each search stays under half of <em>Cancel a chunk after</em>.</li>
+          <li><strong>Most events per request:</strong> for a Generic HTTP API source (a migration from Exabeam, Datadog, Elastic, Grafana
+          and the other tools, or Any API) with <em>API limit per request</em> set, the busiest chunk holds at most half of it. The count
+          goes through the same connection, so the API answers it the way it answers a chunk. A chunk that returns the full limit is
+          marked cut off by the API and split where that can&apos;t copy anything twice. There&apos;s no time estimate for APIs, because a call&apos;s
+          time follows what it returns. Splunk counts with <code>| stats count</code>; Splunk job-and-pages and Cortex XSIAM can&apos;t be
+          counted up front, so the range is split into about 24 searches.</li>
+          <li><strong>Partitions:</strong> a day-partitioned source reads the whole day anyway, so chunks grow to a day when nothing else stops them.</li>
           <li><strong>Count:</strong> the run stays under <em>Maximum chunks per run</em>. If no size fits, the app says how many runs to split
           the range into.</li>
         </ul>
@@ -1047,6 +1069,8 @@ export default function DocsPage() {
         <ul>
           <li>A failed chunk is retried automatically with a growing delay. When Cribl Search throttles new searches, the app waits and does not count it as a failed attempt. It also lowers how many chunks run at a time, and raises it by one every two minutes without another refusal, back to your setting.</li>
           <li>Pause lets running searches finish and starts no new ones; Resume carries on. Stop cancels running searches. Retry unfinished re-runs failed or stopped chunks and keeps the completed ones.</li>
+          <li>When Cribl refuses a cancel, the app cancels the search as the app through its backend endpoint (which may act only on searches the app started). Refused cancels are retried for 15 minutes; then the run stops waiting for them and its Activity names the searches. A minute after Stop, a run that still hasn&apos;t stopped shows <em>This run hasn&apos;t stopped</em> with <strong>Force stop</strong> (also in the run&apos;s … menu): it cancels every search it can, marks the run Stopped and stops waiting.</li>
+          <li><strong>Provisioning.</strong> Cribl Search starts compute only when a search needs it, so the first search on a dataset after a quiet spell can wait while Cribl shows <em>Provisioning instances...</em> or <em>Getting instances ready...</em>. The app shows the same notice at the top of the page, on Test query and as a <em>Provisioning</em> pill on the chunk, and that wait (up to 5 minutes) doesn&apos;t count against the timeout. When Cribl couldn&apos;t provision compute, Test query and the app&apos;s other small searches try once more.</li>
           <li>If an engine stops in the middle of launching a Direct to Stream chunk, the app marks that chunk failed instead of launching it again, because it may already have sent events.</li>
         </ul>
         <RecoveryDiagram />

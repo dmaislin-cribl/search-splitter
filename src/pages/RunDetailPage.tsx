@@ -44,7 +44,8 @@ import ExportResultsModal from '../components/ExportResultsModal';
 import { runExportCandidates, type ExportCandidate } from '../../shared/resultsExport';
 import ValidationTab from '../components/ValidationTab';
 import { ChunkStatusPill, EnginePill, RunStatusPill, StepPill } from '../components/common';
-import { deleteRun, moveRun, sendCommand } from '../lib/actions';
+import { deleteRun, forceStop, moveRun, runJobIds, sendCommand } from '../lib/actions';
+import { TERMINAL as TERMINAL_RUN } from '../../shared/engine/chunks';
 import { browserEngine } from '../lib/browserEngine';
 import { fmtAgo, fmtDuration, fmtNum, fmtStamp, fmtTime, tzLabel } from '../lib/format';
 import { useAppState, useRun } from '../lib/hooks';
@@ -69,6 +70,7 @@ type ChunkRow = {
   window: string;
   status: ChunkStatus;
   throttled: boolean;
+  provisioning: boolean;
   attempts: number;
   events: string;
   sent: string;
@@ -126,7 +128,7 @@ function destRows(run: Run): DestRow[] {
 const chunkColumns = defineColumns<ChunkRow>([
   { id: 'id', label: 'Chunk', allowsHiding: false },
   { id: 'window', label: 'Window' },
-  { id: 'status', label: 'Status', render: (v, r) => <ChunkStatusPill status={v as ChunkStatus} throttled={r.throttled} /> },
+  { id: 'status', label: 'Status', render: (v, r) => <ChunkStatusPill status={v as ChunkStatus} throttled={r.throttled} provisioning={r.provisioning} /> },
   { id: 'attempts', label: 'Attempts' },
   { id: 'events', label: 'Events', render: (v, r) => (r.truncated ? <span className="warning-text">{String(v)} (limit)</span> : r.minimum ? `≥ ${String(v)}` : String(v)) },
   { id: 'sent', label: 'Sent / dropped' },
@@ -143,6 +145,8 @@ export default function RunDetailPage() {
   const { backend, settings } = useAppState();
   const { data: run, error, loading, refresh, setData } = useRun(id);
   const [busy, setBusy] = useState<string>();
+  /** When Stop was asked on this page: if the run is still going a minute later, Force stop is offered. */
+  const [stopAskedAt, setStopAskedAt] = useState<number>();
   const [segment, setSegment] = useState<Segment>();
   const [resizeOpen, setResizeOpen] = useState(false);
   const [parallelOpen, setParallelOpen] = useState(false);
@@ -242,6 +246,9 @@ export default function RunDetailPage() {
   const failed = stats.failed;
   const unfinished = leaves.filter((c) => c.status !== 'completed').length;
   const active = needsEngine(run);
+  // Stop asked here over a minute ago and the run still runs, or a stopped run still waits on cancels Cribl refused.
+  const stuckStop = (active && !TERMINAL_RUN.has(run.status) && stopAskedAt !== undefined && Date.now() - stopAskedAt > 60_000)
+    || (TERMINAL_RUN.has(run.status) && !!run.pendingCancels?.length && !!run.finishedAt && Date.now() - run.finishedAt > 60_000);
   const events = stats.events;
   const failures = failed ? failureGroups(run) : [];
   /** The Stream card goes above the tabs while you have to commit and deploy, below them otherwise. */
@@ -259,7 +266,19 @@ export default function RunDetailPage() {
       title: 'Stop this run?',
       content: `Running searches are canceled and waiting chunks are skipped. ${run.config.delivery === 'direct' ? 'Chunks that already sent events are not undone. ' : run.config.delivery === 'export' ? 'Events already written to the dataset stay there. ' : ''}You can retry the unfinished chunks later.`,
       confirmButtonText: 'Stop run',
-      onConfirm: () => command('stop', 'Stop', 'Stop requested.'),
+      onConfirm: () => { setStopAskedAt(Date.now()); return command('stop', 'Stop', 'Stop requested.'); },
+    });
+
+  const confirmForceStop = () =>
+    confirmDanger({
+      title: 'Force stop this run?',
+      content: `Use this only when Stop didn't work. The app cancels each search the run has running from here (${runJobIds(run).length} now), as the app itself when your browser isn't allowed, then marks the run stopped without waiting for the engine. Finished chunks are kept; Retry unfinished can carry on later.`,
+      confirmButtonText: 'Force stop',
+      onConfirm: () => act('Force stop', async () => {
+        const out = await forceStop(run);
+        if (out.notStopped.length) Toast.error(`Stopped the run, but Cribl still reports ${out.notStopped.join(', ')} running. Cancel ${out.notStopped.length === 1 ? 'it' : 'them'} in Jobs and logs or in Cribl Search.`);
+        return out.run;
+      }, 'Run force stopped.'),
     });
 
   const confirmPause = () =>
@@ -345,7 +364,7 @@ export default function RunDetailPage() {
         ? `Every chunk is in. Counting the source to compare with what was delivered${wait ? `: ${wait.text}` : ''}. This is slow but normal; nothing for you to do.`
         : run.cache && !run.config.export && run.cache.verify === 'running'
           ? `Every chunk is in the cache. Counting it until the totals settle${wait ? `: ${wait.text}` : ''}. Nothing for you to do.`
-          : `Running: ${fmtNum(done)} of ${fmtNum(leaves.length)} chunks done${failed ? `, ${fmtNum(failed)} failed (retried automatically)` : ''}${stats.etaMs !== undefined ? `, ≈ ${fmtDuration(stats.etaMs)} left` : ''}. Nothing for you to do.${run.config.delivery === 'lake' ? (run.config.lake?.autoSend ? ' When the cache is complete it is delivered automatically.' : ` When the cache is complete, this line asks you to choose ${sendLabel}.`) : ''}`,
+          : `Running: ${fmtNum(done)} of ${fmtNum(leaves.length)} chunks done${failed ? `, ${fmtNum(failed)} failed (retried automatically)` : ''}${stats.etaMs !== undefined ? `, ≈ ${fmtDuration(stats.etaMs)} left` : ''}.${leaves.some((c) => c.provisioning) ? ' Cribl Search is provisioning compute for some searches (Provisioning instances...): the first search on a dataset after a quiet spell waits a minute or two for it.' : ''} Nothing for you to do.${run.config.delivery === 'lake' ? (run.config.lake?.autoSend ? ' When the cache is complete it is delivered automatically.' : ` When the cache is complete, this line asks you to choose ${sendLabel}.`) : ''}`,
     };
     if (canRetry) return { appearance: 'danger', text: `${run.status === 'failed' ? 'Failed' : 'Finished with errors'}: ${fmtNum(unfinished)} ${unfinished === 1 ? 'chunk' : 'chunks'} not done.`, action: { label: 'Retry unfinished', onClick: confirmRetry, pending: busy === 'Retry' } };
     if (cleanupGroups.length) return { appearance: 'warning', text: `Finished. To make the Stream cleanup live, commit and deploy Worker Group ${cleanupGroups.join(', ')}.`, action: { label: 'Show the steps', onClick: () => openTarget('stream') } };
@@ -410,6 +429,7 @@ export default function RunDetailPage() {
               {run.config.delivery !== 'search' && run.chunks.some((c) => c.jobId) && <Menu.Item label="Export results from Search history" onPress={openExport} />}
               {slowestChunk(run) && <Menu.Item label="Diagnose slowness" onPress={() => setDiagOpen(true)} />}
               {(run.status === 'running' || paused) && <Menu.Item label="Change parallel searches at a time" onPress={() => setParallelOpen(true)} />}
+              {(active || !!run.pendingCancels?.length) && <Menu.Item label="Force stop (when Stop doesn't work)" onPress={confirmForceStop} />}
               {active && <Menu.Item label="Copy settings to a new run" onPress={() => navigate('/runs/new', { state: runAgainState(run) })} />}
               <Menu.Item label="Save as template" onPress={() => setTemplateOpen(true)} />
               <Menu.Item label="Logs: searches, errors and alerts" onPress={() => navigate(`/logs?run=${encodeURIComponent(run.id)}`)} />
@@ -563,6 +583,16 @@ export default function RunDetailPage() {
         )}
 
         <div className="span-12">
+          {stuckStop && (
+            <Alert appearance="warning" title="This run hasn't stopped">
+              <div className="stack-sm">
+                <Text variant="body-sm-normal">{run.pendingCancels?.length && TERMINAL_RUN.has(run.status)
+                  ? `The run is stopped, but Cribl Search hasn't canceled ${run.pendingCancels.length === 1 ? 'one of its searches' : `${run.pendingCancels.length} of its searches`} yet (${run.pendingCancels.join(', ')}). The engine keeps trying for 15 minutes. Force stop cancels ${run.pendingCancels.length === 1 ? 'it' : 'them'} from here now.`
+                  : 'Stop was asked over a minute ago and the run is still going: the engine may not be applying it. Force stop cancels each of its searches from here and marks the run stopped.'}</Text>
+                <div className="row-tight"><Button appearance="danger" onClick={confirmForceStop} pending={busy === 'Force stop'}>Force stop</Button></div>
+              </div>
+            </Alert>
+          )}
           <RunOverview run={run} next={next} onOpen={openTarget} />
         </div>
         <RunProgressDialog run={run} />
@@ -609,6 +639,7 @@ function rowsFor(run: Run): ChunkRow[] {
       window: `${fmtTime(c.earliest, tz)} → ${fmtTime(c.latest, tz)}`,
       status: c.status,
       throttled: c.jobStatus === 'throttled',
+      provisioning: !!c.provisioning,
       attempts: Math.max(c.tries ?? 0, c.attempts), // every launch, including before a Retry
       events: fmtNum(c.eventCount),
       sent: c.sentCount === undefined && c.droppedCount === undefined ? EMPTY_CELL_PLACEHOLDER : `${fmtNum(c.sentCount)} / ${fmtNum(c.droppedCount ?? 0)}`,

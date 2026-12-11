@@ -30,3 +30,17 @@ export function kickBackend(): void {
     body: JSON.stringify({ kick: true }),
   }).catch(() => undefined);
 }
+
+export interface JobActionResult { id: string; done: boolean; status?: string; error?: string }
+
+/** Cancel or delete the app's own searches as the app (the server-side engine's jobs are owned by the app). */
+export async function backendJobAction(jobAction: 'cancel' | 'delete', jobIds: string[]): Promise<JobActionResult[]> {
+  const res = await appFetch(`${apiUrl()}/endpoints/engine`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jobAction, jobIds }),
+  });
+  if (!res.ok) throw new Error(`The server-side engine answered HTTP ${res.status}.`);
+  const body = await res.json().catch(() => undefined);
+  return Array.isArray(body?.results) ? body.results : [];
+}

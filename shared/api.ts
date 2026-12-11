@@ -227,6 +227,49 @@ const ms = (v: unknown): number | undefined => (typeof v === 'number' && v > 0 ?
  * it raises before the search runs (live 2026-12-09: a Generic HTTP provider variable the query doesn't
  * set, "The following parameters must be set to exact values by Provider X: city").
  */
+/**
+ * Cribl Search v2 starts compute only when a search needs it, so the first search on a dataset after a
+ * quiet spell waits while instances are provisioned ("Provisioning instances...", then "Getting instances
+ * ready..."). The job's status carries `pendingComputeNodeStatuses` {countCold, countWarm} meanwhile
+ * (Cribl's SearchAnimatedLoadingScreen reads the same fields).
+ */
+export type Provisioning = 'cold' | 'warm';
+
+export const PROVISIONING_TEXT: Record<Provisioning, string> = {
+  cold: 'Provisioning instances...',
+  warm: 'Getting instances ready...',
+};
+
+/** Extra waiting allowed while Cribl provisions compute, on top of a wait's own timeout. */
+export const PROVISIONING_GRACE_MS = 5 * 60_000;
+
+/** Whether a job status (or job) says Cribl is still provisioning compute for it. */
+export function provisioningOf(body: unknown): Provisioning | undefined {
+  const b = body as { pendingComputeNodeStatuses?: { countCold?: number; countWarm?: number }; items?: Array<{ pendingComputeNodeStatuses?: { countCold?: number; countWarm?: number } }> } | undefined;
+  const p = b?.pendingComputeNodeStatuses ?? b?.items?.[0]?.pendingComputeNodeStatuses;
+  if (!p) return undefined;
+  if ((p.countCold ?? 0) > 0) return 'cold';
+  if ((p.countWarm ?? 0) > 0) return 'warm';
+  return undefined;
+}
+
+/** Whether a job failed because Cribl couldn't provision compute (category compute_provisioning_error or cpe_*). */
+export function isProvisioningFailure(item: Record<string, unknown> | undefined): boolean {
+  const errs = (item?.errorStateConfig as { errors?: Array<{ category?: unknown }> } | undefined)?.errors;
+  return Array.isArray(errs) && errs.some((e) => typeof e?.category === 'string' && (e.category === 'compute_provisioning_error' || e.category.startsWith('cpe_')));
+}
+
+export const PROVISIONING_FAILED =
+  'Cribl Search couldn\'t provision compute for this search. This is usually brief: try again in a minute.';
+
+/** A search that failed because Cribl couldn't provision compute; nothing was read, so it is safe to run again. */
+export class ProvisioningError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ProvisioningError';
+  }
+}
+
 export function jobError(item: Record<string, unknown> | undefined): string | undefined {
   const info = item?.completionInfo;
   if (info !== undefined && info !== null && info !== '') return typeof info === 'string' ? info : JSON.stringify(info);
@@ -300,23 +343,40 @@ export class CriblApi {
   }
 
   async jobStatus(id: string): Promise<string> {
+    return (await this.jobState(id)).status;
+  }
+
+  /** A job's status, plus whether Cribl is still provisioning compute for it. */
+  async jobState(id: string): Promise<{ status: string; provisioning?: Provisioning }> {
     const res = await this.call(this.job(id, '/status'));
     if (!res.ok) return toError(res);
     const body = await res.json();
-    return body?.status ?? body?.items?.[0]?.status ?? 'unknown';
+    const status = body?.status ?? body?.items?.[0]?.status ?? 'unknown';
+    const provisioning = isTerminalJobStatus(status) ? undefined : provisioningOf(body);
+    return provisioning ? { status, provisioning } : { status };
   }
 
   /** Human-readable failure reason for a finished job, if Cribl reports one. */
   async jobFailureReason(id: string): Promise<string | undefined> {
+    return (await this.jobFailure(id)).reason;
+  }
+
+  /** Why a finished job failed, and whether it was Cribl failing to provision compute. */
+  async jobFailure(id: string): Promise<{ reason?: string; provisioning: boolean }> {
     try {
       const res = await this.call(this.job(id));
-      if (!res.ok) return undefined;
-      const info = jobError((await res.json())?.items?.[0]);
-      return info?.slice(0, 400);
+      if (!res.ok) return { provisioning: false };
+      const item = (await res.json())?.items?.[0];
+      const info = jobError(item)?.slice(0, 400);
+      if (isProvisioningFailure(item)) return { reason: info ? `${PROVISIONING_FAILED} Cribl said: ${info}` : PROVISIONING_FAILED, provisioning: true };
+      return { reason: info, provisioning: false };
     } catch {
-      return undefined;
+      return { provisioning: false };
     }
   }
+
+  /** Called while a waited-for job is provisioning compute (state) and once it stops (undefined). The UI shows a notice. */
+  onProvisioning?: (jobId: string, state: Provisioning | undefined) => void;
 
   /** Total events the job returned, from the results header. */
   async resultCount(id: string): Promise<number | undefined> {
@@ -413,31 +473,57 @@ export class CriblApi {
    */
   async waitForJob(
     id: string,
-    opts: { timeoutMs?: number; pollMs?: number; timeoutMessage?: string; isCurrent?: () => boolean; firstPollDelay?: boolean } = {},
+    opts: { timeoutMs?: number; pollMs?: number; timeoutMessage?: string; isCurrent?: () => boolean; firstPollDelay?: boolean; onProvisioning?: (p: Provisioning | undefined) => void } = {},
   ): Promise<boolean> {
     const { timeoutMs = 90_000, pollMs = 1000, isCurrent = () => true } = opts;
     const t0 = Date.now();
-    for (let first = true; ; first = false) {
-      if (!first || opts.firstPollDelay) await new Promise((r) => setTimeout(r, pollMs));
-      if (!isCurrent()) return false;
-      const st = await this.jobStatus(id);
-      if (isTerminalJobStatus(st)) {
-        if (st !== 'completed') throw new Error((await this.jobFailureReason(id)) ?? `The search ${st}.`);
-        return true;
+    // Time spent while Cribl provisions compute doesn't count against the timeout (up to PROVISIONING_GRACE_MS).
+    let provisioned = 0;
+    let last = t0;
+    let shown: Provisioning | undefined;
+    const show = (p: Provisioning | undefined) => {
+      if (p === shown) return;
+      shown = p;
+      opts.onProvisioning?.(p);
+      this.onProvisioning?.(id, p);
+    };
+    try {
+      for (let first = true; ; first = false) {
+        if (!first || opts.firstPollDelay) await new Promise((r) => setTimeout(r, pollMs));
+        if (!isCurrent()) return false;
+        const { status: st, provisioning } = await this.jobState(id);
+        const now = Date.now();
+        if (provisioning) provisioned += now - last;
+        last = now;
+        show(provisioning);
+        if (isTerminalJobStatus(st)) {
+          if (st !== 'completed') {
+            const f = await this.jobFailure(id);
+            const reason = f.reason ?? `The search ${st}.`;
+            throw f.provisioning ? new ProvisioningError(reason) : new Error(reason);
+          }
+          return true;
+        }
+        if (now - t0 - Math.min(provisioned, PROVISIONING_GRACE_MS) > timeoutMs) throw new Error(opts.timeoutMessage ?? `The search took longer than ${Math.round(timeoutMs / 1000)} seconds.`);
       }
-      if (Date.now() - t0 > timeoutMs) throw new Error(opts.timeoutMessage ?? `The search took longer than ${Math.round(timeoutMs / 1000)} seconds.`);
+    } finally {
+      show(undefined);
     }
   }
 
   /** Runs a short search and waits for it (UI helpers only). Cancels it on failure or timeout. */
   async runAndWait(query: string, earliest: number, latest: number, limit: number, timeoutMs = 90_000, pollMs = 1000): Promise<{ rows: Record<string, unknown>[]; total?: number }> {
-    const id = await this.createJob(query, earliest, latest);
-    try {
-      await this.waitForJob(id, { timeoutMs, pollMs });
-      return await this.results(id, limit);
-    } catch (e) {
-      await this.cancelJob(id);
-      throw e;
+    // A search that failed because Cribl couldn't provision compute never read anything: run it once more.
+    for (let attempt = 1; ; attempt++) {
+      const id = await this.createJob(query, earliest, latest);
+      try {
+        await this.waitForJob(id, { timeoutMs, pollMs });
+        return await this.results(id, limit);
+      } catch (e) {
+        await this.cancelJob(id);
+        if (e instanceof ProvisioningError && attempt < 2) continue;
+        throw e;
+      }
     }
   }
 
@@ -482,17 +568,33 @@ export class CriblApi {
     if (!res.ok && res.status !== 404) await toError(res);
   }
 
+  /**
+   * Cancels a job and waits briefly until Cribl reports it ended. Returns its last status ('gone' when
+   * Cribl no longer has it), so callers can say truthfully whether it stopped.
+   */
+  async cancelAndWait(id: string, waitMs = 8000, pollMs = 1000): Promise<string> {
+    const read = () => this.jobStatus(id).catch((e) => (e instanceof ApiError && e.status === 404 ? 'gone' : 'unknown'));
+    let status = await read();
+    if (status === 'gone' || isTerminalJobStatus(status)) return status;
+    await this.cancelJob(id);
+    for (const t0 = Date.now(); ; ) {
+      status = await read();
+      if (status === 'gone' || isTerminalJobStatus(status) || Date.now() - t0 >= waitMs) return status;
+      await new Promise((r) => setTimeout(r, pollMs));
+    }
+  }
+
   /** Asks Cribl to cancel a job. True when it accepted, or the job is already gone or finished. */
   async cancelJob(id: string): Promise<boolean> {
     try {
       const res = await this.call(this.job(id, '/cancel'), { method: 'POST' });
       if (res.ok || res.status === 404) return true;
-      // Already finished: nothing left to cancel.
-      if (res.status === 400 || res.status === 409) {
-        const status = await this.jobStatus(id).catch(() => undefined);
-        return !!status && isTerminalJobStatus(status);
+      // Refused (already finished, not ours, or Cribl busy): done if the job has ended or is gone.
+      try {
+        return isTerminalJobStatus(await this.jobStatus(id));
+      } catch (e) {
+        return e instanceof ApiError && e.status === 404;
       }
-      return false;
     } catch {
       return false;
     }

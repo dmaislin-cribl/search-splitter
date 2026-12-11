@@ -235,6 +235,8 @@ export interface UserPrefs {
   sizes?: Record<string, string>;
   /** When this user last opened Ask Billy (epoch ms), for "What happened since". */
   billySeenAt?: number;
+  /** Easy (the default) picks chunk sizes and run settings for you; Expert shows every control. */
+  mode?: 'easy' | 'expert';
 }
 
 /** Whether the welcome page opens by itself: the first time, then only if the user asked for it. */

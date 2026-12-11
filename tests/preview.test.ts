@@ -114,4 +114,35 @@ describe('preview mode: a made-up Cribl where everything is set up', () => {
     expect((await store.summaries()).length).toBe(1);
     expect(cribl.seq).toBe(t.cribl.seq);
   });
+
+  it('deletes and cancels jobs from Jobs and logs, running ones too (the app\'s job actions)', async () => {
+    const t = preview();
+    const post = async (body: unknown) => (await (await t.f('/api/v1/endpoints/engine', { method: 'POST', body: JSON.stringify(body) })).json()) as { results: Array<{ id: string; done: boolean }> };
+    // A search from outside the app that is still running: Cribl refuses a plain delete.
+    const plain = await t.f('/api/v1/m/default_search/search/jobs/preview_other_2', { method: 'DELETE' });
+    expect(plain.status).toBe(409);
+    const del = await post({ jobAction: 'delete', jobIds: ['preview_other_2'] });
+    expect(del.results).toEqual([expect.objectContaining({ id: 'preview_other_2', done: true })]);
+    expect(t.cribl.otherJobs.some((j) => j.id === 'preview_other_2')).toBe(false);
+    // ...and stays deleted after a reload of the tab.
+    const again = new FakeCribl();
+    seedPreview(again, new Map(), newMemory());
+    restore(again, new Map(), newMemory(), JSON.parse(JSON.stringify(snapshot(t.cribl, t.providers, t.mem))));
+    expect(again.otherJobs.some((j) => j.id === 'preview_other_2')).toBe(false);
+    // One of the app's own running searches: cancel, then delete.
+    t.cribl.planner = () => ({ polls: 50, final: 'completed', count: 1 });
+    const id = await t.api.createJob('dataset="firewall_logs"', 0, 100);
+    expect((await post({ jobAction: 'cancel', jobIds: [id] })).results[0].done).toBe(true);
+    expect(t.cribl.jobs.get(id)?.status).toBe('canceled');
+    await post({ jobAction: 'delete', jobIds: [id] });
+    expect(t.cribl.jobs.has(id)).toBe(false);
+    // A job action doesn't kick the engine.
+    expect(t.kicks()).toBe(0);
+  });
+
+  it('offers plain sample datasets with familiar names', async () => {
+    const t = preview();
+    const ids = (await t.api.searchDatasets()).map((d) => d.id).filter((id) => !id.startsWith('search_splitter_'));
+    expect(ids).toEqual(expect.arrayContaining(['firewall_logs', 'web_access', 'dns_logs', 'windows_security', 'okta_auth', 'cloudtrail_archive']));
+  });
 });

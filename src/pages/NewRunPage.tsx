@@ -29,7 +29,7 @@ import { Bookmark, ClockOutlined, Copilot, Database, Lakehouse, Lightbulb, Play,
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { HISTORY_LIMITS_TEXT, asHistoryRun, historyChunks, historySummary } from '../../shared/historySource';
-import type { LakeDataset, LakehouseEngine, SearchDataset, WorkerGroup } from '../../shared/api';
+import { PROVISIONING_TEXT, ProvisioningError, type LakeDataset, type LakehouseEngine, type Provisioning, type SearchDataset, type WorkerGroup } from '../../shared/api';
 import { chunkLabel, countChunks, planChunks, toSeconds, type ChunkUnit } from '../../shared/chunking';
 import { CUSTOM_URL_GROUP, checkQuery, fillTimeTokens, hasTimeTokens, httpTimeAdvice, HTTP_DATASET_TYPE, previewQuery, trimTrailingPipe, validateExportTarget, validateSendTarget, withDatasets, datasetsInQuery } from '../../shared/query';
 import { DEFAULT_WRITE_FACTOR, FULL_COUNT_MAX_SECONDS, chunkOptions, chunkPresets, estimateFromSamples, fmtBytes, sizeForEvents, fmtEstimate, sampleWindows, sizeAdjective, stepChunkSize, suggestChunking, type Estimate, type PresetId, type Sample, type SuggestInput } from '../../shared/suggest';
@@ -92,6 +92,9 @@ import { useAppState } from '../lib/hooks';
 import { TEMPLATES, choiceFor, templateRunState, type NewRunState, type TemplateId } from '../lib/templates';
 import DeliveryExplainer from '../components/DeliveryExplainer';
 import HelpTip, { HelpHeading, WithHelp } from '../components/HelpTip';
+import EasyChunks, { ExplainSteps } from '../components/newrun/EasyChunks';
+import { explainChunking, type ExplainSource } from '../../shared/chunkExplain';
+import { useMode } from '../lib/mode';
 import { defaultRunBase, defaultRunName } from '../../shared/runName';
 import SplunkPanel, { draftFromConfig, draftQuery, draftSpl, draftToConfig, type SplunkDraft } from '../components/SplunkPanel';
 import { SPLUNK_ONESHOT_LIMIT, jobTool, oneshotQuery, splunkSizeQuery, testPaged } from '../../shared/splunk';
@@ -104,6 +107,7 @@ import { flowSources, type FlowStepId } from '../../shared/flowModel';
 import StartOptions, { DEFAULT_START, REFRESH_SECONDS, runStartOf, startLine, type StartChoice } from '../components/newrun/StartOptions';
 import { usePageNote } from '../lib/pageNote';
 import { PlanRow, EstimateSummary, ChunkOptionsTable, destinationText, LakeVersionField, QueryTips, DELIVERY_LABEL, type DeliveryChoice } from '../components/newrun/parts';
+import { shownInPreview } from '../lib/preview';
 
 const nowSec = () => Math.floor(Date.now() / 1000);
 /** A range ending closer to now than this gets a late-data warning. */
@@ -147,6 +151,8 @@ interface TestResult {
   filled?: string;
   /** Generic HTTP: every event came back stamped with the window's end (no time of its own). */
   stamped?: boolean;
+  /** While running: Cribl Search is provisioning compute for the test. */
+  provisioning?: Provisioning;
 }
 
 type HistoryRow = { id: string; chunk: string; window: string; from: string; remove?: () => void };
@@ -319,6 +325,8 @@ export default function NewRunPage() {
   const [allTips, setAllTips] = useState(false);
   // Step by step (the default) or every setting on one page.
   const [view, setView] = useState<'wizard' | 'form'>('wizard');
+  // Easy (the default) chooses the chunks and shows why; Expert shows every chunk setting. Saved per user.
+  const [mode, setMode] = useMode();
   const [wstep, setWstep] = useState(0);
   // The furthest wizard step reached: the preview draws later steps as not chosen yet.
   const [reached, setReached] = useState(0);
@@ -343,7 +351,7 @@ export default function NewRunPage() {
   const sourceItems = useMemo(
     () =>
       (searchDatasets ?? [])
-        .filter((d) => !d.id.startsWith(CACHE_DATASET_PREFIX))
+        .filter((d) => !d.id.startsWith(CACHE_DATASET_PREFIX) && shownInPreview(d.id))
         .map((d) => ({ id: d.id, label: d.id, description: [datasetSource(d), d.description].filter(Boolean).join(' · ') })),
     [searchDatasets],
   );
@@ -730,14 +738,25 @@ export default function NewRunPage() {
         return;
       }
       const q = previewQuery(query, 'first', 20);
-      const id = await api.createJob(q, first.earliest, first.latest);
       const filled = hasTimeTokens(q) ? fillTimeTokens(q, first.earliest, first.latest) : undefined;
       const window = `${fmtTime(first.earliest, tz)} to ${fmtTime(first.latest, tz)} (${tzLabel(tz)})`;
-      await store.trackJob({ id, query: filled ?? q, source: 'New run · Test query', at: Date.now(), earliest: first.earliest, latest: first.latest }).catch(() => undefined);
-      await api.waitForJob(id, {
-        timeoutMs: 120_000,
-        timeoutMessage: `The test search is taking longer than 2 minutes. It keeps running in the background as job ${id}; open it from Search jobs.`,
-      });
+      let id = '';
+      // A test that failed because Cribl couldn't provision compute never read anything: run it once more.
+      for (let attempt = 1; ; attempt++) {
+        id = await api.createJob(q, first.earliest, first.latest);
+        await store.trackJob({ id, query: filled ?? q, source: 'New run · Test query', at: Date.now(), earliest: first.earliest, latest: first.latest }).catch(() => undefined);
+        try {
+          await api.waitForJob(id, {
+            timeoutMs: 120_000,
+            timeoutMessage: `The test search is taking longer than 2 minutes. It keeps running in the background as job ${id}; open it from Jobs and logs.`,
+            onProvisioning: (p) => setTest((t) => (t?.state === 'running' ? { state: 'running', provisioning: p } : t)),
+          });
+          break;
+        } catch (e) {
+          if (e instanceof ProvisioningError && attempt < 2) continue;
+          throw e;
+        }
+      }
       const res = await api.results(id, 20);
       setTest({ state: 'done', rows: res.rows, total: res.total, ms: Date.now() - t0, window, ...(filled ? { filled } : {}), ...(httpSource && stampedWithWindowEnd(res.rows, first.latest) ? { stamped: true } : {}) });
     } catch (e) {
@@ -845,6 +864,23 @@ export default function NewRunPage() {
     [presets, preset, sizingInput],
   );
   const options = useMemo(() => (sizingInput && suggestion && estimate ? chunkOptions(sizingInput, concurrency, suggestion) : []), [sizingInput, suggestion, estimate, concurrency]);
+
+  // How the chunks were chosen, in plain words (Easy shows it; Expert has it under the estimate).
+  const explainSource: ExplainSource = splunkCfg?.mode === 'paged'
+    ? { kind: 'paged', name: jobTool(splunkCfg) }
+    : splunkCfg?.mode === 'oneshot' ? { kind: 'splunk-oneshot' } : httpSource ? { kind: 'http', name: vendorName } : { kind: 'cribl' };
+  const explanation = useMemo(
+    () => (sizingInput ? explainChunking({ input: sizingInput, suggestion: estimate || splunkPaged ? suggestion : undefined, source: explainSource, concurrency, events: estimate?.est?.events, sampled: estimate?.sampled }) : { headline: 'Set a time range first.', steps: [] }),
+    [sizingInput, suggestion, estimate, splunkPaged, explainSource.kind, vendorName, concurrency], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  // Easy mode keeps a new run on the recommended, Balanced, time-sized chunks. A copied run keeps its own.
+  const easy = mode === 'easy' && !hist;
+  useEffect(() => {
+    if (!easy || from) return;
+    setSizeBy('time');
+    setPreset('balanced');
+    setAutoSize(true);
+  }, [easy]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Sized by events per chunk: the chunk size follows the estimated event rate.
   const bySize = useMemo(
@@ -1279,6 +1315,9 @@ export default function NewRunPage() {
               onApplyQuery={(q) => { setQuery(q); Toast.success('Query updated. Check it with Test query.'); }}
               onApply={applyRecommendation}
             />
+            {test?.state === 'running' && test.provisioning && (
+              <Text variant="body-sm-normal" color="subtle">{`Cribl Search: ${PROVISIONING_TEXT[test.provisioning]} The first search on a dataset after a quiet spell waits for compute to start; the test carries on by itself.`}</Text>
+            )}
             {test?.state === 'error' && <Alert appearance="danger" title="Test search failed">{test.message ?? 'Unknown error'}</Alert>}
             {test?.state === 'done' && (
               <div className="stack-sm">
@@ -1294,7 +1333,12 @@ export default function NewRunPage() {
                     These events carry no time of their own: Cribl stamped each with the window&apos;s end. Unless the API gets each chunk&apos;s time range, every chunk returns these same events again and delivers another copy.
                   </Alert>
                 )}
-                {!!test.rows?.length && <div className="mono">{test.rows.slice(0, 3).map((r) => JSON.stringify(r)).join('\n')}</div>}
+                {!!test.rows?.length && (
+                  <>
+                    <div className="mono sample-events" tabIndex={0} role="region" aria-label="Sample events">{test.rows.map((r) => JSON.stringify(r)).join('\n\n')}</div>
+                    {test.rows.length > 3 && <Text variant="body-sm-normal" color="subtle">{`All ${test.rows.length} events, one after another: scroll inside the box to see them.`}</Text>}
+                  </>
+                )}
               </div>
             )}
     </>
@@ -1375,6 +1419,11 @@ export default function NewRunPage() {
                 onUseRecommended={() => setAutoSize(true)}
                 storage={storage?.s && storage.key === estimate.key && earliest !== undefined && latest !== undefined ? describeObjects(storage.s, latest - earliest, chunkSeconds, fmtBytes) : undefined}
               />
+            )}
+            {estimate && !suggesting && suggestion && (
+              <Collapse title="How the app chose the recommended chunks" headingLevel={3}>
+                <ExplainSteps explanation={explanation} />
+              </Collapse>
             )}
             <div className="stack-sm">
               <RadioGroup name="size-by" aria-label="Size chunks by" layout="horizontal" value={sizeBy} onChange={(e) => setSizeBy(e.target.value as 'time' | 'events')}>
@@ -1870,13 +1919,22 @@ export default function NewRunPage() {
       ))}
     </Stepper>
   );
+  const howItRuns = `${fmtNum(n)} ${n === 1 ? 'search' : 'searches'} run on Cribl, ${concurrency} at a time${tune ? ' (tuned to throughput, starting at ' + flowStartLimit(concurrency) + ')' : ''}. Failed chunks retry ${retries} ${retries === 1 ? 'time' : 'times'}${stallMin > 0 ? `, a chunk with no progress for ${stallMin} minutes restarts` : ''}, and you can pause, resume or resize the run while it goes.`;
   const runIntro = (
     <div className="stack-sm">
       <HelpHeading help="Parallel searches at a time, when the run starts, and the safeguards that keep it moving.">How it runs</HelpHeading>
-      <Text variant="body-sm-normal" color="subtle">
-        {`${fmtNum(n)} ${n === 1 ? 'search' : 'searches'} run on Cribl, ${concurrency} at a time${tune ? ' (tuned to throughput, starting at ' + flowStartLimit(concurrency) + ')' : ''}. Failed chunks retry ${retries} ${retries === 1 ? 'time' : 'times'}${stallMin > 0 ? `, a chunk with no progress for ${stallMin} minutes restarts` : ''}, and you can pause, resume or resize the run while it goes.`}
-      </Text>
+      <Text variant="body-sm-normal" color="subtle">{howItRuns}</Text>
     </div>
+  );
+  // Easy mode's whole Chunks step: what was chosen and why, and a way into Expert mode.
+  const easyChunks = (
+    <EasyChunks
+      explanation={query.trim() || splunkPaged ? explanation : { ...explanation, headline: 'Enter a query in step 1, and the app sizes the chunks from your data.' }}
+      measuring={suggesting}
+      howItRuns={howItRuns}
+      kept={!autoSize ? `Keeps the chunks you copied: ${fmtNum(n)} ${n === 1 ? 'chunk' : 'chunks'} of ${config.chunkLabel}, ${concurrency} at a time. Expert mode can change them or turn Recommended chunks back on.` : undefined}
+      onExpert={() => setMode('expert')}
+    />
   );
   /** The wizard's last step: its Review lists everything, so the Summary card doesn't repeat it. */
   const reviewing = view === 'wizard' && wstep === WIZARD.length - 1;
@@ -1916,9 +1974,9 @@ export default function NewRunPage() {
       {wstep === 0 && (hist ? historyPanel : searchPanel)}
       {wstep === 1 && (
         <>
-          {hist ? historyTimePanel : <div className="panel stack-md">{rangeLine}{timeA}{timeB}</div>}
-          <div className="panel stack-md">{runIntro}{runControls}</div>
-          {limitsPanel}
+          {hist ? historyTimePanel : <div className="panel stack-md">{rangeLine}{easy ? easyChunks : <>{timeA}{timeB}</>}</div>}
+          {!easy && <div className="panel stack-md">{runIntro}{runControls}</div>}
+          {!easy && limitsPanel}
         </>
       )}
       {wstep === 2 && (
@@ -1987,6 +2045,10 @@ export default function NewRunPage() {
     <PendingEntries.Provider value={reportPending}>
       <PageHeader breadcrumbs={<Breadcrumbs><Breadcrumb href="/">Runs</Breadcrumb><Breadcrumb>New run</Breadcrumb></Breadcrumbs>} actions={
         <div className="row-tight">
+          <ToggleButtonGroup aria-label="Mode" size="sm" disallowEmptySelection selectedKeys={new Set([mode])}
+            onSelectionChange={(k) => setMode(([...k][0] as 'easy' | 'expert') ?? mode)}
+            items={[{ key: 'easy', text: 'Easy' }, { key: 'expert', text: 'Expert' }]} />
+          <HelpTip placement="bottom" label="Easy and Expert" text="Easy (the default) picks the chunks for you from your data, shows why, and hides the chunk, retry and limit settings. Expert shows every setting: Safer, Balanced or Faster, sizing by time or by events per search, parallel searches, when to start, retries, timeouts and limits. Your choice is saved for you, and Settings has it too." />
           <ToggleButtonGroup aria-label="Layout" size="sm" disallowEmptySelection selectedKeys={new Set([view])}
             onSelectionChange={(k) => setView(([...k][0] as 'wizard' | 'form') ?? view)}
             items={[{ key: 'wizard', text: 'Step by step' }, { key: 'form', text: 'All on one page' }]} />
@@ -2020,7 +2082,7 @@ export default function NewRunPage() {
               <div className="row">
                 <WithHelp label="Start from a goal" help="Pick a common job to choose its delivery for you. You can change anything afterwards."><Text variant="body-sm-semibold" color="subtle">Start from a goal</Text></WithHelp>
               </div>
-              <GoalTiles value={goal?.id ?? ''} onChange={(t) => {
+              <GoalTiles value={goal?.id ?? ''} startMigrating={!!initial.migrate} onChange={(t) => {
                 setGoalId(t.id);
                 setGoalOpen(false);
                 setDeliveryOpen(false);
@@ -2048,15 +2110,17 @@ export default function NewRunPage() {
               {hist ? historyPanel : searchPanel}
               <div className="panel stack-md">
                 {!hist && rangePicker}
-                {!hist && timeA}
-                {runControls}
-                {!hist && timeB}
+                {easy ? easyChunks : <>
+                  {!hist && timeA}
+                  {runControls}
+                  {!hist && timeB}
+                </>}
               </div>
               {deliveryPanel}
               {eventTimePanel}
               {tagsPanel}
               {alertPanel}
-              {limitsPanel}
+              {!easy && limitsPanel}
             </>
           ) : (
             wizardBody

@@ -6,7 +6,10 @@ import { issueCommand, saveNewPartRuns, saveNewRun, type CommandDeps, type Comma
 import { newRunId } from '../../shared/runs';
 import { needsEngine } from '../../shared/store';
 import type { CommandType, EngineKind, Run, RunConfig } from '../../shared/types';
+import { applyCommand } from '../../shared/engine/commands';
+import type { EngineDeps } from '../../shared/engine/core';
 import { kickBackend } from './backend';
+import { stopJob } from './jobControl';
 import { browserEngine } from './browserEngine';
 import { api, store } from './clients';
 import { currentUser } from './env';
@@ -56,6 +59,45 @@ export async function moveRun(run: Run, to: EngineKind): Promise<Run> {
   await store.saveRun(next, { engineChanged: true });
   wake(to);
   return next;
+}
+
+/** Every search a run may still have running: chunks, cache counts and sends, deliveries, failed cancels. */
+export function runJobIds(run: Run): string[] {
+  const ids = [
+    ...run.chunks.filter((c) => c.jobId && (c.status === 'running' || c.status === 'launching')).map((c) => c.jobId!),
+    ...(run.pendingCancels ?? []),
+    run.cache?.verifyJobId,
+    run.cache?.send === 'running' ? run.cache.sendJobId : undefined,
+    ...(run.cache?.deliveries ?? []).filter((b) => b.status === 'running').map((b) => b.jobId),
+  ];
+  return [...new Set(ids.filter((x): x is string => !!x))];
+}
+
+/**
+ * Stops a run the engine isn't stopping (Stop was asked but nothing changed). Cancels each of its
+ * searches from here (as the app when the browser isn't allowed), then applies Stop to the run
+ * document itself. This breaks the rule that only the engine writes an active run, which is why it is
+ * only offered when the engine hasn't applied a Stop: a later engine pass sees a stopped run.
+ */
+export async function forceStop(run: Run): Promise<{ run: Run; notStopped: string[] }> {
+  const now = Date.now();
+  const user = (await currentUser()) ?? 'user';
+  const notStopped: string[] = [];
+  for (const id of runJobIds(run)) if (!(await stopJob(id)).stopped) notStopped.push(id);
+  await store.takeCommands(run.id).catch(() => undefined);
+  // The searches were canceled above, so Stop doesn't cancel them again.
+  const quietApi = Object.assign(Object.create(api) as EngineDeps['api'], { cancelJob: async () => true });
+  const engineDeps = { api: quietApi, now: () => now, engine: run.engine } as EngineDeps;
+  const next = await applyCommand(run, { id: `force${now.toString(36)}`, runId: run.id, type: 'stop', at: now, by: user }, engineDeps);
+  delete next.pendingCancels;
+  delete next.pendingCancelSince;
+  next.log.push({
+    at: now,
+    level: notStopped.length ? 'warn' : 'info',
+    message: `Force stopped by ${user}: the engine hadn't applied Stop.${notStopped.length ? ` Cribl still reports ${notStopped.join(', ')} running; cancel ${notStopped.length === 1 ? 'it' : 'them'} in Cribl Search.` : ' Every search it had running is stopped.'}`,
+  });
+  await store.saveRun(next, { wasActive: true });
+  return { run: next, notStopped };
 }
 
 export async function deleteRun(run: Run): Promise<void> {

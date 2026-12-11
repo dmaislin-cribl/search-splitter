@@ -21,6 +21,7 @@ import { isTerminalJobStatus, type SearchJobInfo } from '../../shared/api';
 import { readOnlyQuery, vtResultsQuery, writesData } from '../../shared/jobs';
 import { profileFields } from '../../shared/schema';
 import { api, store } from '../lib/clients';
+import { removeJob, stopJob } from '../lib/jobControl';
 import { searchHistoryUrl, searchJobUrl } from '../lib/criblLinks';
 import { fmtDuration, fmtNum, fmtStamp } from '../lib/format';
 import { ResultsTable, cellText, resultKeys } from './QueryPanel';
@@ -225,8 +226,9 @@ function JobViewer({ jobId, canGoBack, onBack, onOpen, onClose, onDeleted }: { j
       confirmButtonText: 'Cancel job',
       cancelButtonText: 'Keep running',
       onConfirm: async () => {
-        await api.cancelJob(jobId);
-        Toast.info('Cancel requested.');
+        const out = await stopJob(jobId);
+        if (out.stopped) Toast.success(`Stopped (Cribl reports it ${out.status === 'gone' ? 'gone' : out.status}).`);
+        else Toast.error(`Cribl still reports the job ${out.status}${out.error ? `: ${out.error}` : ''}. Try Delete, or cancel it in Cribl Search.`);
         void loadInfo();
       },
     });
@@ -238,10 +240,9 @@ function JobViewer({ jobId, canGoBack, onBack, onOpen, onClose, onDeleted }: { j
       confirmButtonText: 'Delete job',
       onConfirm: async () => {
         try {
-          if (running) await api.cancelJob(jobId);
-          await api.deleteJob(jobId);
-          await store.untrackJob(jobId).catch(() => undefined);
-          Toast.success(`Deleted job ${jobId}.`);
+          const out = await removeJob(jobId);
+          if (out.error) Toast.error(`Cribl wouldn't delete ${jobId} (${out.error}). The app no longer lists it as its own search.`);
+          else Toast.success(`Deleted job ${jobId}.`);
           onDeleted?.(jobId);
 
         } catch (e) {

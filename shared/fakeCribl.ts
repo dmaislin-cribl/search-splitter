@@ -20,6 +20,10 @@ export interface JobPlan {
   queuedPolls?: number;
   /** Rows the job's results return (for example a Splunk sid or job status from a Generic HTTP dataset). */
   rows?: Record<string, unknown>[];
+  /** Status polls that report Cribl provisioning compute (pendingComputeNodeStatuses) before it runs. */
+  provisioningPolls?: number;
+  /** The job fails because Cribl couldn't provision compute (errorStateConfig category compute_provisioning_error). */
+  provisionFail?: boolean;
 }
 
 export interface FakeJob {
@@ -284,10 +288,33 @@ export class FakeCribl {
     }
     const m = path.match(/^\/m\/default_search\/search\/jobs\/([^/]+)(\/[a-z]+)?$/);
     if (m) {
-      const job = this.jobs.get(decodeURIComponent(m[1]));
-      if (!job) return json({ message: 'not found' }, 404);
+      const jid = decodeURIComponent(m[1]);
+      const job = this.jobs.get(jid);
       const sub = m[2] ?? '';
+      if (!job) {
+        // A search from outside the app (otherJobs): cancel and delete it like Cribl does.
+        const o = this.otherJobs.find((j) => j.id === jid);
+        if (!o) return json({ message: 'not found' }, 404);
+        if (sub === '/cancel') { if (o.status === 'running' || o.status === 'queued') o.status = 'canceled'; return new Response(null, { status: 200 }); }
+        if (sub === '/status') return json({ items: [{ status: o.status }] });
+        if (sub === '' && method === 'DELETE') {
+          if (o.status === 'running') return json({ message: `Cannot delete search job ${jid} while it is running. Cancel the job first, then delete it.` }, 409);
+          this.otherJobs = this.otherJobs.filter((j) => j !== o);
+          return json({ items: [o] });
+        }
+        if (sub === '') return json({ items: [o] });
+        return json({ metrics: {} });
+      }
+      if (sub === '' && method === 'DELETE') {
+        if (job.status === 'running') return json({ message: `Cannot delete search job ${jid} while it is running. Cancel the job first, then delete it.` }, 409);
+        this.jobs.delete(jid);
+        return json({ items: [{ id: jid }] });
+      }
       if (sub === '/status') {
+        if (job.status === 'running' && !job.canceled && (job.plan.provisioningPolls ?? 0) > 0) {
+          job.plan.provisioningPolls!--;
+          return json({ status: 'running', pendingComputeNodeStatuses: { countCold: job.plan.provisioningPolls! > 0 ? 1 : 0, countWarm: 1 } });
+        }
         if (job.status === 'running' && !job.canceled && (job.plan.queuedPolls ?? 0) > 0) {
           job.plan.queuedPolls!--;
           return json({ items: [{ status: 'queued' }] });
@@ -312,7 +339,7 @@ export class FakeCribl {
         return json({ metrics: { sendMetrics: { eventsOut: job.plan.sent, droppedEvents: job.plan.dropped ?? 0 } } });
       }
       if (sub === '/results') return new Response(this.results(job));
-      if (sub === '') return json({ items: [{ id: job.id, query: job.query, status: job.status, user: 'search-splitter', appId: 'search-splitter', completionInfo: job.plan.reason }] });
+      if (sub === '') return json({ items: [{ id: job.id, query: job.query, status: job.status, user: 'search-splitter', appId: 'search-splitter', completionInfo: job.plan.provisionFail ? undefined : job.plan.reason, ...(job.plan.provisionFail ? { errorStateConfig: { coordinated: true, errors: [{ category: 'cpe_cold_start_timeout', message: 'Cold start timed out waiting for instance' }] } } : {}) }] });
     }
 
     // ---- Lake datasets

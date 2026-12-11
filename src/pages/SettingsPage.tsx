@@ -1,12 +1,14 @@
-import { Alert, Breadcrumb, Breadcrumbs, Button, NumberField, PageHeader, SelectField, Text, TextField, Toast, type Key } from '@capra/core';
+import { Alert, Breadcrumb, Breadcrumbs, Button, NumberField, PageHeader, RadioGroup, RadioTile, SelectField, Text, TextField, Toast, type Key } from '@capra/core';
 import { useEffect, useState } from 'react';
 import { DEFAULT_SETTINGS, type Settings } from '../../shared/types';
 import { useAppState } from '../lib/hooks';
 import HelpTip, { HelpHeading } from '../components/HelpTip';
 import ChangeLog from '../components/ChangeLog';
+import { useMode, type Mode } from '../lib/mode';
 
 export default function SettingsPage() {
   const { settings, saveSettings, settingsError, backend, recheckBackend } = useAppState();
+  const [mode, setMode] = useMode();
   const [s, setS] = useState<Settings>(settings);
   const [saving, setSaving] = useState(false);
   useEffect(() => setS(settings), [settings]);
@@ -35,6 +37,14 @@ export default function SettingsPage() {
       <PageHeader breadcrumbs={<Breadcrumbs><Breadcrumb>Settings</Breadcrumb></Breadcrumbs>} actions={<HelpTip placement="bottom" label="Settings" text="Defaults for new runs, shared by everyone using the app. Runs already started keep their own settings." />} />
       <div className="content">
         {settingsError && <div className="span-12"><Alert appearance="warning" title="Using default settings">{`Saved settings could not be read: ${settingsError}`}</Alert></div>}
+
+        <div className="span-12 panel stack-md">
+          <HelpHeading help="Your own choice, saved for you only (not for everyone using the app). New run has the same switch at the top.">Easy or Expert mode</HelpHeading>
+          <RadioGroup name="mode" aria-label="Mode" layout="horizontal" FORCE__className="tile-grid" value={mode} onChange={(e) => setMode(e.target.value as Mode)}>
+            <RadioTile value="easy" description="New run measures your data and picks the chunk size, parallel searches and safeguards, then shows what it chose and why. Chunk, retry and limit settings stay hidden." FORCE__className="tile-even">Easy (recommended)</RadioTile>
+            <RadioTile value="expert" description="New run shows every chunk setting: Safer, Balanced or Faster, sizing by time or by events per search, parallel searches, when to start, retries, timeouts and limits." FORCE__className="tile-even">Expert</RadioTile>
+          </RadioGroup>
+        </div>
 
         <div className="span-6 panel stack-md">
           <HelpHeading help="Runs execute on Cribl with a backend function every minute. Shows whether it is available.">Engine</HelpHeading>

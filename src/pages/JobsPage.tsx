@@ -22,7 +22,8 @@ import type { Key } from '@capra/core';
 import ExportResultsModal from '../components/ExportResultsModal';
 import { epochSeconds, type ExportCandidate } from '../../shared/resultsExport';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { isTerminalJobStatus, type SearchJobInfo } from '../../shared/api';
+import { ApiError, isTerminalJobStatus, type SearchJobInfo } from '../../shared/api';
+import { removeJob, stopJob } from '../lib/jobControl';
 import { APP_JOBS_SCAN, APP_JOBS_SCAN_PAGE, appIdsOf, appJobs, jobOwner, jobSource, writesData, type JobRunInfo } from '../../shared/jobs';
 import { runsForJobs } from '../lib/jobRuns';
 
@@ -117,6 +118,23 @@ function toRow(j: SearchJobInfo, tracked?: TrackedJob, run?: JobRunInfo): Row {
 }
 
 /**
+ * History lists can report a job as running after it ended (Cribl caches job definitions for its list).
+ * Read each running job's own status, so the page never shows a search running that isn't.
+ */
+async function confirmRunning(jobs: SearchJobInfo[]): Promise<SearchJobInfo[]> {
+  const todo = jobs.filter((j) => !isTerminalJobStatus(j.status) && j.status !== 'expired').slice(0, CONFIRM_RUNNING_MAX);
+  const real = new Map<string, string>();
+  await Promise.all(todo.map(async (j) => {
+    const st = await api.jobState(j.id).then((x) => x.status, (e) => (e instanceof ApiError && e.status === 404 ? 'expired' : undefined));
+    if (st) real.set(j.id, st);
+  }));
+  return jobs.map((j) => (real.has(j.id) && real.get(j.id) !== j.status ? { ...j, status: real.get(j.id)! } : j));
+}
+
+/** Running rows whose status is read from the job itself on each load. */
+const CONFIRM_RUNNING_MAX = 25;
+
+/**
  * Search jobs page: every search the app started outside a run (they run as background jobs, so
  * they keep going after you leave), plus the caller's whole Cribl Search history. Open a job in the
  * viewer, cancel a running one, or delete one, each after a confirmation.
@@ -152,14 +170,14 @@ export default function JobsPage() {
         const trackedFound: SearchJobInfo[] = [];
         for (let i = 0; i < older.length; i += 50) trackedFound.push(...(await api.listJobs({ ids: older.slice(i, i + 50), limit: 50 })).items);
         const all = appJobs(scanned, tracked, trackedFound, APP_ID);
-        const shown = all.slice((page - 1) * PAGE, page * PAGE);
+        const shown = await confirmRunning(all.slice((page - 1) * PAGE, page * PAGE));
         const runs = await runsForJobs(shown.map((j) => j.id)).catch(() => new Map<string, JobRunInfo>());
         setRows(shown.map((j) => toRow(j, byId.get(j.id), runs.get(j.id))));
         setTotal(all.length);
       } else {
         const res = await api.listJobs({ limit: PAGE, offset: (page - 1) * PAGE });
         const runs = await runsForJobs(res.items.filter((j) => j.appId).map((j) => j.id)).catch(() => new Map<string, JobRunInfo>());
-        setRows(res.items.map((j) => toRow(j, byId.get(j.id), runs.get(j.id))));
+        setRows((await confirmRunning(res.items)).map((j) => toRow(j, byId.get(j.id), runs.get(j.id))));
         setTotal(res.total);
       }
     } catch (e) {
@@ -229,8 +247,9 @@ export default function JobsPage() {
       confirmButtonText: 'Cancel job',
       cancelButtonText: 'Keep running',
       onConfirm: async () => {
-        await api.cancelJob(r.id);
-        Toast.info(`Cancel requested for ${r.id}.`);
+        const out = await stopJob(r.id);
+        if (out.stopped) Toast.success(out.status === 'gone' ? `${r.id} is no longer in Cribl Search.` : `Stopped ${r.id} (Cribl reports it ${out.status}).`);
+        else Toast.error(`Cribl still reports ${r.id} as ${out.status}${out.error ? `: ${out.error}` : ''}. Try Delete, which cancels it and removes it from history, or cancel it in Cribl Search.`);
         await load();
       },
     });
@@ -242,10 +261,14 @@ export default function JobsPage() {
       confirmButtonText: 'Delete job',
       onConfirm: async () => {
         try {
-          if (r.running) await api.cancelJob(r.id);
-          if (r.status !== 'expired') await api.deleteJob(r.id);
-          await store.untrackJob(r.id).catch(() => undefined);
-          Toast.success(`Deleted job ${r.id}.`);
+          if (r.status === 'expired') {
+            await store.untrackJob(r.id).catch(() => undefined);
+            Toast.success(`Removed ${r.id} from this list.`);
+          } else {
+            const out = await removeJob(r.id);
+            if (out.error) Toast.error(`Cribl wouldn't delete ${r.id} (${out.error}). The app no longer lists it as its own search; ${out.stopped ? 'it has stopped' : `Cribl reports it ${out.status}`}.`);
+            else Toast.success(`Deleted job ${r.id}.`);
+          }
         } catch (e) {
           Toast.error(`Could not delete ${r.id}: ${e instanceof Error ? e.message : String(e)}`);
         }

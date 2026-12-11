@@ -10,7 +10,7 @@
 // The handler is idempotent: a redelivered cron occurrence, or a tick overlapping a kick, only
 // re-reads state and either takes the lease or exits.
 
-import { CallBudget, CriblApi } from '../shared/api.js';
+import { ApiError, CallBudget, CriblApi, isTerminalJobStatus } from '../shared/api.js';
 import { driveRun } from '../shared/driver.js';
 import { ApiStats, HEALTH_KEY, nextHealth, waitingReason, type EngineHealth, type WaitingRun } from '../shared/health.js';
 import { fireDueSchedules } from '../shared/scheduler.js';
@@ -31,6 +31,13 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export async function onRequest(request: Request, context: Context): Promise<Response> {
   if (request.method === 'GET') {
     return json({ ok: true, app: APP_ID, engineVersion: ENGINE_VERSION, now: Date.now() });
+  }
+
+  // The UI's job actions: cancel or delete the app's own searches (the server-side engine's, owned by
+  // the app, which a user's browser may not be allowed to touch). Only jobs Cribl tags with this app's id.
+  const action = await request.clone().json().catch(() => undefined) as { jobAction?: unknown; jobIds?: unknown } | undefined;
+  if (action?.jobAction === 'cancel' || action?.jobAction === 'delete') {
+    return json(await jobAction(action.jobAction, action.jobIds, context.appId));
   }
 
   const started = Date.now();
@@ -120,4 +127,32 @@ export async function onRequest(request: Request, context: Context): Promise<Res
     }
   }
   return json({ ok: errors.length === 0 && !fired.errors.length, passes, driven, scheduled: fired.started, calls: budget.used, errors: [...fired.errors, ...errors] });
+}
+
+/** At most this many jobs per request (each takes about three calls). */
+const JOB_ACTION_MAX = 4;
+
+async function jobAction(kind: 'cancel' | 'delete', ids: unknown, platformId: string): Promise<{ ok: boolean; results: Array<{ id: string; done: boolean; status?: string; error?: string }> }> {
+  const budget = new CallBudget(CALL_BUDGET_PER_TICK);
+  const api = new CriblApi((u, i) => fetch(u, i), API_BASE, budget);
+  const mine = new Set([platformId, platformId?.replace(/^__dev__/, ''), APP_ID].filter(Boolean));
+  const list = Array.isArray(ids) ? ids.filter((x): x is string => typeof x === 'string' && /^[\w.-]{1,80}$/.test(x)).slice(0, JOB_ACTION_MAX) : [];
+  const results = [];
+  for (const id of list) {
+    try {
+      const job = await api.getJob(id).catch((e) => (e instanceof ApiError && e.status === 404 ? undefined : Promise.reject(e)));
+      if (!job) { results.push({ id, done: true, status: 'gone' }); continue; }
+      if (!job.appId || !mine.has(job.appId)) { results.push({ id, done: false, error: 'Not a search this app started.' }); continue; }
+      const status = isTerminalJobStatus(job.status) ? job.status : await api.cancelAndWait(id, 6000);
+      if (kind === 'delete' && status !== 'gone') {
+        await api.deleteJob(id);
+        results.push({ id, done: true, status: 'deleted' });
+      } else {
+        results.push({ id, done: status === 'gone' || isTerminalJobStatus(status), status });
+      }
+    } catch (e) {
+      results.push({ id, done: false, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  return { ok: true, results };
 }

@@ -174,6 +174,7 @@ export default function RunsPage() {
   const isActive = (r: Pick<RunSummary, 'status'>) => r.status === 'running' || r.status === 'waiting_to_send';
 
   const start = (id: TemplateId) => navigate('/runs/new', { state: { template: id } });
+  const migrate = () => navigate('/runs/new', { state: { migrate: true } });
 
   return (
     <>
@@ -253,9 +254,7 @@ export default function RunsPage() {
                   <Card.Description>Copy data out of Splunk, Exabeam, Grafana, Elastic, Datadog, Databricks, Cortex XSIAM or any API, chunk by chunk. The app sets up the connection for you. Uses Export to a dataset.</Card.Description>
                 </Card.Header>
                 <Card.Content>
-                  <div className="row-tight">
-                    {TEMPLATES.filter((t) => t.migrate).map((t) => <Button key={t.id} size="sm" variant="secondary" onClick={() => start(t.id)}>{t.title.replace(/^Migrate from /, '')}</Button>)}
-                  </div>
+                  <Button variant="secondary" onClick={migrate}>Start</Button>
                 </Card.Content>
               </Card>
             </div>
@@ -269,10 +268,7 @@ export default function RunsPage() {
               ))}
             </div>
             <div className="span-12 row">
-              <WithHelp label="Migrate from" help="Copy data out of another tool through its API. The app sets up the Cribl connection for it; you confirm first."><Text variant="body-sm-semibold" color="subtle">Migrate from</Text></WithHelp>
-              {TEMPLATES.filter((t) => t.migrate).map((t) => (
-                <Button key={t.id} size="sm" variant="secondary" onClick={() => start(t.id)}>{t.title.replace(/^Migrate from /, '')}</Button>
-              ))}
+              <WithHelp label="Migrate from another tool" help="Copy data out of Splunk, Exabeam, Grafana, Elastic, Datadog, Databricks, Cortex XSIAM or any API. New run asks which tool next; the app sets up the Cribl connection for it, and you confirm first."><Button size="sm" variant="secondary" leadingIcon={Upload} onClick={migrate}>Migrate from another tool</Button></WithHelp>
             </div>
             <div className="span-12 stack-sm">
               <FilterToolbar
